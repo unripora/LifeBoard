@@ -84,6 +84,9 @@ object AndroidPlatformDependencies {
     ): PlatformDependencies {
         val dashboardStore = DatabaseProviders.dashboardStore(app)
         val logStore = DatabaseProviders.logStore(app)
+        // 插件宿主与卡片后端共用同一个实例：列表页与页签必须看到同一份盘面
+        val pluginHost = AndroidPluginHost(app)
+        val pluginInvoker = AndroidPluginInvoker(app)
         return PlatformDependencies(
             settings = AndroidSettingsStore(app),
             appInfo = AndroidAppInfo(app),
@@ -95,8 +98,8 @@ object AndroidPlatformDependencies {
             dashboard = AndroidDashboardBackend(dashboardStore),
             screenTime = AndroidScreenTimeBackend(app),
             sourceHealth = AndroidSourceHealthProbe(app),
-            plugins = AndroidPluginHost(app),
-            pluginInvoker = AndroidPluginInvoker(app),
+            plugins = pluginHost,
+            pluginInvoker = pluginInvoker,
             // 详情页的「全部数据」：纯查库，不触发采集
             pluginDetailStore = com.lifeboard.server.plugin.AndroidPluginDetailStore(app),
             panelScope = AndroidPanelScope(app),
@@ -111,6 +114,11 @@ object AndroidPlatformDependencies {
             logStore = logStore,
             // 规则编辑页要「选应用」（M4-4.6）：Android 侧查已安装 App 的包名与图标
             appCatalog = com.lifeboard.app.platform.AndroidAppCatalog(app),
+            // 插件卡片：详情页里带 widget 标记的卡片可添加到页签
+            pluginWidgets = com.lifeboard.shared.ui.plugin.widget.SharedPluginWidgetsBackend(
+                pluginInvoker,
+                pluginHost,
+            ),
         )
     }
 }

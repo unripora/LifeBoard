@@ -156,9 +156,10 @@ object PluginManager {
                         metricCount = it.metrics.size,
                         trusted = it.trusted,
                         signatureHashes = it.archive.signatureHashes.toList(),
-                        // 有槽位就意味着这个插件曾经登录过（槽位是在登录时按需创建的），
-                        // 空表示不需要账号
-                        needsLogin = CredentialVault.slots(appContext, it.pluginId).isNotEmpty(),
+                        // 与桌面端同一判据：插件**声明**了凭据槽位就说明它有账号体系。
+                        // 不能拿「库里有没有存过凭据」来判断：刚装好、还没登录过时
+                        // 槽位是空的，界面会把「登录」入口整个藏掉（安卓曾因此没有登录按钮）
+                        needsLogin = it.plugin.credentialSpec.slots.isNotEmpty(),
                     )
                 },
                 pending = pending(appContext).map {

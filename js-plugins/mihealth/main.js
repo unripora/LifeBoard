@@ -1646,6 +1646,8 @@ async function detailUi() {
       blocks.push({
         type: "chart",
         title: "\u8FD1 " + recentSteps.length + " \u65E5\u6B65\u6570",
+        // 详情页的图表也能添加到主界面页签；大卡占两列，横轴日期才不挤
+        widget: { id: "steps-chart", title: "\u6B65\u6570\u8D8B\u52BF", size: "large" },
         chart: {
           kind: "bar",
           bars: recentSteps.map((r) => ({ label: r.date.slice(-5), value: r.value })),
@@ -1673,6 +1675,7 @@ async function detailUi() {
       blocks.push({
         type: "chart",
         title: "\u8FD1 " + recentSleep.length + " \u65E5\u7761\u7720",
+        widget: { id: "sleep-chart", title: "\u7761\u7720\u8D8B\u52BF", size: "large" },
         chart: {
           kind: "line",
           // 库里存的是分钟，图上换成小时才符合日常表达

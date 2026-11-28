@@ -586,7 +586,17 @@ function readSummary(raw) {
   if (typeof r.cwd === "string" && r.cwd.length > 0) row.cwd = r.cwd;
   if (typeof r.parentSessionId === "string") row.parentSessionId = r.parentSessionId;
   if (typeof r.origin === "string") row.origin = r.origin;
+  const title = readProjectedTitle(r);
+  if (title !== void 0) row.title = title;
   return row;
+}
+function readProjectedTitle(row) {
+  const projections = asRecord(row.projections);
+  const values = asRecord(projections?.values);
+  const title = values?.title;
+  if (typeof title !== "string") return void 0;
+  const trimmed = title.trim();
+  return trimmed.length > 0 ? trimmed : void 0;
 }
 async function promptSession(options, sessionId, text, requestId) {
   await rpcCall(options, "session/prompt", {
@@ -597,6 +607,65 @@ async function promptSession(options, sessionId, text, requestId) {
       requestId
     }
   });
+}
+async function fetchUserQuestions(options, sessionId) {
+  try {
+    const value = await rpcCall(options, "session/projections", { request: { sessionId } });
+    const active = value.values?.userQuestions?.active;
+    if (!Array.isArray(active)) return [];
+    const out = [];
+    for (const raw of active) {
+      const parsed = readPendingQuestion(raw);
+      if (parsed !== null) out.push(parsed);
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+async function answerQuestions(options, sessionId, callId, answers) {
+  await rpcCall(options, "userQuestions/answer", {
+    agentId: sessionId,
+    callId,
+    answer: { answers }
+  });
+}
+function readPendingQuestion(raw) {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
+  const row = raw;
+  if (typeof row.callId !== "string" || row.callId.length === 0) return null;
+  const questions = Array.isArray(row.questions) ? row.questions.map(readQuestion).filter((q) => q !== null) : [];
+  if (questions.length === 0) return null;
+  const state = row.state === "continued" ? "continued" : "open";
+  return { callId: row.callId, state, questions };
+}
+function readQuestion(raw) {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
+  const row = raw;
+  if (typeof row.id !== "string" || row.id.length === 0) return null;
+  if (typeof row.question !== "string" || row.question.trim().length === 0) return null;
+  const item = { id: row.id, question: row.question.trim() };
+  if (typeof row.detail === "string" && row.detail.trim().length > 0) item.detail = row.detail.trim();
+  if (typeof row.header === "string" && row.header.trim().length > 0) item.header = row.header.trim();
+  if (row.multiSelect === true) item.multiSelect = true;
+  const intent = asRecord(row.intent);
+  const kind = typeof intent?.kind === "string" ? intent.kind : "";
+  item.allowCustom = kind !== "approval" && kind !== "plan-review";
+  if (Array.isArray(row.options)) {
+    const options = row.options.map(readOption).filter((o) => o !== null);
+    if (options.length > 0) item.options = options;
+  }
+  return item;
+}
+function readOption(raw) {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
+  const row = raw;
+  if (typeof row.label !== "string" || row.label.trim().length === 0) return null;
+  const option = { label: row.label.trim() };
+  if (typeof row.description === "string" && row.description.trim().length > 0) {
+    option.description = row.description.trim();
+  }
+  return option;
 }
 async function followSession(gateway, sessionId, handlers) {
   const mux = await MuxConnection.connect(gateway);
@@ -646,6 +715,7 @@ function handleFollowFrame(value, handlers, state) {
       if (message !== null) messages.push(message);
     }
     handlers.onSnapshot(messages);
+    handlers.onActivity?.();
     const baseline = asRecord(frame.assistantStream);
     state.revision = typeof baseline?.revision === "number" ? baseline.revision : -1;
     const attempt = asRecord(baseline?.activeAttempt);
@@ -667,6 +737,7 @@ function handleFollowFrame(value, handlers, state) {
     return;
   }
   if (frame.type === "event") {
+    handlers.onActivity?.();
     const event = readEventObject(frame);
     if (event === null) return;
     if (event.type === "turn/start") {
@@ -747,33 +818,78 @@ function readEventMessage(raw) {
   const role = type === "user/message" ? "user" : type === "assistant/message" ? "assistant" : type === "system/message" ? "system" : null;
   if (role === null) return null;
   const data = typeof event.data === "object" && event.data !== null ? event.data : {};
-  const text = readMessageText(data.message ?? data);
-  if (text.length === 0) return null;
+  const parsed = readMessageContent(data.message ?? data);
+  if (parsed.text.length === 0 && parsed.detail.length === 0) return null;
   const body = asRecord(data.message) ?? data;
   const source = asRecord(body.source);
   const rpcId = typeof source?.rpcId === "string" ? source.rpcId : void 0;
-  return { role, text, rpcId };
+  return parsed.detail.length > 0 ? { role, text: parsed.text, detail: parsed.detail, rpcId } : { role, text: parsed.text, rpcId };
 }
-function readMessageText(raw) {
-  if (typeof raw !== "object" || raw === null) return "";
+function readMessageContent(raw) {
+  if (typeof raw !== "object" || raw === null) return { text: "", detail: "" };
   const message = raw;
   const content = message.content;
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
+  if (typeof content === "string") return { text: stripHostContext(content), detail: "" };
+  if (!Array.isArray(content)) return { text: "", detail: "" };
   const parts = [];
-  let hasNonText = false;
+  const process = [];
   for (const block of content) {
     if (typeof block !== "object" || block === null) continue;
     const b = block;
     if (b.type === "text" && typeof b.text === "string") {
-      parts.push(b.text);
-    } else {
-      hasNonText = true;
+      const text = stripHostContext(b.text);
+      if (text.length > 0) parts.push(text);
+      continue;
     }
+    const line = describeBlock(b);
+    if (line.length > 0) process.push(line);
   }
-  const text = parts.join("");
-  if (text.length === 0 && hasNonText) return "[\u975E\u6587\u672C\u5185\u5BB9\uFF0C\u5F53\u524D\u7248\u672C\u4E0D\u5C55\u793A]";
-  return text;
+  return {
+    text: parts.join("\n").trim(),
+    detail: dedupeLines(process).join("\n")
+  };
+}
+function describeBlock(block) {
+  const type = typeof block.type === "string" ? block.type : "unknown";
+  if (type === "reasoning") {
+    const text = typeof block.text === "string" ? block.text.trim() : "";
+    return text.length > 0 ? "\u601D\u8003\uFF1A" + ellipsis(text, 160) : "";
+  }
+  if (type === "tool-call") {
+    const name = firstString(block.name, block.toolName, block.tool);
+    return name.length > 0 ? "\u8C03\u7528\u5DE5\u5177\uFF1A" + name : "\u8C03\u7528\u5DE5\u5177";
+  }
+  if (type === "tool-result") {
+    return "";
+  }
+  if (type === "image") return "\u56FE\u7247 \xD71";
+  if (type === "file") {
+    const name = firstString(block.name, block.filename);
+    return name.length > 0 ? "\u6587\u4EF6\uFF1A" + name : "\u6587\u4EF6 \xD71";
+  }
+  return "";
+}
+function firstString(...values) {
+  for (const value of values) {
+    if (typeof value === "string" && value.trim().length > 0) return value.trim();
+  }
+  return "";
+}
+function ellipsis(text, limit) {
+  return text.length <= limit ? text : text.slice(0, limit) + "\u2026";
+}
+function dedupeLines(lines) {
+  const out = [];
+  for (const line of lines) {
+    if (out[out.length - 1] !== line) out.push(line);
+  }
+  return out;
+}
+var HOST_CONTEXT_BLOCK = /<system-reminder>[\s\S]*?<\/system-reminder>/gi;
+function stripHostContext(text) {
+  const stripped = text.replace(HOST_CONTEXT_BLOCK, "");
+  if (stripped === text) return text.trim();
+  return stripped.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 function readChunkText(raw) {
   if (typeof raw !== "object" || raw === null) return "";
@@ -788,14 +904,19 @@ var Conversation = class {
     this.emit = emit;
     this.messages = [];
     this.localRequests = /* @__PURE__ */ new Set();
+    /** 当前段尚未展示的处理过程，按到达顺序累积 */
+    this.pendingDetail = [];
+    /** 流式正文缓冲；宿主据此显示 pending 气泡 */
     this.buffer = "";
   }
   snapshot(messages) {
     this.messages = messages.slice(-500);
     this.buffer = "";
+    this.pendingDetail = [];
     this.replay();
   }
   submitted(requestId, text) {
+    this.flushProcess();
     this.localRequests.add(requestId);
     if (this.localRequests.size > 500) {
       const oldest = this.localRequests.values().next().value;
@@ -806,33 +927,73 @@ var Conversation = class {
   message(message) {
     if (message.role === "user" && message.rpcId !== void 0 && this.localRequests.has(message.rpcId)) return;
     this.remember(message);
+    if (isProcessOnly(message)) {
+      this.pendingDetail.push(message.detail);
+      return;
+    }
     if (message.role === "assistant" && this.buffer.length > 0) {
       this.buffer = "";
+      this.pendingDetail = [];
       this.replay();
-    } else {
-      this.emit({ type: "message", role: message.role, text: message.text });
+      return;
     }
+    this.flushProcess();
+    this.emit(appendEvent(message));
   }
   delta(text) {
     this.buffer += text;
     if (text.length > 0) this.emit({ type: "delta", text });
   }
   resetAttempt() {
-    if (this.buffer.length === 0) return;
+    if (this.buffer.length === 0) {
+      this.flushProcess();
+      return;
+    }
     this.buffer = "";
+    this.pendingDetail = [];
     this.replay();
   }
   remember(message) {
     this.messages.push(message);
     if (this.messages.length > 500) this.messages.shift();
   }
+  /** 把当前段攒下的处理过程合成一条发出 */
+  flushProcess() {
+    if (this.pendingDetail.length === 0) return;
+    const detail = this.pendingDetail.join("\n");
+    this.pendingDetail = [];
+    this.emit({ type: "message", role: "assistant", text: "", detail });
+  }
   replay() {
     this.emit({ type: "clear" });
-    for (const message of this.messages) {
-      this.emit({ type: "message", role: message.role, text: message.text });
-    }
+    for (const message of mergePresentation(this.messages)) this.emit(appendEvent(message));
   }
 };
+function appendEvent(message) {
+  return message.detail !== void 0 && message.detail.length > 0 ? { type: "message", role: message.role, text: message.text, detail: message.detail } : { type: "message", role: message.role, text: message.text };
+}
+function isProcessOnly(message) {
+  return message.role === "assistant" && message.text.trim().length === 0 && message.detail !== void 0 && message.detail.trim().length > 0;
+}
+function mergePresentation(messages) {
+  const out = [];
+  let detail = [];
+  const flush = () => {
+    if (detail.length === 0) return;
+    out.push({ role: "assistant", text: "", detail: detail.join("\n") });
+    detail = [];
+  };
+  for (const message of messages) {
+    if (isProcessOnly(message)) {
+      detail.push(message.detail);
+      continue;
+    }
+    flush();
+    out.push(message);
+  }
+  flush();
+  return out;
+}
 
 // dsh/detailView.ts
 function buildDetailUi(bridge) {
@@ -895,45 +1056,60 @@ function buildDetailUi(bridge) {
     emphasis: "caption",
     body: "\u8FD8\u6CA1\u6709\u4F1A\u8BDD\u6E05\u5355\uFF0C\u70B9\u4E0B\u65B9\u300C\u5237\u65B0\u4F1A\u8BDD\u300D\u3002"
   }];
-  const conversation2 = currentKey.length > 0 ? [
-    {
-      type: "chat",
-      id: "messages",
-      // 固定高度让对话区自己滚，输入框稳定在下方
-      maxHeightDp: 360,
-      selfName: "\u6211",
-      peerName: "\u7535\u8111",
-      emptyHint: "\u8FDE\u63A5\u540E\u5728\u8FD9\u91CC\u5BF9\u8BDD",
-      messages: { binding: "session:" + currentKey + ":messages" }
-    },
-    {
-      type: "text",
-      id: "sessionStatus",
-      card: false,
-      emphasis: "caption",
-      body: { binding: "session:" + currentKey + ":status" }
-    },
-    {
-      type: "input",
-      id: "send",
-      actionId: "dsh.send",
-      placeholder: "\u7ED9\u7535\u8111\u53D1\u6307\u4EE4\u2026",
-      submitLabel: "\u53D1\u9001",
-      submitTo: "session:" + currentKey,
-      enabled: { binding: "session:" + currentKey + ":inputEnabled" }
-    }
-  ] : [{
-    type: "text",
-    card: false,
-    emphasis: "caption",
-    body: currentId.length > 0 ? "\u6B63\u5728\u8FDE\u63A5\u4F1A\u8BDD\u2026" : "\u5148\u5728\u4E0A\u9762\u9009\u4E00\u4E2A\u4F1A\u8BDD\uFF0C\u6216\u70B9\u300C\u5237\u65B0\u4F1A\u8BDD\u300D\u62C9\u53D6\u6E05\u5355\u3002"
-  }];
+  const conversationCard = {
+    type: "column",
+    card: true,
+    id: "conversation",
+    title: "\u5BF9\u8BDD",
+    widget: { id: "conversation", title: "\u5BF9\u8BDD", size: "large" },
+    children: currentKey.length > 0 ? [
+      {
+        type: "chat",
+        id: "messages",
+        // 固定高度让对话区自己滚，输入框稳定在下方
+        maxHeightDp: 360,
+        selfName: "\u6211",
+        peerName: "\u7535\u8111",
+        emptyHint: "\u8FDE\u63A5\u540E\u5728\u8FD9\u91CC\u5BF9\u8BDD",
+        // 处理过程不再在气泡里铺开：气泡只留一行入口，
+        // 点开悬浮窗看完整记录，避免一长串折叠区把对话挤掉
+        detailPresentation: "sheet",
+        messages: { binding: "session:" + currentKey + ":messages" }
+      },
+      {
+        type: "text",
+        id: "sessionStatus",
+        card: false,
+        emphasis: "caption",
+        body: { binding: "session:" + currentKey + ":status" }
+      },
+      {
+        type: "input",
+        id: "send",
+        actionId: "dsh.send",
+        placeholder: "\u7ED9\u7535\u8111\u53D1\u6307\u4EE4\u2026",
+        submitLabel: "\u53D1\u9001",
+        submitTo: "session:" + currentKey,
+        enabled: { binding: "session:" + currentKey + ":inputEnabled" }
+      }
+    ] : [
+      {
+        type: "text",
+        card: false,
+        emphasis: "caption",
+        body: currentId.length > 0 ? "\u6B63\u5728\u8FDE\u63A5\u4F1A\u8BDD\u2026" : "\u8FD8\u6CA1\u6709\u9009\u4E2D\u4F1A\u8BDD\u3002\u5148\u56DE\u5230\u63D2\u4EF6\u8BE6\u60C5\u9875\u9009\u62E9\u4E00\u4E2A\u4F1A\u8BDD\uFF0C\u518D\u56DE\u6765\u8FD9\u91CC\u3002"
+      },
+      // 主界面里没有会话选择器，给一个刷新入口：插件会重新拉清单并尝试连接
+      { type: "button", actionId: "dsh.refreshSessions", label: "\u5237\u65B0\u4F1A\u8BDD", primary: true }
+    ]
+  };
   return {
     type: "column",
     children: [
       { type: "column", card: true, id: "status", children: header },
+      ...buildQuestionCards(bridge.pendingQuestions()),
       ...picker,
-      ...conversation2,
+      conversationCard,
       {
         type: "row",
         id: "actions",
@@ -943,6 +1119,34 @@ function buildDetailUi(bridge) {
       }
     ]
   };
+}
+function buildQuestionCards(pending) {
+  return pending.map((item) => ({
+    // 问题卡片平时不该占版面：外面套一层悬浮窗，页面上只留一行入口
+    type: "sheet",
+    id: "question-sheet-" + item.callId,
+    title: "\u9700\u8981\u4F60\u786E\u8BA4",
+    triggerLabel: "\u6709 " + item.questions.length + " \u4E2A\u95EE\u9898\u5F85\u786E\u8BA4",
+    triggerDetail: item.questions[0]?.question ?? "",
+    children: [
+      {
+        type: "question",
+        callId: item.callId,
+        actionId: "dsh.answerQuestions",
+        title: "\u7535\u8111\u5728\u7B49\u4F60\u56DE\u7B54",
+        submitLabel: "\u63D0\u4EA4",
+        questions: item.questions.map((question) => ({
+          id: question.id,
+          question: question.question,
+          detail: question.detail,
+          header: question.header,
+          options: question.options,
+          multiSelect: question.multiSelect,
+          allowCustom: question.allowCustom
+        }))
+      }
+    ]
+  }));
 }
 async function handleDetailAction(bridge, actionId, value) {
   if (actionId === "dsh.refreshSessions") {
@@ -1000,6 +1204,8 @@ function toCandidate(bridge) {
   };
 }
 function sessionLabel(session) {
+  const title = session.title?.trim() ?? "";
+  if (title.length > 0) return title;
   const short = session.sessionId.slice(0, 8);
   return session.cwd !== void 0 && session.cwd.length > 0 ? cwdName(session.cwd) + " \xB7 " + short : short;
 }
@@ -1023,6 +1229,9 @@ var pendingPairing = null;
 var selectedSessionId = "";
 var pendingSwitchKey = "";
 var cachedSessions = [];
+var pendingQuestions = [];
+var refreshingQuestions = false;
+var questionsDirty = false;
 var conversation = null;
 var running = false;
 var caReadyFor = null;
@@ -1114,6 +1323,7 @@ function logout() {
   closeSession();
   closeGatewaySession();
   clearPairing();
+  pendingQuestions = [];
   resetCaState();
   selectedSessionId = "";
   pendingPairing = null;
@@ -1146,13 +1356,62 @@ var detailBridge = {
   setCachedSessions: applySessionList,
   fetchSessions: () => withSession((options) => listSessions(options)),
   sessionKeyOf,
-  sessionIdOf
+  sessionIdOf,
+  pendingQuestions: () => pendingQuestions
 };
 function detailUi() {
   return buildDetailUi(detailBridge);
 }
 async function onAction(actionId, value) {
+  if (actionId === "dsh.answerQuestions") return submitQuestionAnswers(value);
   return handleDetailAction(detailBridge, actionId, value);
+}
+async function submitQuestionAnswers(value) {
+  const sessionId = selectedSessionId;
+  if (sessionId.length === 0) {
+    return { type: "showMessage", text: "\u8FD8\u6CA1\u6709\u9009\u4E2D\u4F1A\u8BDD" };
+  }
+  const parsed = parseAnswers(value);
+  if (parsed === null) {
+    return { type: "showMessage", text: "\u7B54\u6848\u683C\u5F0F\u65E0\u6CD5\u8BC6\u522B\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u8BD5" };
+  }
+  const pending = pendingQuestions.find((item) => item.callId === parsed.callId);
+  if (pending === void 0) {
+    return { type: "showMessage", text: "\u8FD9\u4E2A\u95EE\u9898\u5DF2\u7ECF\u5931\u6548\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u8BD5" };
+  }
+  if (parsed.answers.length !== pending.questions.length) {
+    return { type: "showMessage", text: "\u7B54\u6848\u6570\u91CF\u4E0E\u95EE\u9898\u4E0D\u4E00\u81F4\uFF0C\u8BF7\u91CD\u8BD5" };
+  }
+  try {
+    await withSession((options) => answerQuestions(options, sessionId, parsed.callId, parsed.answers));
+    await refreshPendingQuestions();
+    return { type: "refreshUi", root: buildDetailUi(detailBridge) };
+  } catch (error) {
+    return { type: "showMessage", text: `\u63D0\u4EA4\u5931\u8D25\uFF1A${describeError(error)}` };
+  }
+}
+function parseAnswers(value) {
+  if (value === void 0 || value.trim().length === 0) return null;
+  try {
+    const raw = JSON.parse(value);
+    if (typeof raw.callId !== "string" || raw.callId.length === 0) return null;
+    if (!Array.isArray(raw.answers)) return null;
+    const answers = [];
+    for (const item of raw.answers) {
+      if (typeof item !== "object" || item === null || Array.isArray(item)) return null;
+      const row = item;
+      if (typeof row.id !== "string" || row.id.length === 0) return null;
+      const selected = Array.isArray(row.selected) ? row.selected.filter((x) => typeof x === "string") : [];
+      const answer = { id: row.id, selected };
+      if (typeof row.custom === "string" && row.custom.trim().length > 0) {
+        answer.custom = row.custom.trim();
+      }
+      answers.push(answer);
+    }
+    return { callId: raw.callId, answers };
+  } catch {
+    return null;
+  }
 }
 function loadPairingOrEmpty() {
   const pairing = loadPairing();
@@ -1287,6 +1546,9 @@ async function sessionStart(options) {
         reportTurn("done");
         emitRunningStatus();
       },
+      onActivity() {
+        void refreshPendingQuestions();
+      },
       onClosed(reason) {
         closeSession();
         lastFailure = reason;
@@ -1294,6 +1556,7 @@ async function sessionStart(options) {
       }
     });
     emitRunningStatus();
+    void refreshPendingQuestions();
     return true;
   } catch (error) {
     const message = describeError(error);
@@ -1332,8 +1595,41 @@ function applySessionList(sessions) {
   }
   if (pendingSwitchKey.length > 0 && !ids.has(sessionIdOf(pendingSwitchKey))) pendingSwitchKey = "";
 }
+async function refreshPendingQuestions() {
+  const sessionId = selectedSessionId;
+  if (sessionId.length === 0) return;
+  if (refreshingQuestions) {
+    questionsDirty = true;
+    return;
+  }
+  refreshingQuestions = true;
+  try {
+    do {
+      questionsDirty = false;
+      const next = await withSession((options) => fetchUserQuestions(options, sessionId));
+      if (next === null) return;
+      if (selectedSessionId !== sessionId) return;
+      if (!sameQuestions(pendingQuestions, next)) {
+        pendingQuestions = next;
+        ctx.session.emit(JSON.stringify({ type: "refreshUi" }));
+      }
+    } while (questionsDirty && selectedSessionId === sessionId);
+  } catch (error) {
+    ctx.log.w("dsh", `\u8BFB\u53D6\u5F85\u56DE\u7B54\u95EE\u9898\u5931\u8D25\uFF1A${describeError(error)}`);
+  } finally {
+    refreshingQuestions = false;
+  }
+}
+function sameQuestions(a, b) {
+  if (a.length !== b.length) return false;
+  return a.every(
+    (item, index) => item.callId === b[index].callId && item.questions.length === b[index].questions.length
+  );
+}
 function emitMessage(message) {
-  ctx.session.emit(JSON.stringify({ type: "message", role: message.role, text: message.text }));
+  const payload = { type: "message", role: message.role, text: message.text };
+  if (message.detail !== void 0 && message.detail.length > 0) payload.detail = message.detail;
+  ctx.session.emit(JSON.stringify(payload));
 }
 async function sessionEvent(event) {
   if (activeFollow === null || selectedSessionId.length === 0) {
@@ -1364,6 +1660,7 @@ function sessionStop() {
 function closeSession() {
   const follow = activeFollow;
   activeFollow = null;
+  pendingQuestions = [];
   if ((conversation?.buffer.length ?? 0) > 0) reportTurn("interrupted");
   conversation = null;
   running = false;

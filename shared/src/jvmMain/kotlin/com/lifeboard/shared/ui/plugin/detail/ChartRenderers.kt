@@ -65,9 +65,13 @@ private fun limitPoints(points: List<ChartPoint>, max: Int): List<ChartPoint> {
     return (0 until max).map { points[(it * step).toInt().coerceAtMost(points.lastIndex)] }
 }
 
-/** 折线图：点连线 + 首尾标签 */
+/** 折线图：点连线 + 首尾标签；`series` 非空时走多序列渲染 */
 @Composable
 private fun LineChart(spec: LineChartSpec, modifier: Modifier = Modifier) {
+    if (spec.series.isNotEmpty()) {
+        MultiSeriesLineChart(spec, modifier)
+        return
+    }
     val points = limitPoints(spec.points, MAX_POINTS)
     if (points.isEmpty()) {
         EmptyChart(modifier)
@@ -130,6 +134,100 @@ private fun LineChart(spec: LineChartSpec, modifier: Modifier = Modifier) {
         ) {
             AxisLabel(points.first().label)
             AxisLabel(points.last().label)
+        }
+    }
+}
+
+/**
+ * 多序列折线图：多条线共用一套 y 轴比例，下方给图例。
+ *
+ * 共用比例而不是各自归一化：叠加对比的意义就是看量级差异，
+ * 各自缩放到满屏会让「步数」和「睡眠」看起来一样高，反而误导。
+ */
+@Composable
+private fun MultiSeriesLineChart(spec: LineChartSpec, modifier: Modifier = Modifier) {
+    val series = spec.series
+        .map { it.name to limitPoints(it.points, MAX_POINTS) }
+        .filter { it.second.isNotEmpty() }
+    if (series.isEmpty()) {
+        EmptyChart(modifier)
+        return
+    }
+
+    val palette = listOf(
+        MaterialTheme.colorScheme.primary,
+        MaterialTheme.colorScheme.tertiary,
+        MaterialTheme.colorScheme.secondary,
+        MaterialTheme.colorScheme.error,
+    )
+    val maxValue = max(series.maxOf { (_, points) -> points.maxOf { it.value } }, 1.0)
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        Text(
+            "峰值 ${formatValue(maxValue)}${spec.unit}",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        androidx.compose.foundation.Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(120.dp)
+                .padding(top = 8.dp),
+        ) {
+            val w = size.width
+            val h = size.height
+            val scaleY = h * 0.9f / maxValue.toFloat()
+
+            series.forEachIndexed { index, (_, points) ->
+                val color = palette[index % palette.size]
+                val stepX = if (points.size > 1) w / (points.size - 1) else w
+                val path = Path()
+                points.forEachIndexed { i, p ->
+                    val x = i * stepX
+                    val y = h - (p.value.toFloat() * scaleY)
+                    if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                }
+                drawPath(
+                    path,
+                    color = color,
+                    style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round),
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            AxisLabel(series.first().second.first().label)
+            AxisLabel(series.first().second.last().label)
+        }
+
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            series.forEachIndexed { index, (name, _) ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(palette[index % palette.size]),
+                    )
+                    Text(
+                        name.ifBlank { "序列 ${index + 1}" },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
     }
 }

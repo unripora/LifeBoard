@@ -64,8 +64,6 @@ class PluginViewModel(
 
     fun deleteBroken(row: BrokenRow) = delegate.deleteBroken(row)
 
-    fun clearCredentials(row: PluginRow) = delegate.clearCredentials(row)
-
     fun collectNow(row: PluginRow) = delegate.collectNow(row)
 
     fun consumeMessage() = delegate.consumeMessage()

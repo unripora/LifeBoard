@@ -1,5 +1,6 @@
 package com.lifeboard.server.platform
 
+import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
@@ -52,6 +53,10 @@ class AndroidNotifier(private val context: Context) : Notifier {
     }
 
     override suspend fun notify(request: NotificationRequest): DeliveryLevel {
+        // Android 8+ 没有通道的通知会被系统静默丢弃，连异常都不抛。
+        // 由此处兜底建通道是契约要求的（见 Notifier 的 channelId 注释），
+        // 否则任何新调用方（如插件 ctx.notify）发第一条就毫无动静。
+        ensureChannel(request.channelId)
         // 没权限时 `notify` 既不抛异常也不显示，只是静默丢弃。
         // 必须自己先查，否则日志会把「被系统丢掉」记成「已送达」
         if (!isPermitted()) return DeliveryLevel.NONE
@@ -92,6 +97,25 @@ class AndroidNotifier(private val context: Context) : Notifier {
             }
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             appContext.startActivity(intent)
+        }
+    }
+
+    /**
+     * 确保通知通道存在。
+     *
+     * 调用方应当自己建通道并决定重要级别；这里只在通道缺失时兜底建一个
+     * 普通级别的通道，避免「通知发了但系统不显示」。已有通道原样保留，
+     * 不覆盖用户改过的级别。
+     */
+    private fun ensureChannel(channelId: String) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        if (channelId.isBlank()) return
+        val manager = appContext.getSystemService(NotificationManager::class.java) ?: return
+        if (manager.getNotificationChannel(channelId) != null) return
+        runCatching {
+            manager.createNotificationChannel(
+                NotificationChannel(channelId, "通知", NotificationManager.IMPORTANCE_DEFAULT),
+            )
         }
     }
 

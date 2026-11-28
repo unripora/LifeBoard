@@ -3,6 +3,7 @@ package com.lifeboard.shared.ui.plugin.detail
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -25,8 +26,11 @@ import androidx.compose.ui.unit.dp
 import com.lifeboard.plugin.api.CollapsibleNode
 import com.lifeboard.plugin.api.ColumnNode
 import com.lifeboard.plugin.api.DividerNode
+import com.lifeboard.plugin.api.GridNode
 import com.lifeboard.plugin.api.RowNode
 import com.lifeboard.plugin.api.SpacerNode
+import com.lifeboard.plugin.api.WhenNode
+import com.lifeboard.plugin.api.Bound
 import com.lifeboard.shared.ui.theme.GlassCard
 
 /**
@@ -138,6 +142,48 @@ internal fun RenderSpacer(node: SpacerNode) {
     Spacer(modifier = Modifier.height(spacingDp(node.size)))
 }
 
+/**
+ * 条件容器：只渲染命中的一支。
+ *
+ * 绑定已在 [resolveNodes] 阶段求值成静态布尔，这里对残留的 [Bound.Ref]
+ * 一律按「假」处理——未求值的引用等于「宿主不知道条件」，走 fallback 比
+ * 猜一个真值更安全。
+ */
+@Composable
+internal fun RenderWhen(node: WhenNode, context: RenderContext) {
+    val visible = (node.condition as? Bound.Static)?.value ?: false
+    val shown = if (visible) node.children else node.fallback
+    shown.forEach { child -> RenderNode(child, context) }
+}
+
+/**
+ * 网格：固定列数非 lazy 排列。
+ *
+ * 用「按列切块 + 权重」而不是 `LazyVerticalGrid`：卡片内嵌 lazy 列表会和
+ * 外层页面滚动抢手势，而这里的内容量本来就不需要虚拟化。最后一行不足时
+ * 补等宽占位，保证列宽与上面几行一致。
+ */
+@Composable
+internal fun RenderGrid(node: GridNode, context: RenderContext) {
+    val columns = node.columns.coerceIn(1, 4)
+    val spacing = spacingDp(node.spacing)
+    Column(verticalArrangement = Arrangement.spacedBy(spacing)) {
+        node.children.chunked(columns).forEach { row ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(spacing),
+                verticalAlignment = Alignment.Top,
+            ) {
+                row.forEach { child ->
+                    Box(modifier = Modifier.weight(1f)) { RenderNode(child, context) }
+                }
+                repeat(columns - row.size) {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
 /** 分隔线：卡片内部划分组用，替代「卡片里再套一张卡片」 */
 @Composable
 internal fun RenderDivider() {

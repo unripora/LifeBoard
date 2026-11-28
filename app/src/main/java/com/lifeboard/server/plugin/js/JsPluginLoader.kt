@@ -84,11 +84,14 @@ internal object JsPluginLoader {
         val app = context.applicationContext
         return loaders.getOrPut(app) {
             val settings = AndroidSettingsStore(app)
+            // 插件通知走平台实现：通道由 AndroidNotifier 按需建立
+            val pluginNotifier = com.lifeboard.server.platform.AndroidNotifier(app)
             SharedJsPluginLoader(
                 fileSystem = AndroidPluginFileSystem(app.filesDir),
                 trustStore = com.lifeboard.shared.plugin.PluginTrustStore(
                     AndroidSettingsStore(app, "plugin_trust"),
                 ),
+                notifierProvider = { pluginNotifier },
             ).apply {
                 // 运行时生命周期开关：**默认关闭**，与改造前行为一致。
                 // 开启需要专项测试与真机验证通过（见任务 P_plan 的 B7/9.2）。

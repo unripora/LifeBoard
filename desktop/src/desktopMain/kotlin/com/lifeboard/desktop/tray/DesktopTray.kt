@@ -8,6 +8,7 @@ import java.awt.RenderingHints
 import java.awt.SystemTray
 import java.awt.TrayIcon
 import java.awt.image.BufferedImage
+import javax.imageio.ImageIO
 import javax.swing.SwingUtilities
 
 /**
@@ -100,17 +101,48 @@ class DesktopTray(
     /**
      * 托盘图标。
      *
-     * 与 [com.lifeboard.desktop.notify.DesktopNotifier] 的圆点不同，
-     * 这里画的是带边框的方块，一眼能分出「常驻的应用图标」与「一条通知」。
-     * 尺寸 16×16 是 Windows 通知区域的标准尺寸。
+     * 优先用应用 logo（`resources/icon.png`，与窗口图标、关于页同一张图）：
+     * 托盘是用户每天都在看的地方，画一个与品牌无关的占位方块会让「这是哪个应用」
+     * 需要靠悬停提示才能确认。
+     *
+     * 缩放用高质量插值并按短边等比，透明边距保留——通知区域的背景可能是浅色也可能是深色，
+     * 图标自己带一点留白比贴边更稳定。资源读不到时才回退到原绘制方块（打包事故的兜底）。
      */
     private fun trayImage(): BufferedImage {
+        loadBrandIcon()?.let { return it }
+        return fallbackTrayImage()
+    }
+
+    /** 读应用图标并缩放到托盘尺寸；读不到或解码失败返回 null */
+    private fun loadBrandIcon(): BufferedImage? = runCatching {
+        val ref = object : Any() {}
+        val raw = ref.javaClass.getResourceAsStream("/icon.png")?.use { ImageIO.read(it) }
+            ?: return@runCatching null
+        // Windows 通知区域标准 16px；高 DPI 下 32px 再缩小更清晰
+        val target = 32
+        val scale = minOf(target.toDouble() / raw.width, target.toDouble() / raw.height) * 0.92
+        val w = (raw.width * scale).toInt().coerceAtLeast(1)
+        val h = (raw.height * scale).toInt().coerceAtLeast(1)
+        val canvas = BufferedImage(target, target, BufferedImage.TYPE_INT_ARGB)
+        val g = canvas.createGraphics()
+        try {
+            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+            g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY)
+            g.drawImage(raw, (target - w) / 2, (target - h) / 2, w, h, null)
+        } finally {
+            g.dispose()
+        }
+        canvas
+    }.getOrNull()
+
+    /** 兜底：资源缺失时画一个与品牌色一致的小方块 */
+    private fun fallbackTrayImage(): BufferedImage {
         val size = 16
         val image = BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB)
         val g: Graphics2D = image.createGraphics()
         try {
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-            g.color = Color(0x3D, 0x7E, 0xA8)
+            g.color = Color(0x0B, 0xC0, 0xB9)
             g.fillRoundRect(1, 1, size - 2, size - 2, 4, 4)
             g.color = Color.WHITE
             // 中间画一条横线，形似「看板」的一行

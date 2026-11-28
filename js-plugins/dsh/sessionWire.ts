@@ -39,6 +39,13 @@ export interface SessionSummary {
     parentSessionId?: string;
     /** 子代理会话不该出现在主列表里 */
     origin?: string;
+    /**
+     * 会话标题（宿主 `title` 投影）。
+     *
+     * 这是唯一能让人认出「这是哪条对话」的字段：`sessionId` 只是随机 id，
+     * 工作目录只说明在哪跑的，都不代表聊了什么。
+     */
+    title?: string;
 }
 
 /**
@@ -81,7 +88,25 @@ function readSummary(raw: unknown): SessionSummary | null {
     if (typeof r.cwd === 'string' && r.cwd.length > 0) row.cwd = r.cwd;
     if (typeof r.parentSessionId === 'string') row.parentSessionId = r.parentSessionId;
     if (typeof r.origin === 'string') row.origin = r.origin;
+    const title = readProjectedTitle(r);
+    if (title !== undefined) row.title = title;
     return row;
+}
+
+/**
+ * 读宿主给的会话标题。
+ *
+ * 标题是宿主的 `title` 投影，随列表一起下发在 `projections.values.title`。
+ * 它是**唯一**能区分「这是哪条对话」的信息：`sessionId` 是随机 id，
+ * 工作目录只说明在哪跑的。没有标题时返回 `undefined`，由界面退回 id 显示。
+ */
+function readProjectedTitle(row: Record<string, unknown>): string | undefined {
+    const projections = asRecord(row.projections);
+    const values = asRecord(projections?.values);
+    const title = values?.title;
+    if (typeof title !== 'string') return undefined;
+    const trimmed = title.trim();
+    return trimmed.length > 0 ? trimmed : undefined;
 }
 
 /**
@@ -119,6 +144,146 @@ export async function promptSession(
     });
 }
 
+// ---------------------------------------------------------------------------
+// 用户问答（ask_user_question）
+// ---------------------------------------------------------------------------
+
+/** 一个可选项；`label` 既是展示文案，也是回传值 */
+export interface UserQuestionOption {
+    label: string;
+    description?: string;
+}
+
+/** 一道等待回答的题 */
+export interface UserQuestionItem {
+    id: string;
+    question: string;
+    detail?: string;
+    header?: string;
+    options?: UserQuestionOption[];
+    multiSelect?: boolean;
+    /** 是否允许「其他」文字答案；审批/计划评审是固定选项，置 false */
+    allowCustom?: boolean;
+}
+
+/** 一条等待回答的调用 */
+export interface PendingUserQuestion {
+    callId: string;
+    state: 'open' | 'continued';
+    questions: UserQuestionItem[];
+}
+
+/** 一道题的答案：选中项按 label 原样回传，`custom` 是选项之外的文字 */
+export interface UserQuestionAnswerItem {
+    id: string;
+    selected: string[];
+    custom?: string;
+}
+
+/**
+ * 读某个会话当前还能回答的问题。
+ *
+ * ## 为什么读投影而不是等事件
+ *
+ * DSH 把 timed `ask_user_question` 折进 `userQuestions` 投影：
+ * `session/projections` 返回 `values.userQuestions.active`，里面就是还能回答
+ * 的调用。插件不在 Host 进程内，拿不到 `user-questions/request` waterfall；
+ * 投影是唯一稳定可读的数据源。
+ *
+ * 注意：**只有带 wait/callId 的 timed 请求会进投影**，纯 blocking 请求不在其中。
+ * 后者在当前 App 里拿不到，界面会显示为空——这是协议边界，不是解析遗漏。
+ *
+ * @param sessionId 要读哪条会话
+ * @returns 可回答的调用；接口不认或没有时返回空数组，**请求失败返回 null**
+ *   （调用方据此保留上一次缓存，而不是把问题卡误清掉）
+ */
+export async function fetchUserQuestions(
+    options: RpcOptions,
+    sessionId: string,
+): Promise<PendingUserQuestion[] | null> {
+    try {
+        const value = await rpcCall<{
+            values?: { userQuestions?: { active?: unknown[] } };
+        }>(options, 'session/projections', { request: { sessionId } });
+        const active = value.values?.userQuestions?.active;
+        if (!Array.isArray(active)) return [];
+        const out: PendingUserQuestion[] = [];
+        for (const raw of active) {
+            const parsed = readPendingQuestion(raw);
+            if (parsed !== null) out.push(parsed);
+        }
+        return out;
+    } catch {
+        // 老版本 Host 可能没有这个端点；问答不是对话主链路，失败时保留旧缓存
+        return null;
+    }
+}
+
+/**
+ * 提交一整批答案。
+ *
+ * `answer(agent, callId, answer)` 的 `agent` 在 Typert 线上的 wire 名是
+ * `agentId`，类型是 SessionId——所以这里传 `{agentId: sessionId}`，
+ * 而不是看起来更自然的 `sessionId`。
+ *
+ * @param answers 与题目逐题对应；长度不符会被 Host 拒绝
+ */
+export async function answerQuestions(
+    options: RpcOptions,
+    sessionId: string,
+    callId: string,
+    answers: UserQuestionAnswerItem[],
+): Promise<void> {
+    await rpcCall(options, 'userQuestions/answer', {
+        agentId: sessionId,
+        callId,
+        answer: { answers },
+    });
+}
+
+function readPendingQuestion(raw: unknown): PendingUserQuestion | null {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+    const row = raw as Record<string, unknown>;
+    if (typeof row.callId !== 'string' || row.callId.length === 0) return null;
+    const questions = Array.isArray(row.questions) ? row.questions.map(readQuestion).filter((q): q is UserQuestionItem => q !== null) : [];
+    if (questions.length === 0) return null;
+    const state = row.state === 'continued' ? 'continued' : 'open';
+    return { callId: row.callId, state, questions };
+}
+
+function readQuestion(raw: unknown): UserQuestionItem | null {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+    const row = raw as Record<string, unknown>;
+    if (typeof row.id !== 'string' || row.id.length === 0) return null;
+    if (typeof row.question !== 'string' || row.question.trim().length === 0) return null;
+    const item: UserQuestionItem = { id: row.id, question: row.question.trim() };
+    if (typeof row.detail === 'string' && row.detail.trim().length > 0) item.detail = row.detail.trim();
+    if (typeof row.header === 'string' && row.header.trim().length > 0) item.header = row.header.trim();
+    if (row.multiSelect === true) item.multiSelect = true;
+    // 审批与计划评审是固定选项：给一个「其他」输入框只会让用户以为
+    // 随便填什么都算批准
+    const intent = asRecord(row.intent);
+    const kind = typeof intent?.kind === 'string' ? intent.kind : '';
+    item.allowCustom = kind !== 'approval' && kind !== 'plan-review';
+    if (Array.isArray(row.options)) {
+        const options = row.options.map(readOption).filter((o): o is UserQuestionOption => o !== null);
+        // 没有有效选项时保持 undefined：宿主会退回「只能填自定义答案」
+        if (options.length > 0) item.options = options;
+    }
+    return item;
+}
+
+function readOption(raw: unknown): UserQuestionOption | null {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+    const row = raw as Record<string, unknown>;
+    if (typeof row.label !== 'string' || row.label.trim().length === 0) return null;
+    const option: UserQuestionOption = { label: row.label.trim() };
+    if (typeof row.description === 'string' && row.description.trim().length > 0) {
+        option.description = row.description.trim();
+    }
+    return option;
+}
+
 // ## 为什么不传 clientTimeZone
 //
 // 服务端只接受 `UTC` 或合法的 IANA 名称（如 `Asia/Shanghai`），
@@ -141,10 +306,14 @@ export async function promptSession(
 // 会话跟随流
 // ---------------------------------------------------------------------------
 
-/** 从 follow 流里解析出来的一条消息 */
+/**
+ * 从 follow 流里解析出来的一条消息
+ */
 export interface FollowMessage {
     role: 'user' | 'assistant' | 'system';
     text: string;
+    /** 可折叠的处理过程（工具调用、思考片段）；空表示没有可展开的内容 */
+    detail?: string;
     /** prompt.requestId 的服务端回执，来源是 message.source.rpcId */
     rpcId?: string;
 }
@@ -173,6 +342,14 @@ export interface FollowHandlers {
     onError(message: string): void;
     /** 流失败或被关闭 */
     onClosed(reason: string): void;
+    /**
+     * 收到一条**落库事件**（不是流式增量）。
+     *
+     * 用途是「界面可能需要重建」：待回答问题只存在于 projection 里，
+     * 不在消息正文里，收到 `tool/call` 这类事件时插件要重新读一次投影。
+     * 实现方应自行去抖。
+     */
+    onActivity?(): void;
 }
 
 /**
@@ -269,6 +446,7 @@ function handleFollowFrame(
             if (message !== null) messages.push(message);
         }
         handlers.onSnapshot(messages);
+        handlers.onActivity?.();
         // snapshot 没有 running；运行态初值由 session/list 提供。
         const baseline = asRecord(frame.assistantStream);
         state.revision = typeof baseline?.revision === 'number' ? baseline.revision : -1;
@@ -293,6 +471,9 @@ function handleFollowFrame(
     }
 
     if (frame.type === 'event') {
+        // 先通知「可能有界面变化」：问题卡出现时往往只有一条 tool/call 事件，
+        // 没有消息正文，等到 onMessage 就永远等不到
+        handlers.onActivity?.();
         const event = readEventObject(frame);
         if (event === null) return;
         // `turn/end` 才是**一轮**的真正结束。
@@ -414,44 +595,118 @@ function readEventMessage(raw: unknown): FollowMessage | null {
     const data = typeof event.data === 'object' && event.data !== null
         ? event.data as Record<string, unknown>
         : {};
-    const text = readMessageText(data.message ?? data);
-    if (text.length === 0) return null;
+    const parsed = readMessageContent(data.message ?? data);
+    // 正文和折叠区都空：这条事件没有可展示内容（纯工具结果等），不产生气泡
+    if (parsed.text.length === 0 && parsed.detail.length === 0) return null;
     // user/message 的 data 本身就是 UserMessage；assistant/system 才有 message 包装。
     const body = asRecord(data.message) ?? data;
     const source = asRecord(body.source);
     const rpcId = typeof source?.rpcId === 'string' ? source.rpcId : undefined;
-    return { role, text, rpcId };
-}
+    return parsed.detail.length > 0
+        ? { role, text: parsed.text, detail: parsed.detail, rpcId }
+        : { role, text: parsed.text, rpcId };}
 
 /**
- * 从 `data.message` 里拼出正文。
+ * 从 `data.message` 里拼出正文与可折叠的处理过程。
  *
- * 消息体是 `{role, content: [...]}`，`content` 是块数组，文本块形如
- * `{type:'text', text}`。这里只取文本块；图片、文件等首期不展示，
- * 但留一行占位让用户知道「这里还有别的东西」。
+ * 消息体是 `{role, content: [...]}`，`content` 是块数组：
+ * - `text`：对话正文
+ * - `reasoning` / `tool-call` / `image` / `file` 等：**处理过程**
+ *
+ * 处理过程不放进正文（否则会把对话淹掉），但也不该静默丢弃——
+ * 用户排查「刚才发生了什么」时需要能展开看。所以汇总成一段 `detail`，
+ * 由宿主渲染成折叠区；汇总不出有用信息时留空，界面上不出现折叠入口。
+ *
+ * 正文里若夹着宿主注入的 `<system-reminder>` 上下文（时间采样、模型切换等），
+ * 那是给模型的调度信息，必须剥掉。
  */
-function readMessageText(raw: unknown): string {
-    if (typeof raw !== 'object' || raw === null) return '';
+function readMessageContent(raw: unknown): { text: string; detail: string } {
+    if (typeof raw !== 'object' || raw === null) return { text: '', detail: '' };
     const message = raw as Record<string, unknown>;
     const content = message.content;
-    if (typeof content === 'string') return content;
-    if (!Array.isArray(content)) return '';
+    if (typeof content === 'string') return { text: stripHostContext(content), detail: '' };
+    if (!Array.isArray(content)) return { text: '', detail: '' };
 
     const parts: string[] = [];
-    let hasNonText = false;
+    const process: string[] = [];
     for (const block of content) {
         if (typeof block !== 'object' || block === null) continue;
         const b = block as Record<string, unknown>;
         if (b.type === 'text' && typeof b.text === 'string') {
-            parts.push(b.text);
-        } else {
-            hasNonText = true;
+            const text = stripHostContext(b.text);
+            if (text.length > 0) parts.push(text);
+            continue;
         }
+        const line = describeBlock(b);
+        if (line.length > 0) process.push(line);
     }
-    const text = parts.join('');
-    // 纯附件消息不该显示成空气泡
-    if (text.length === 0 && hasNonText) return '[非文本内容，当前版本不展示]';
-    return text;
+    return {
+        text: parts.join('\n').trim(),
+        detail: dedupeLines(process).join('\n'),
+    };
+}
+
+/**
+ * 把一个非文本块描述成一行可读文字。
+ *
+ * 只写「做了什么」，不倾倒原始负载：工具结果可能是一大段 JSON 或文件内容，
+ * 塞进折叠区也读不了，还会把界面撑爆。
+ */
+function describeBlock(block: Record<string, unknown>): string {
+    const type = typeof block.type === 'string' ? block.type : 'unknown';
+    if (type === 'reasoning') {
+        const text = typeof block.text === 'string' ? block.text.trim() : '';
+        return text.length > 0 ? '思考：' + ellipsis(text, 160) : '';
+    }
+    if (type === 'tool-call') {
+        const name = firstString(block.name, block.toolName, block.tool);
+        return name.length > 0 ? '调用工具：' + name : '调用工具';
+    }
+    if (type === 'tool-result') {
+        return ''; // 结果与调用成对出现，只报调用即可，避免重复
+    }
+    if (type === 'image') return '图片 ×1';
+    if (type === 'file') {
+        const name = firstString(block.name, block.filename);
+        return name.length > 0 ? '文件：' + name : '文件 ×1';
+    }
+    return '';
+}
+
+function firstString(...values: unknown[]): string {
+    for (const value of values) {
+        if (typeof value === 'string' && value.trim().length > 0) return value.trim();
+    }
+    return '';
+}
+
+function ellipsis(text: string, limit: number): string {
+    return text.length <= limit ? text : text.slice(0, limit) + '…';
+}
+
+/** 相邻重复行合并（多轮尝试常把同一工具重复列出） */
+function dedupeLines(lines: string[]): string[] {
+    const out: string[] = [];
+    for (const line of lines) {
+        if (out[out.length - 1] !== line) out.push(line);
+    }
+    return out;
+}
+
+/** 宿主注入的上下文片段，整段丢弃 */
+const HOST_CONTEXT_BLOCK = /<system-reminder>[\s\S]*?<\/system-reminder>/gi;
+
+/**
+ * 剥掉 `<system-reminder>` 片段并整理空白。
+ *
+ * 这些片段由宿主的上下文插件写入用户消息：时间采样、浏览器时区、
+ * 模型切换、附加说明等。它们对模型有意义，对「聊天记录」只是噪音。
+ */
+function stripHostContext(text: string): string {
+    const stripped = text.replace(HOST_CONTEXT_BLOCK, '');
+    if (stripped === text) return text.trim();
+    // 整段被切掉后会留下连续空行
+    return stripped.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 /** 从 assistant-stream 的 chunk 里读文本增量 */

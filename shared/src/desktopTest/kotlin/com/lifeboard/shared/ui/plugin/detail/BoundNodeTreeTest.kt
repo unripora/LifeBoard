@@ -10,6 +10,7 @@ import com.lifeboard.plugin.api.ListNode
 import com.lifeboard.plugin.api.PluginNode
 import com.lifeboard.plugin.api.StatusCardNode
 import com.lifeboard.plugin.api.TextNode
+import com.lifeboard.plugin.api.WhenNode
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -211,5 +212,51 @@ class BoundNodeTreeTest {
         val root = TextNode(body = Bound.Ref("weather:beijing:temp"))
         assertNull(resolveNodes(root, resolver()))
         assertNotNull(Bound.Ref<Any>("weather:beijing:temp"))
+    }
+
+    /** 条件容器的绑定求值成静态布尔，两支内容都要继续向下求值 */
+    @Test
+    fun whenConditionResolvesToStaticFlag() {
+        val root = WhenNode(
+            condition = Bound.Ref("session:main:inputEnabled"),
+            children = listOf(TextNode(body = Bound.Ref("session:main:status"))),
+            fallback = listOf(text("空闲")),
+        )
+        val resolved = resolveNodes(
+            root,
+            resolver(
+                "session:main:inputEnabled" to BoundValue.Flag(true),
+                "session:main:status" to BoundValue.Text("处理中"),
+            ),
+        ) as WhenNode
+        assertEquals(Bound.Static(true), resolved.condition)
+        assertEquals(Bound.Static("处理中"), (resolved.children.single() as TextNode).body)
+        assertEquals(Bound.Static("空闲"), (resolved.fallback.single() as TextNode).body)
+    }
+
+    /** 条件绑定不可用按「假」处理：走 fallback，而不是猜一个真值 */
+    @Test
+    fun unavailableWhenConditionFallsBackToFalse() {
+        val root = WhenNode(
+            condition = Bound.Ref("session:main:inputEnabled"),
+            children = listOf(text("真")),
+            fallback = listOf(text("假")),
+        )
+        val resolved = resolveNodes(root, resolver()) as WhenNode
+        assertEquals(Bound.Static(false), resolved.condition)
+    }
+
+    /** when 的条件本身也是绑定：树里出现它就要把对应数据源装配起来 */
+    @Test
+    fun collectBindingRefsFindsWhenCondition() {
+        val root = ColumnNode(
+            children = listOf(
+                WhenNode(
+                    condition = Bound.Ref("session:main:inputEnabled"),
+                    children = listOf(text("真")),
+                ),
+            ),
+        )
+        assertEquals(setOf(BindingRef("session", "main", "inputEnabled")), collectBindingRefs(root))
     }
 }

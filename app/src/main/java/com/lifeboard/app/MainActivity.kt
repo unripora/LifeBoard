@@ -112,6 +112,15 @@ class MainActivity : ComponentActivity() {
      */
     private var assembledDeps: PlatformDependencies? = null
 
+    /**
+     * 通知点击请求打开的插件详情页（`payload = plugin:<id>`）。
+     *
+     * 用 Compose 状态而不是普通字段：点击发生在 Activity 层（onCreate/onNewIntent），
+     * 详情页却由 [MainScaffold] 的 Compose 状态管理，必须让后者观察到变化。
+     * 冷启动时点击先于 `setContent` 写入，会在首帧被消费，不会丢。
+     */
+    private var pendingPluginDetailId by mutableStateOf<String?>(null)
+
     /** 通知权限申请结果回调，结果由系统写回权限表，这里无需额外处理 */
     private val requestNotification =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -153,6 +162,12 @@ class MainActivity : ComponentActivity() {
         // 与桌面端注册的是同一个契约方法，两端行为语义一致
         (deps.notifier as? AndroidNotifier)?.setOnNotificationClick { payload ->
             android.util.Log.i("LifeBoard", "用户点击了提醒通知，payload=$payload")
+            // 插件通知（`plugin:<id>`）直达插件详情页；任务提醒等其它 payload
+            // 保持原语义（系统已把界面拉到前台）
+            payload?.takeIf { it.startsWith(PLUGIN_PAYLOAD_PREFIX) }
+                ?.removePrefix(PLUGIN_PAYLOAD_PREFIX)
+                ?.takeIf { it.isNotBlank() }
+                ?.let { pendingPluginDetailId = it }
         }
         // 冷启动时通知带来的 payload：`onCreate` 之后没有 `onNewIntent`，
         // 不在这里读就永远收不到
@@ -164,7 +179,11 @@ class MainActivity : ComponentActivity() {
             val appearance = remember { AppearanceState(deps.settings) }
             LifeBoardTheme(palette = appearance.palette, mode = appearance.mode) {
                 PlatformProvider(deps) {
-                    MainScaffold(appearance)
+                    MainScaffold(
+                        appearance = appearance,
+                        pendingPluginDetailId = pendingPluginDetailId,
+                        onPendingPluginDetailConsumed = { pendingPluginDetailId = null },
+                    )
                 }
             }
         }
@@ -215,8 +234,8 @@ class MainActivity : ComponentActivity() {
     /**
      * 把通知点击带来的 payload 转交给 [AndroidNotifier] 上注册的回调。
      *
-     * 这里只做派发，不直接打开某个页面：按当前产品决策（方案 A），
-     * 点击通知的落地行为是「把 App 带到前台」，不做深链到具体任务。
+     * 这里只做派发：「打开哪个页面」由注册在 notifier 上的回调决定——
+     * 插件通知（`plugin:<id>`）直达插件详情，其它提醒仍只是把 App 带到前台。
      */
     private fun handleNotificationIntent(intent: Intent?) {
         val payload = intent?.getStringExtra(AndroidNotifier.EXTRA_PAYLOAD) ?: return
@@ -241,7 +260,8 @@ class MainActivity : ComponentActivity() {
 private data class TabItem(
     val tabId: String,
     val label: String,
-    val route: String,
+    /** 内置页签的路由名；用户页签为 null（走卡片容器） */
+    val route: String?,
     val kind: TabKind,
     /** 内置页签的原始定义；用户页签为 null。管理弹窗据此决定能不能删 */
     val builtin: BuiltinTab? = null,
@@ -251,7 +271,12 @@ private data class TabItem(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun MainScaffold(appearance: AppearanceState) {
+private fun MainScaffold(
+    appearance: AppearanceState,
+    /** 通知点击请求打开的插件详情；消费后由调用方清空 */
+    pendingPluginDetailId: String? = null,
+    onPendingPluginDetailConsumed: () -> Unit = {},
+) {
     val context = LocalContext.current
     // 页签选中态走注入的 SettingsStore 而不是直接摸 SharedPreferences：
     // 桌面端用的是 java.util.prefs，同一行代码两端都能跑
@@ -270,6 +295,16 @@ private fun MainScaffold(appearance: AppearanceState) {
     // 因为两次点同一个插件时 pluginId 不变，LaunchedEffect 不会重跑
     var detailPluginId by remember { mutableStateOf<String?>(null) }
     var detailSession by remember { mutableIntStateOf(0) }
+
+    // 点插件通知直达详情：点击发生在 Activity 层，这里把它落到 Compose 的详情态。
+    // 用 session 自增而不是直接赋 pluginId：同一条通知被连点两次时 pluginId 不变，
+    // 只赋值会让「已经在详情页」的那次点击看起来毫无反应。
+    LaunchedEffect(pendingPluginDetailId) {
+        val id = pendingPluginDetailId ?: return@LaunchedEffect
+        detailSession++
+        detailPluginId = id
+        onPendingPluginDetailConsumed()
+    }
 
     /** 面板上「重新判定数据源健康度」的触发键 */
     var healthRefreshKey by remember { mutableIntStateOf(0) }
@@ -340,7 +375,13 @@ private fun MainScaffold(appearance: AppearanceState) {
     // 存的 tabId 可能已经不存在（页签被删、或来自降级后的旧版本），
     // 一律回退到面板，否则会停在一个空白页
     val selectedIndex = tabs.indexOfFirst { it.tabId == selectedTabId }.takeIf { it >= 0 } ?: 0
-    val current = tabs[selectedIndex]
+    // 新建页签后、页签表回流前会有一小段「选中了还不存在的 id」，
+    // 这里再兜一层：宁可显示空态，也不要下标越界把应用打崩
+    val current = tabs.getOrNull(selectedIndex)
+    if (current == null) {
+        EmptyDashboard(onRestore = { dashVm.restoreDefaults() })
+        return
+    }
 
     // 内置页签的页面注册表。用户页签（route 为空）不注册，走卡片容器。
     //
@@ -591,7 +632,9 @@ private fun DashboardTab.toTabItem(): TabItem {
     return TabItem(
         tabId = tabId,
         label = name.ifBlank { builtin?.defaultName ?: "未命名" },
-        route = builtin?.route ?: "",
+        // 用户页签给 null，不是空串：pageContent 用 null 判断「走卡片容器」，
+        // 给空串会落进「这一端没有该页」的缺失页（安卓新建页签曾因此什么都放不了）
+        route = builtin?.route,
         kind = if (isBuiltin) TabKind.BUILTIN else TabKind.USER,
         builtin = builtin,
         enabled = enabled,
@@ -624,6 +667,9 @@ private fun EmptyDashboard(onRestore: () -> Unit) {
 
 /** 新建任务的哨兵 id，与"编辑已有任务"区分 */
 private const val NEW_TASK_ID = 0L
+
+/** 插件通知 payload 前缀，与 `JsPluginContextBridge` 的 `plugin:<id>` 对应 */
+private const val PLUGIN_PAYLOAD_PREFIX = "plugin:"
 
 /** 界面层偏好（当前选中页签等），与专题设置分开存 */
 private const val PREFS_UI = "lifeboard_ui"

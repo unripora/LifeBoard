@@ -1,7 +1,9 @@
 package com.lifeboard.shared.ui.plugin
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -9,12 +11,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -75,9 +82,8 @@ fun PluginScreen(
         }
     }
 
-    // 卸载和清除凭据都点一下立即生效，而清除凭据不可逆：
-    // 误点之后用户只能重新登录一次，所以这两步必须停下来问一句
-    var confirmAction by remember { mutableStateOf<ConfirmAction?>(null) }
+    // 卸载是不可逆操作：误点之后只能重新安装、重新登录，所以必须停下来问一句
+    var confirmAction by remember { mutableStateOf<ConfirmAction.Uninstall?>(null) }
 
     Column(modifier = modifier.fillMaxSize()) {
         SnackbarHost(snackbar)
@@ -209,10 +215,7 @@ fun PluginScreen(
         ConfirmDialog(
             action = action,
             onConfirm = { clearData ->
-                when (action) {
-                    is ConfirmAction.ClearCredentials -> vm.clearCredentials(action.row)
-                    is ConfirmAction.Uninstall -> vm.uninstall(action.row, clearData)
-                }
+                vm.uninstall(action.row, clearData)
                 confirmAction = null
             },
             onCancel = { confirmAction = null },
@@ -248,9 +251,6 @@ private fun EngineUnavailableNotice() {
 private sealed interface ConfirmAction {
     val row: PluginRow
 
-    /** 不可逆：删除后插件必须重新登录 */
-    data class ClearCredentials(override val row: PluginRow) : ConfirmAction
-
     data class Uninstall(override val row: PluginRow) : ConfirmAction
 }
 
@@ -259,74 +259,130 @@ private fun InstalledCard(
     row: PluginRow,
     vm: PluginViewModel,
     onOpenDetail: (pluginId: String) -> Unit,
-    onConfirm: (ConfirmAction) -> Unit,
+    onConfirm: (ConfirmAction.Uninstall) -> Unit,
 ) {
-    // 整卡可点进详情页。按钮行单独放在下方且不加 clickable，
-    // 点按钮不会因为事件冒泡顺带把详情页打开
-    GlassCard(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onOpenDetail(row.pluginId) },
-    ) {
+    // 点左侧信息区进详情；右侧开关与菜单独立，避免手势互相干扰
+    var menuOpen by remember { mutableStateOf(false) }
+    // 开关即时状态：撤销信任是异步的，先本地翻转，失败时由列表刷新纠正
+    var enabled by remember(row.pluginId, row.trusted) { mutableStateOf(row.trusted) }
+    val loggedIn = row.needsLogin && !row.needsLoginAction && !row.authStateUnknown
+
+    GlassCard(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(row.displayName, style = MaterialTheme.typography.titleSmall)
-            Text(
-                statusText(row),
-                style = MaterialTheme.typography.labelSmall,
-                color = if (row.healthy == false) {
-                    MaterialTheme.colorScheme.error
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-            )
-        }
-        Text(
-            "${row.packageName} · v${row.versionName} · ${row.metricCount} 项数据",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        if (row.healthMessage.isNotBlank()) {
-            Text(
-                row.healthMessage,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.error,
-            )
-        }
-        SignatureBlock(row.signatureHashes)
-
-        if (row.needsLogin) {
-            Text(
-                // loginText 为空 = 没去问登录态（插件未信任时不去碰它）。
-                // 这时不能退回成「未登录」：用户明明登录成功了，界面却写未登录，
-                // 只会让人以为是登录失败，而真正的原因是插件还没被信任。
-                row.loginText.ifBlank { "登录状态待确认" },
-                style = MaterialTheme.typography.labelSmall,
-                color = if (row.needsLoginAction) {
-                    MaterialTheme.colorScheme.error
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-            )
-        }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (row.needsLoginAction) {
-                OutlinedButton(onClick = { vm.startLogin(row) }) { Text("登录") }
-            } else if (row.needsLogin && !row.authStateUnknown) {
-                // authStateUnknown 时不给「登出」：登录态都没问出来，
-                // 这个按钮对应的动作是未知的，点了会去清一份可能正在用的凭据
-                OutlinedButton(onClick = { vm.logout(row) }) { Text("登出") }
+            Column(
+                // 只有左侧信息区进详情：卡片整体加 clickable 会和开关抢手势，
+                // 安卓上点开关会被判成「点卡片」，开关看起来怎么点都不动
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable { onOpenDetail(row.pluginId) },
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(row.displayName, style = MaterialTheme.typography.titleSmall)
+                    if (row.needsLogin) LoginBadge(loggedIn)
+                }
+                Text(
+                    "v${row.versionName} · ${row.metricCount} 项数据",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (row.healthMessage.isNotBlank()) {
+                    Text(
+                        row.healthMessage,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
             }
-            OutlinedButton(onClick = { vm.collectNow(row) }) { Text("立即同步") }
-            OutlinedButton(onClick = { vm.revokeTrust(row) }) { Text("停止使用") }
-            OutlinedButton(onClick = { onConfirm(ConfirmAction.ClearCredentials(row)) }) { Text("清除凭据") }
-            OutlinedButton(onClick = { onConfirm(ConfirmAction.Uninstall(row)) }) { Text("卸载") }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // 开 = 按当前签名重新信任，关 = 停止使用（保留包、数据与凭据）。
+                // 本地先翻转：等列表刷新才动的话，用户会以为开关没反应
+                Switch(
+                    checked = enabled,
+                    onCheckedChange = { next ->
+                        enabled = next
+                        vm.setEnabled(row, next)
+                    },
+                )
+                Box {
+                    // 项目没有引入 material-icons，竖三点用文字符号
+                    IconButton(onClick = { menuOpen = true }) {
+                        Text("⋮", style = MaterialTheme.typography.titleMedium)
+                    }
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        if (row.needsLogin) {
+                            if (loggedIn) {
+                                DropdownMenuItem(
+                                    text = { Text("登出") },
+                                    onClick = {
+                                        menuOpen = false
+                                        vm.logout(row)
+                                    },
+                                )
+                            } else {
+                                DropdownMenuItem(
+                                    text = { Text("登录") },
+                                    onClick = {
+                                        menuOpen = false
+                                        // 登录态没问出来也允许点：上一轮可能只是超时，
+                                        // 不给入口用户就彻底没法登录
+                                        vm.startLogin(row)
+                                    },
+                                )
+                            }
+                        }
+                        DropdownMenuItem(
+                            text = { Text("同步") },
+                            onClick = {
+                                menuOpen = false
+                                vm.collectNow(row)
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("卸载") },
+                            onClick = {
+                                menuOpen = false
+                                onConfirm(ConfirmAction.Uninstall(row))
+                            },
+                        )
+                    }
+                }
+            }
         }
     }
+}
+
+/** 登录状态胶囊：红底未登录、绿底已登录 */
+@Composable
+private fun LoginBadge(loggedIn: Boolean) {
+    val background = if (loggedIn) {
+        MaterialTheme.colorScheme.primaryContainer
+    } else {
+        MaterialTheme.colorScheme.errorContainer
+    }
+    val foreground = if (loggedIn) {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    } else {
+        MaterialTheme.colorScheme.onErrorContainer
+    }
+    Text(
+        text = if (loggedIn) "已登录" else "未登录",
+        modifier = Modifier
+            .background(background, RoundedCornerShape(50))
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+        style = MaterialTheme.typography.labelSmall,
+        color = foreground,
+    )
 }
 
 /**
@@ -338,38 +394,25 @@ private fun InstalledCard(
  */
 @Composable
 private fun ConfirmDialog(
-    action: ConfirmAction,
-    /** clearData 只对卸载有意义；清除凭据时忽略 */
+    action: ConfirmAction.Uninstall,
     onConfirm: (clearData: Boolean) -> Unit,
     onCancel: () -> Unit,
 ) {
-    val (title, body) = when (action) {
-        is ConfirmAction.ClearCredentials -> "清除凭据" to
-            "将删除 ${action.row.displayName} 保存的登录凭据，无法恢复。\n\n" +
-            "与「登出」的区别：登出由插件自己执行，清什么由插件决定；" +
-            "这里由宿主直接把凭据全部删掉，插件没实现登出也能清干净。" +
-            "插件本身与已采集的数据不受影响。"
-        is ConfirmAction.Uninstall -> "卸载插件" to
-            "将停止使用并删除 ${action.row.displayName} 的插件包，之后可以重新安装。\n\n" +
-            "「仅卸载」会保留已采集的数据、插件私有文件与登录凭据，重装后可以直接接着用；" +
-            "「卸载并清除数据」会把这些一起删掉，重装后需要重新登录。"
-    }
-
     AlertDialog(
         onDismissRequest = onCancel,
-        title = { Text(title) },
-        text = { Text(body) },
+        title = { Text("卸载插件") },
+        text = {
+            Text(
+                "将停止使用并删除 ${action.row.displayName} 的插件包，之后可以重新安装。\n\n" +
+                    "「仅卸载」会保留已采集的数据、插件私有文件与登录凭据，重装后可以直接接着用；" +
+                    "「卸载并清除数据」会把这些一起删掉，重装后需要重新登录。",
+            )
+        },
         confirmButton = {
             Row {
-                if (action is ConfirmAction.Uninstall) {
-                    TextButton(onClick = { onConfirm(false) }) { Text("仅卸载") }
-                    TextButton(onClick = { onConfirm(true) }) {
-                        Text("卸载并清除数据", color = MaterialTheme.colorScheme.error)
-                    }
-                } else {
-                    TextButton(onClick = { onConfirm(false) }) {
-                        Text("清除", color = MaterialTheme.colorScheme.error)
-                    }
+                TextButton(onClick = { onConfirm(false) }) { Text("仅卸载") }
+                TextButton(onClick = { onConfirm(true) }) {
+                    Text("卸载并清除数据", color = MaterialTheme.colorScheme.error)
                 }
             }
         },
@@ -422,13 +465,6 @@ private fun SignatureBlock(hashes: List<String>) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
-}
-
-private fun statusText(row: PluginRow): String = when {
-    !row.trusted -> "已停止"
-    row.healthy == null -> "尚未采集"
-    row.healthy -> "正常"
-    else -> "异常"
 }
 
 @Composable

@@ -51,8 +51,8 @@ import java.time.format.DateTimeFormatter
  *
  * ## 为什么可以收起来
  *
- * 条目数量是几十到上百行，展开会把下面的「操作」区推到很远；
- * 而用户打开详情页最常做的事是点「立即同步」。默认展开是第一次有用
+ * 条目数量是几十到上百行，展开会把后面的「插件内容」和「操作」推得很远；
+ * 默认收起，标题上的「几项指标 · 几条记录」足够判断要不要展开。
  * （一眼看到同步拿到了什么），之后用户会自己收起来。
  *
  * @param groups 当前时间段内按指标分组的原始条目
@@ -68,7 +68,8 @@ fun AllDataBlock(
     onSelectRange: (RawRange) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var expanded by rememberSaveable { mutableStateOf(true) }
+    // 默认收起：详情页先呈现插件自己的内容，需要核对原始记录时再展开
+    var expanded by rememberSaveable { mutableStateOf(false) }
     var pickingCustom by rememberSaveable { mutableStateOf(false) }
     val total = groups.sumOf { it.records.size }
     // 有查询痕迹但没条目的指标数：标题上要说清「几项有数据、几项暂无」，

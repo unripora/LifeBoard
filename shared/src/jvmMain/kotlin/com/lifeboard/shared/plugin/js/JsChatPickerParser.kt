@@ -119,6 +119,7 @@ internal object JsChatPickerParser {
             .orEmpty(),
         timeLabel = optStringOrNull("timeLabel"),
         pending = optBoolean("pending", false),
+        detail = truncateDisplay(optString("detail"), JsTypeConverter.MAX_DISPLAY_TEXT_BYTES),
     )
 
     private fun String.toChatRole(): ChatRole = when (lowercase()) {

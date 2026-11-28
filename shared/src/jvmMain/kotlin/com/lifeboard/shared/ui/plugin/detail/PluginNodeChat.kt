@@ -1,8 +1,10 @@
 package com.lifeboard.shared.ui.plugin.detail
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,11 +19,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.lifeboard.plugin.api.Bound
+import com.lifeboard.plugin.api.ChatDetailPresentation
 import com.lifeboard.plugin.api.ChatMessage
 import com.lifeboard.plugin.api.ChatNode
 import com.lifeboard.plugin.api.ChatRole
@@ -60,27 +67,32 @@ internal fun RenderChat(node: ChatNode) {
 
     val groups = remember(node.messages) { groupMessages(messages) }
 
-    if (node.maxHeightDp > 0) {
-        val listState = rememberLazyListState()
-        // 新消息进来贴底：聊天里用户最关心最新那条
-        LaunchedEffect(groups.size) {
-            if (groups.isNotEmpty()) listState.scrollToItem(groups.lastIndex)
-        }
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxWidth().heightIn(max = node.maxHeightDp.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            itemsIndexed(groups) { _, group -> ChatGroupBlock(group, node) }
-        }
-    } else {
-        // 不限高时跟随内容：详情页整页滚动。这里不用 LazyColumn，
-        // 避免「内层列表 + 外层滚动」两层滚动手势互相抢
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            groups.forEach { group -> ChatGroupBlock(group, node) }
+    // 测出这一块所在卡片的可用宽度，处理过程的悬浮窗要和卡片同宽；
+    // 按窗口宽算的话，卡片放进页签后会变成一个糊在整屏上的大浮层
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val cardWidth = maxWidth
+        if (node.maxHeightDp > 0) {
+            val listState = rememberLazyListState()
+            // 新消息进来贴底：聊天里用户最关心最新那条
+            LaunchedEffect(groups.size) {
+                if (groups.isNotEmpty()) listState.scrollToItem(groups.lastIndex)
+            }
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxWidth().heightIn(max = node.maxHeightDp.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                itemsIndexed(groups) { _, group -> ChatGroupBlock(group, node, cardWidth) }
+            }
+        } else {
+            // 不限高时跟随内容：详情页整页滚动。这里不用 LazyColumn，
+            // 避免「内层列表 + 外层滚动」两层滚动手势互相抢
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                groups.forEach { group -> ChatGroupBlock(group, node, cardWidth) }
+            }
         }
     }
 }
@@ -106,7 +118,7 @@ private fun EmptyChatHint(hint: String) {
  * - SYSTEM 居中、无气泡，只是一行弱化文字（系统提示不属于任何一方）
  */
 @Composable
-private fun ChatGroupBlock(group: ChatGroup, node: ChatNode) {
+private fun ChatGroupBlock(group: ChatGroup, node: ChatNode, cardWidth: Dp) {
     val role = group.role
     val horizontal = when (role) {
         ChatRole.USER -> Alignment.End
@@ -142,7 +154,7 @@ private fun ChatGroupBlock(group: ChatGroup, node: ChatNode) {
             }
         }
         group.messages.forEach { message ->
-            ChatBubble(message, role)
+            ChatBubble(message, role, node.detailPresentation, cardWidth)
         }
     }
 }
@@ -154,14 +166,24 @@ private fun ChatGroupBlock(group: ChatGroup, node: ChatNode) {
  * 且失去「左右两侧」的视觉区分。
  */
 @Composable
-private fun ChatBubble(message: ChatMessage, role: ChatRole) {
+private fun ChatBubble(
+    message: ChatMessage,
+    role: ChatRole,
+    presentation: ChatDetailPresentation,
+    cardWidth: Dp,
+) {
     if (role == ChatRole.SYSTEM) {
-        Text(
-            message.text,
-            modifier = Modifier.padding(horizontal = 8.dp),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        Column {
+            if (message.text.isNotBlank()) {
+                Text(
+                    message.text,
+                    modifier = Modifier.padding(horizontal = 8.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            ProcessDetail(message, presentation, cardWidth)
+        }
         return
     }
 
@@ -180,27 +202,90 @@ private fun ChatBubble(message: ChatMessage, role: ChatRole) {
     Box(
         modifier = Modifier.widthIn(max = 320.dp).background(background, shape),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.Bottom,
-        ) {
-            Text(
-                message.text,
-                modifier = Modifier.weight(1f, fill = false),
-                style = MaterialTheme.typography.bodySmall,
-                color = contentColor,
-            )
-            // 流式进行中：末尾给一个固定字符做光标。不用动画是刻意的——
-            // 详情页可能同时有多个对话块，动画会让整页持续重组
-            if (message.pending) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.Bottom,
+            ) {
                 Text(
-                    "▍",
+                    message.text,
+                    modifier = Modifier.weight(1f, fill = false),
                     style = MaterialTheme.typography.bodySmall,
                     color = contentColor,
                 )
+                // 流式进行中：末尾给一个固定字符做光标。不用动画是刻意的——
+                // 详情页可能同时有多个对话块，动画会让整页持续重组
+                if (message.pending) {
+                    Text(
+                        "▍",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = contentColor,
+                    )
+                }
+            }
+            ProcessDetail(message, presentation, cardWidth)
+        }
+    }
+}
+
+/**
+ * 处理过程（工具调用、思考片段）的折叠区。
+ *
+ * 这些内容不是对话正文，混进气泡会把对话淹掉；但用户排查「刚才发生了什么」
+ * 时需要能看。默认收起，点一下展开。
+ *
+ * 用 `remember(message.id + detail)` 记状态：列表刷新重建时同一段内容仍保持展开，
+ * 而内容变化（新的处理步骤）会重置成收起，避免把新内容直接铺开。
+ */
+@Composable
+private fun ProcessDetail(
+    message: ChatMessage,
+    presentation: ChatDetailPresentation,
+    cardWidth: Dp,
+) {
+    if (message.detail.isBlank()) return
+    val colors = MaterialTheme.colorScheme
+
+    // 悬浮窗模式：气泡里只留一行入口，内容按需覆盖，
+    // 连续多轮处理过程也不会把对话挤出屏幕
+    if (presentation == ChatDetailPresentation.SHEET) {
+        var open by remember(message.id) { mutableStateOf(false) }
+        Text(
+            text = "查看处理过程 ›",
+            modifier = Modifier.padding(top = 4.dp).clickable { open = true },
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.primary,
+        )
+        if (open) {
+            OverlayDialog(
+                title = "处理过程",
+                onDismiss = { open = false },
+                panelWidth = cardWidth,
+            ) {
+                Text(
+                    message.detail,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant,
+                )
             }
         }
+        return
+    }
+
+    var expanded by remember(message.id, message.detail) { mutableStateOf(false) }
+    Text(
+        text = if (expanded) "收起处理过程 ▴" else "查看处理过程 ▾",
+        modifier = Modifier.padding(top = 4.dp).clickable { expanded = !expanded },
+        style = MaterialTheme.typography.labelSmall,
+        color = colors.primary,
+    )
+    if (expanded) {
+        Text(
+            message.detail,
+            modifier = Modifier.padding(top = 2.dp),
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.onSurfaceVariant,
+        )
     }
 }
 

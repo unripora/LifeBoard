@@ -42,11 +42,15 @@ import {
     type StoredPairing,
 } from './gateway.js';
 import {
+    answerQuestions,
+    fetchUserQuestions,
     followSession,
     listSessions,
     promptSession,
     type FollowMessage,
+    type PendingUserQuestion,
     type SessionSummary,
+    type UserQuestionAnswerItem,
 } from './sessionWire.js';
 import { RpcError, type RpcOptions } from './rpc.js';
 import { MuxError } from './mux.js';
@@ -134,6 +138,20 @@ let pendingSwitchKey = '';
  * 渲染选择器、以及把用户选中的 id 翻译回会话元信息。
  */
 let cachedSessions: SessionSummary[] = [];
+
+/**
+ * 当前会话里还能回答的问题（Host `userQuestions` 投影的 `active`）。
+ *
+ * 不是从消息正文里解析的：问题只存在于投影，必须单独拉。
+ * 缓存住是为了让 `detailUi`（同步函数、不能发请求）能直接渲染。
+ */
+let pendingQuestions: PendingUserQuestion[] = [];
+
+/** 防止 follow 的连续落库事件各自拉一次投影 */
+let refreshingQuestions = false;
+
+/** 拉取期间又来了新事件：当前这轮结束后再补一次 */
+let questionsDirty = false;
 
 /** 当前订阅的展示账本与运行态；running 初值来自 session/list。 */
 let conversation: Conversation | null = null;
@@ -283,6 +301,7 @@ export function logout(): void {
     closeSession();
     closeGatewaySession();
     clearPairing();
+    pendingQuestions = [];
     // CA 信任仍是宿主进程内的状态，但登出后不该被下一次配对「借用」：
     // 换一台电脑时指纹不同，重置后能保证重新走一次校验
     resetCaState();
@@ -336,6 +355,7 @@ const detailBridge: DetailBridge = {
     fetchSessions: () => withSession((options) => listSessions(options)),
     sessionKeyOf,
     sessionIdOf,
+    pendingQuestions: () => pendingQuestions,
 };
 
 /**
@@ -355,7 +375,70 @@ export function detailUi(): UiNode {
  * `sessionStart`（带 `options.sessionKey`）驱动——那里才是唯一建立连接的地方。
  */
 export async function onAction(actionId: string, value?: string): Promise<unknown> {
+    // 问题卡是整批提交：宿主把 callId 与每题的选择编成 JSON，
+    // 由这里翻成 Host 的 `userQuestions/answer` 调用
+    if (actionId === 'dsh.answerQuestions') return submitQuestionAnswers(value);
     return handleDetailAction(detailBridge, actionId, value);
+}
+
+/**
+ * 提交一批问题答案。
+ *
+ * 宿主负责收集每道题的选择并保证「每题至少一项」，插件仍要校验一遍：
+ * `detailUi` 与用户操作之间可能已经过了一轮刷新，旧卡片对应的问题可能已失效。
+ */
+async function submitQuestionAnswers(value?: string): Promise<unknown> {
+    const sessionId = selectedSessionId;
+    if (sessionId.length === 0) {
+        return { type: 'showMessage', text: '还没有选中会话' };
+    }
+    const parsed = parseAnswers(value);
+    if (parsed === null) {
+        return { type: 'showMessage', text: '答案格式无法识别，请刷新后重试' };
+    }
+    const pending = pendingQuestions.find((item) => item.callId === parsed.callId);
+    if (pending === undefined) {
+        return { type: 'showMessage', text: '这个问题已经失效，请刷新后重试' };
+    }
+    if (parsed.answers.length !== pending.questions.length) {
+        return { type: 'showMessage', text: '答案数量与问题不一致，请重试' };
+    }
+    try {
+        await withSession((options) => answerQuestions(options, sessionId, parsed.callId, parsed.answers));
+        await refreshPendingQuestions();
+        return { type: 'refreshUi', root: buildDetailUi(detailBridge) };
+    } catch (error) {
+        return { type: 'showMessage', text: `提交失败：${describeError(error)}` };
+    }
+}
+
+/** 宿主回传的整批答案 */
+function parseAnswers(
+    value?: string,
+): { callId: string; answers: UserQuestionAnswerItem[] } | null {
+    if (value === undefined || value.trim().length === 0) return null;
+    try {
+        const raw = JSON.parse(value) as { callId?: unknown; answers?: unknown };
+        if (typeof raw.callId !== 'string' || raw.callId.length === 0) return null;
+        if (!Array.isArray(raw.answers)) return null;
+        const answers: UserQuestionAnswerItem[] = [];
+        for (const item of raw.answers) {
+            if (typeof item !== 'object' || item === null || Array.isArray(item)) return null;
+            const row = item as Record<string, unknown>;
+            if (typeof row.id !== 'string' || row.id.length === 0) return null;
+            const selected = Array.isArray(row.selected)
+                ? row.selected.filter((x): x is string => typeof x === 'string')
+                : [];
+            const answer: UserQuestionAnswerItem = { id: row.id, selected };
+            if (typeof row.custom === 'string' && row.custom.trim().length > 0) {
+                answer.custom = row.custom.trim();
+            }
+            answers.push(answer);
+        }
+        return { callId: raw.callId, answers };
+    } catch {
+        return null;
+    }
 }
 
 /** 配对网关的显示名；未配对时给空串（此时不会用到） */
@@ -572,6 +655,11 @@ export async function sessionStart(options?: { sessionKey?: string }): Promise<b
                 reportTurn('done');
                 emitRunningStatus();
             },
+            onActivity() {
+                // 每条落库事件后重读一次问题投影：问题可能由 tool/call 带入，
+                // 而那条事件不产生聊天气泡
+                void refreshPendingQuestions();
+            },
             onClosed(reason) {
                 closeSession();
                 lastFailure = reason;
@@ -580,6 +668,9 @@ export async function sessionStart(options?: { sessionKey?: string }): Promise<b
         });
 
         emitRunningStatus();
+        // 连上后先读一次问题投影：用户进入详情页时可能已经有待答问题，
+        // 等到下一条事件才显示就太晚了
+        void refreshPendingQuestions();
         return true;
     } catch (error) {
         const message = describeError(error);
@@ -636,8 +727,55 @@ function applySessionList(sessions: SessionSummary[]): void {
     if (pendingSwitchKey.length > 0 && !ids.has(sessionIdOf(pendingSwitchKey))) pendingSwitchKey = '';
 }
 
+/**
+ * 重新读一次「还能回答的问题」，变化时请宿主重绘详情页。
+ *
+ * 只在投影内容真的变了时发 `refreshUi`：`ctx.session.emit` 会触发一次
+ * `detailUi` 调用，每条消息都发一次等于把整页重建当成轮询。
+ *
+ * 失败时**保留旧值**：网络抖一下就把问题卡清掉，用户会以为问题被取消了。
+ */
+async function refreshPendingQuestions(): Promise<void> {
+    const sessionId = selectedSessionId;
+    if (sessionId.length === 0) return;
+    // 拉取期间又来了事件：记下「脏」，本轮结束后再补一次，避免并发拉取
+    if (refreshingQuestions) {
+        questionsDirty = true;
+        return;
+    }
+    refreshingQuestions = true;
+    try {
+        do {
+            questionsDirty = false;
+            const next = await withSession((options) => fetchUserQuestions(options, sessionId));
+            if (next === null) return;
+            // 期间用户切了会话：这次结果属于旧会话，丢掉
+            if (selectedSessionId !== sessionId) return;
+            if (!sameQuestions(pendingQuestions, next)) {
+                pendingQuestions = next;
+                ctx.session.emit(JSON.stringify({ type: 'refreshUi' }));
+            }
+        } while (questionsDirty && selectedSessionId === sessionId);
+    } catch (error) {
+        ctx.log.w('dsh', `读取待回答问题失败：${describeError(error)}`);
+    } finally {
+        refreshingQuestions = false;
+    }
+}
+
+/** 只比「哪些调用、各几道题」：题面文案变化不影响用户已有的选择 */
+function sameQuestions(a: PendingUserQuestion[], b: PendingUserQuestion[]): boolean {
+    if (a.length !== b.length) return false;
+    return a.every((item, index) =>
+        item.callId === b[index].callId && item.questions.length === b[index].questions.length,
+    );
+}
+
 function emitMessage(message: FollowMessage): void {
-    ctx.session.emit(JSON.stringify({ type: 'message', role: message.role, text: message.text }));
+    // 处理过程随消息一起发给宿主：它渲染成折叠区，不占正文
+    const payload: Record<string, unknown> = { type: 'message', role: message.role, text: message.text };
+    if (message.detail !== undefined && message.detail.length > 0) payload.detail = message.detail;
+    ctx.session.emit(JSON.stringify(payload));
 }
 
 export interface SessionEventInput {
@@ -690,6 +828,7 @@ export function sessionStop(): void {
 function closeSession(): void {
     const follow = activeFollow;
     activeFollow = null;
+    pendingQuestions = [];
     // 回复收到一半就被停掉 → 记为「中断」。这条必须在清空缓冲前判断：
     // 缓冲非空意味着这一轮还没结束，用户是主动打断的
     if ((conversation?.buffer.length ?? 0) > 0) reportTurn('interrupted');

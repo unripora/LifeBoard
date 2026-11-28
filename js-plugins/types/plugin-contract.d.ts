@@ -226,7 +226,13 @@ export interface ChartPoint {
 
 /** 宿主内置图表。优先用它们而不是 `customImage`：一次实现、所有插件受益，且自动跟随深浅色。 */
 export type ChartSpec =
-    | { kind: 'line'; points: ChartPoint[]; unit?: string }
+    | {
+          kind: 'line';
+          points: ChartPoint[];
+          unit?: string;
+          /** 多序列叠加；非空时宿主优先渲染它，`points` 只作兜底 */
+          series?: Array<{ name: string; points: ChartPoint[] }>;
+      }
     | { kind: 'bar'; bars: ChartPoint[]; unit?: string; /** 高亮第几根（如「今天」），-1 表示都不高亮 */ highlightIndex?: number }
     | { kind: 'progressRing'; /** 0..1，越界由宿主收敛 */ fraction: number; centerText: string; subtitle?: string };
 
@@ -283,6 +289,13 @@ export interface ChatMessage {
     /** 展示用时间文案，为空不显示。 */
     timeLabel?: string | null;
     pending?: boolean;
+    /**
+     * 可折叠的处理过程（工具调用、思考片段等）。
+     *
+     * 不放进 `text`：那会把对话淹掉。宿主默认收起、点击展开；
+     * 留空则界面上不出现折叠入口。
+     */
+    detail?: string;
 }
 
 /**
@@ -325,13 +338,62 @@ export type UiNode =
           /** 是否套一层卡片，默认 true。**只有这里能决定套不套卡片**，嵌套容器一般写 false */
           card?: boolean;
           title?: string;
+          /**
+           * 非空表示这张卡片可以添加到主界面页签。
+           *
+           * 插件详情页与页签里渲染的是**同一棵子树**，不需要再写一份主界面 UI。
+           * 带 `widget` 的卡片通常也应 `card: true`。
+           */
+          widget?: {
+              /** 稳定标识；与插件 id 一起决定「这个页签里是否已经添加过」 */
+              id: string;
+              /** 添加卡片弹窗与卡片标题用的名字；为空时用 id */
+              title?: string;
+              /** `large` 占两列（窄屏一列时仍占满），默认 `small` 占一列 */
+              size?: 'small' | 'large';
+          };
           id?: string;
           locked?: boolean;
       }
     | { type: 'row'; children: UiNode[]; spacing?: Spacing; /** 窄屏自动折行，默认 true */ wrap?: boolean; id?: string; locked?: boolean }
     | { type: 'collapsible'; title: string; children: UiNode[]; /** 初始是否折叠，默认 true */ collapsed?: boolean; /** 折叠时标题右侧的摘要 */ summary?: string; id?: string; locked?: boolean }
+    | {
+          type: 'sheet';
+          /** 悬浮窗标题 */
+          title: string;
+          /** 页面上入口那一行文案，如「查看处理过程」 */
+          triggerLabel: string;
+          /** 入口右侧的次要信息，如「12 步」 */
+          triggerDetail?: string;
+          children: UiNode[];
+          id?: string;
+          locked?: boolean;
+      }
     | { type: 'spacer'; size?: Spacing; id?: string; locked?: boolean }
     | { type: 'divider'; id?: string; locked?: boolean }
+    | {
+          type: 'when';
+          /**
+           * 条件。只支持数据绑定或静态布尔，**不支持表达式**（那会滑向表达式语言）。
+           * 绑定不可用时按 `fallback` 渲染。
+           */
+          condition: Bound<boolean>;
+          /** 条件为真时渲染 */
+          children: UiNode[];
+          /** 条件为假时的内容；为空则不渲染任何东西 */
+          fallback?: UiNode[];
+          id?: string;
+          locked?: boolean;
+      }
+    | {
+          type: 'grid';
+          /** 列数，宿主收敛到 1–4，两端一致 */
+          columns?: number;
+          children: UiNode[];
+          spacing?: Spacing;
+          id?: string;
+          locked?: boolean;
+      }
 
     // ---- 内容 ----
     | {
@@ -351,7 +413,19 @@ export type UiNode =
           locked?: boolean;
       }
     | { type: 'statusCard'; label: string; value: Bound<string>; tone?: Tone; detail?: string; id?: string; locked?: boolean }
-    | { type: 'chart'; chart: ChartSpec; title?: string; id?: string; locked?: boolean }
+    | {
+          type: 'chart';
+          chart: ChartSpec;
+          title?: string;
+          /** 非空表示这张图表可以添加到主界面页签（与 `column.widget` 同义） */
+          widget?: {
+              id: string;
+              title?: string;
+              size?: 'small' | 'large';
+          };
+          id?: string;
+          locked?: boolean;
+      }
     | {
           type: 'image';
           dataUri: string;
@@ -397,6 +471,11 @@ export type UiNode =
           showTime?: boolean;
           /** 无消息时的提示文案，默认「暂无对话」 */
           emptyHint?: string;
+          /**
+           * 处理过程的呈现方式：`inline`（默认）在气泡里就地展开，
+           * `sheet` 只留一行入口、点击弹悬浮窗。
+           */
+          detailPresentation?: 'inline' | 'sheet';
           id?: string;
           locked?: boolean;
       }
@@ -486,6 +565,25 @@ export type UiNode =
       }
     | { type: 'toggle'; actionId: string; label: string; checked?: boolean; enabled?: boolean; id?: string; locked?: boolean }
     | {
+          type: 'slider';
+          /** 松手时回传 `onAction(actionId, 数值文本)`；数值不带无意义的小数位 */
+          actionId: string;
+          label?: string;
+          /** 默认 0 */
+          min?: number;
+          /** 默认 1；小于 min 时按 min 处理 */
+          max?: number;
+          /** 步长；`<= 0`（默认）表示连续滑动 */
+          step?: number;
+          /** 当前值（受控）；越界由宿主收敛 */
+          value?: number;
+          /** 数值后缀，如 '%'、'℃' */
+          unit?: string;
+          enabled?: boolean;
+          id?: string;
+          locked?: boolean;
+      }
+    | {
           type: 'picker';
           /** 为空时渲染成禁用态 */
           actionId: string;
@@ -505,6 +603,42 @@ export type UiNode =
           /** 多选时的确认按钮文案，空则用「确定」 */
           submitLabel?: string;
           emptyHint?: string;
+          id?: string;
+          locked?: boolean;
+      }
+
+    // ---- 问答 ----
+    | {
+          type: 'question';
+          /**
+           * 工具调用标识，宿主原样带回 `onAction` 的 value。
+           *
+           * 插件用它把答案对回 pending 的 `ask_user_question` 请求。
+           */
+          callId: string;
+          /** 提交动作；用户点提交时回传整批答案 */
+          actionId: string;
+          /** 卡片标题，空则用「需要你确认」 */
+          title?: string;
+          /** 提交按钮文案，默认「提交」 */
+          submitLabel?: string;
+          /** 题目列表；为空时整块不渲染 */
+          questions: Array<{
+              /** 题目标识，答案按它回填 */
+              id: string;
+              /** 题面 */
+              question: string;
+              /** 补充说明 */
+              detail?: string;
+              /** 分组小标题 */
+              header?: string;
+              /** 可选项；为空时只能填自定义答案 */
+              options?: Array<{ label: string; description?: string }>;
+              /** 是否可多选，默认单选 */
+              multiSelect?: boolean;
+              /** 是否允许填写选项之外的内容，默认 true；审批类应置 false */
+              allowCustom?: boolean;
+          }>;
           id?: string;
           locked?: boolean;
       }

@@ -57,6 +57,72 @@
 但依赖「只有第一条会话」的多会话插件会看不到后面的会话。`dsh` / `mihealth` 已同批
 重新打包并递增 `versionCode`，**旧插件包需重新安装**。
 
+### v5 同代增补 — 插件主动通知
+
+纯增量，**不递增 `apiVersion`**。
+
+| 变化 | 说明 |
+|---|---|
+| `ctx.notify({ title, body?, tag? })` | 插件主动发一条本地通知。返回 `{delivered:'weak'\|'strong'\|'none'}`；被限频时额外带 `reason:'rate-limited'` |
+| 限频 | 每插件每小时最多 10 条，超出不投递也不抛异常 |
+| 同 tag 覆盖 | 相同 `tag` 复用同一条通知 id，新的一条覆盖旧的 |
+| 权限 | 安卓 13+ 需 `POST_NOTIFICATIONS`；未授权返回 `none`。安卓端的通知通道由实现方按需建立 |
+| 点击 | `payload = plugin:<插件 id>`。安卓端直达该插件详情页；桌面端只把主窗口唤回前台（桌面通知无深链诉求） |
+
+**旧宿主会怎样**：`ctx.notify` 不存在，调用会以 `is not a function` 失败。
+用到它的插件请在 manifest 里把 `apiVersion` 提到 5，并提示用户升级 App。
+
+### v5 同代增补 — 滑块与条件/网格布局
+
+纯增量，**不递增 `apiVersion`**：老插件不写这些节点就完全不受影响。
+
+| 变化 | 说明 |
+|---|---|
+| 新节点 `slider` | 数值调节。字段：`actionId`（必填）、`label`、`min`、`max`、`step`、`value`、`unit`、`enabled`。**松手才提交**：拖动中只改本地状态，`onValueChangeFinished` 时以 `onAction(actionId, 数值文本)` 回传一次，数值不带无意义小数位（`50` 而不是 `50.0`） |
+| 新节点 `when` | 条件容器：`condition`（布尔绑定或静态布尔）、`children`、`fallback`。条件变化只重组这一支，不整页刷新；绑定不可用时按假处理 |
+| 新节点 `grid` | 固定列网格：`columns`（收敛到 1–4）、`children`、`spacing`。非 lazy 实现，避免卡片内嵌滚动与外层页面抢手势；两端列数一致，不做设备断点 |
+| `when.condition` 绑定 | 新增绑定点。数据源可用性与 `session:<key>:inputEnabled` 等布尔字段一致 |
+| 排序标签 | 新增 `slider` / `when` / `grid` 三种类型 key，旧偏好不受影响 |
+
+**旧宿主会怎样**：不认识的 `slider` / `when` / `grid` 会渲染成「此版本暂不支持」
+占位，不会静默消失。`when` 里被包住的内容在旧宿主上看不到，因此用到布局节点的插件
+建议在发布说明里提示用户升级 App。
+
+### v5 同代增补 — 实时订阅与趋势图
+
+纯增量，**不递增 `apiVersion`**。
+
+| 变化 | 说明 |
+|---|---|
+| `ctx.live.watch/next/pause/resume/close/state` | 宿主托管的实时订阅。`watch(url,{headers?})` 同步返回 id；`next(id)` 取 `open/message/reconnecting/closed` 事件；`pause/resume` 暂停期间只保留最新一条；`close` 主动关闭 |
+| 重连与心跳 | 非主动关闭时按 1s→2s→4s…（上限 30s）无限重连；WebSocket 30s ping 帧。每插件最多 8 条订阅 |
+| `ctx.metricSeries({metricKey,days?,bucket?,agg?})` | 宿主侧时间桶聚合，返回 `[{label,value}]`。`bucket` 为 `day/week/month`，`agg` 为 `avg/min/max/sum/count`；本地时区、周起点周一、空桶补零 |
+| 折线图多序列 | `chart.kind='line'` 新增可选 `series: [{name, points}]`；旧插件只传 `points` 不受影响 |
+
+**能力声明**：可在 manifest 的 `requires` 里写 `ctx.notify` / `ctx.live` / `ctx.metricSeries`，
+宿主用 `HostCapabilities` 精确匹配；旧宿主不认识这些名字会拒载并提示升级宿主，比运行时
+`is not a function` 更早暴露问题。`hour` 桶不受支持（指标按天聚合），传了会明确报错。
+
+### v5 同代增补 — 悬浮窗节点与处理过程展示方式
+
+纯增量，**不递增 `apiVersion`**：只是多了一个节点类型和一个可选字段，
+老插件不写就完全不受影响。
+
+| 变化 | 说明 |
+|---|---|
+| 新节点 `sheet` | 页面上只渲染一行入口，点击后把 `children` 放进悬浮层。字段：`title`、`triggerLabel`、`triggerDetail`、`children` |
+| `chat.detailPresentation` | `inline`（默认，就地展开）或 `sheet`（气泡只留入口，点击弹悬浮窗） |
+
+悬浮层尺寸由宿主决定，插件不参与：宽度与详情页卡片一致（手机为屏宽减两侧边距，
+桌面随窗口变宽），高度上限为可用高度的 80%，超出时窗内滚动。
+
+适用场景：处理过程（思考 / 工具调用记录）、待用户确认的问题卡。把 `question`
+包进 `sheet` 后，页面上只留「有 N 个问题待确认」，不再占掉大半页面。
+
+**旧宿主会怎样**：不认识的 `sheet` 节点会渲染成「此版本暂不支持」占位；
+`chat.detailPresentation` 被忽略，按 `inline` 处理。建议使用这两项能力的插件
+在 manifest 中把 `apiVersion` 提到 5，并提示用户升级 App。
+
 ### v4 — 详情页改为可组合节点树 + `ctx.report`
 
 **破坏性**：`detailUi` 不再返回 9 种固定区块（`text`/`statusCard`/`buttonRow`/`chart`/

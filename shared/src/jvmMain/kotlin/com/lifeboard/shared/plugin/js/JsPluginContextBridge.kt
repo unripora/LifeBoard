@@ -4,6 +4,9 @@ import com.lifeboard.jsengine.HostFunctionDispatcher
 import com.lifeboard.jsengine.JsRuntime
 import com.lifeboard.plugin.api.PluginContext
 import com.lifeboard.shared.log.AppLogger
+import com.lifeboard.shared.platform.DeliveryLevel
+import com.lifeboard.shared.platform.NotificationRequest
+import com.lifeboard.shared.platform.Notifier
 import com.lifeboard.shared.plugin.json.PluginJson
 import com.lifeboard.shared.plugin.json.PluginJsonArray
 import com.lifeboard.shared.plugin.json.PluginJsonObject
@@ -54,6 +57,14 @@ import kotlinx.coroutines.runBlocking
 class JsPluginContextBridge(
     private val contextProvider: () -> PluginContext,
     private val pluginIdProvider: () -> String,
+    /**
+     * 发通知的平台实现。
+     *
+     * 用提供器而不是实例：桌面端的通知器是懒创建的单例，
+     * 而桥接在插件加载时就构造好了，直接传实例会提前触发平台依赖装配。
+     * 返回 null 表示这一端没有通知能力，`ctx.notify` 如实报错而不是假装成功。
+     */
+    private val notifierProvider: (() -> Notifier?)? = null,
 ) : HostFunctionDispatcher {
 
     private val pluginContext: PluginContext get() = contextProvider()
@@ -68,6 +79,12 @@ class JsPluginContextBridge(
     fun setCollectDate(date: String) {
         collectDate = date
     }
+
+    /** 最近一小时内已发出的通知时间戳（限频窗口） */
+    private val notifyTimes = java.util.ArrayDeque<Long>()
+
+    /** 无 `tag` 通知的自增序号 */
+    private var notifySeq = 0
 
     /** 注册到 JS 的函数名清单，交给 [JsRuntime.registerHostFunctions]。 */
     fun functionNames(): List<String> = JsHostFunctions.CONTEXT
@@ -101,9 +118,11 @@ class JsPluginContextBridge(
                 )
                 "ctx.files.list" -> fileList()
                 "ctx.recentMetrics" -> recentMetrics(args.stringOrNull(0), args.optInt(1, 7))
+                "ctx.metricSeries" -> metricSeries(args)
                 "ctx.reportRawRecords" -> reportRawRecords(args)
                 "ctx.reportMetricQueried" -> reportMetricQueried(args)
                 "ctx.report" -> report(args)
+                "ctx.notify" -> notify(args)
                 "ctx.log.d", "ctx.log.i", "ctx.log.w", "ctx.log.e" ->
                     log(name.substringAfterLast('.'), args.stringOrNull(0), args.stringOrNull(1))
                 "ctx.pluginId" -> PluginJson.quote(pluginId)
@@ -272,6 +291,51 @@ class JsPluginContextBridge(
         return arr.toString()
     }
 
+    /**
+     * `ctx.metricSeries({ metricKey, days?, bucket?, agg? })`：时间桶聚合查询。
+     *
+     * 数据源复用 [PluginContext.recentMetrics]，因此天然只读本插件、只读已落库的指标；
+     * 聚合与补零交给 [MetricBucketAggregator]，保证所有插件的趋势图口径一致。
+     */
+    private fun metricSeries(args: PluginJsonArray): String {
+        val options = args.optJSONObject(0)
+            ?: return HostFunctionDispatcher.error("metricSeries 需要 options 对象")
+        val metricKey = options.optStringOrNull("metricKey")
+            ?: return HostFunctionDispatcher.error("metricSeries 需要 metricKey")
+        val days = options.optInt("days", DEFAULT_SERIES_DAYS).coerceIn(1, MAX_SERIES_DAYS)
+        val bucket = when (options.optString("bucket", "day").lowercase()) {
+            "day" -> MetricBucket.DAY
+            "week" -> MetricBucket.WEEK
+            "month" -> MetricBucket.MONTH
+            "hour" -> return HostFunctionDispatcher.error(
+                "metricSeries 不支持 hour 桶：指标按天聚合，无法还原小时颗粒度"
+            )
+            else -> return HostFunctionDispatcher.error("metricSeries 的 bucket 只能是 day/week/month")
+        }
+        val agg = when (options.optString("agg", "avg").lowercase()) {
+            "avg" -> MetricAgg.AVG
+            "min" -> MetricAgg.MIN
+            "max" -> MetricAgg.MAX
+            "sum" -> MetricAgg.SUM
+            "count" -> MetricAgg.COUNT
+            else -> return HostFunctionDispatcher.error(
+                "metricSeries 的 agg 只能是 avg/min/max/sum/count"
+            )
+        }
+        val samples = runBlocking { pluginContext.recentMetrics(metricKey, days) }
+        val points = MetricBucketAggregator.aggregate(samples, days, bucket, agg)
+        val arr = PluginJsonArray()
+        points.forEach { point ->
+            arr.put(
+                PluginJsonObject().apply {
+                    put("label", point.label)
+                    put("value", point.value)
+                }
+            )
+        }
+        return arr.toString()
+    }
+
     // ---------- 原始记录 ----------
 
     private fun reportRawRecords(args: PluginJsonArray): String {
@@ -313,6 +377,87 @@ class JsPluginContextBridge(
         return "null"
     }
 
+    // ---------- 通知 ----------
+
+    /**
+     * `ctx.notify({ title, body, tag })`：插件主动发一条本地通知。
+     *
+     * ## 限频与同 tag 覆盖
+     *
+     * 每个插件每小时最多 [NOTIFY_LIMIT_PER_HOUR] 条：通知是最容易被滥用的能力，
+     * 一个 bug 循环就能把用户的通知栏刷爆。同 `tag` 的通知复用同一个 id，
+     * 新的一条覆盖旧的（「同步进度」这类就应该是覆盖而不是堆叠）。
+     *
+     * ## 返回值
+     *
+     * `{ "delivered": "weak" | "strong" | "none" }`，与 [Notifier] 的送达程度一致。
+     * 被限频时返回 `{"delivered":"none","reason":"rate-limited"}`，**不抛错**：
+     * 通知失败不该把插件的业务逻辑打断。
+     */
+    private fun notify(args: PluginJsonArray): String {
+        val notifier = notifierProvider?.invoke()
+            ?: return HostFunctionDispatcher.error("当前端不支持通知")
+        val options = args.optJSONObject(0)
+            ?: return HostFunctionDispatcher.error("notify 需要一个选项对象")
+        val title = options.optString("title").trim()
+        if (title.isEmpty()) return HostFunctionDispatcher.error("notify 需要 title")
+        val body = options.optString("body")
+        val tag = options.optString("tag").trim()
+
+        if (!allowNotify()) return """{"delivered":"none","reason":"rate-limited"}"""
+
+        val level = runBlocking {
+            notifier.notify(
+                NotificationRequest(
+                    id = notificationId(tag),
+                    title = title,
+                    body = body,
+                    channelId = NOTIFY_CHANNEL_ID,
+                    // 插件通知不是用户配置的提醒档位，统一走普通档
+                    important = false,
+                    // 点击只回到应用；后续要做「打开插件详情页」时在这里换成深链
+                    payload = "plugin:$pluginId",
+                ),
+            )
+        }
+        return """{"delivered":"${level.token()}"}"""
+    }
+
+    /** 滑动窗口限频：只保留最近一小时内的时间戳 */
+    private fun allowNotify(): Boolean {
+        val now = System.currentTimeMillis()
+        synchronized(notifyTimes) {
+            while (notifyTimes.isNotEmpty() && now - notifyTimes.first() > NOTIFY_WINDOW_MS) {
+                notifyTimes.removeFirst()
+            }
+            if (notifyTimes.size >= NOTIFY_LIMIT_PER_HOUR) return false
+            notifyTimes.addLast(now)
+            return true
+        }
+    }
+
+    /**
+     * 通知 id。
+     *
+     * 有 `tag` 时按「插件 + tag」取稳定哈希，保证同 tag 覆盖；没有 tag 时用自增序号，
+     * 每条都是独立通知。取正数是因为 `NotificationRequest.id` 最终会变成
+     * `PendingIntent` 的 requestCode，负数在部分 ROM 上表现不一致。
+     */
+    private fun notificationId(tag: String): Int = synchronized(notifyTimes) {
+        val raw = if (tag.isNotEmpty()) {
+            "plugin:$pluginId:$tag"
+        } else {
+            "plugin:$pluginId:${notifySeq++}"
+        }
+        raw.hashCode() and Int.MAX_VALUE
+    }
+
+    private fun DeliveryLevel.token(): String = when (this) {
+        DeliveryLevel.NONE -> "none"
+        DeliveryLevel.WEAK -> "weak"
+        DeliveryLevel.STRONG -> "strong"
+    }
+
     // ---------- 日志 ----------
 
     private fun log(level: String, tag: String?, message: String?): String {
@@ -329,6 +474,28 @@ class JsPluginContextBridge(
         if (index < 0 || index >= length()) return null
         if (isNull(index)) return null
         return optStringOrNull(index)?.ifBlank { null }
+    }
+
+    companion object {
+        /**
+         * 插件通知使用的通道标识。
+         *
+         * Android 8+ 必须先建通道才有通知；实现方按这个 id 建一次即可
+         * （见 `AndroidNotifier.ensureChannel`）。桌面端忽略通道概念。
+         */
+        const val NOTIFY_CHANNEL_ID = "lifeboard_plugin"
+
+        /** 每插件每小时的发送上限 */
+        private const val NOTIFY_LIMIT_PER_HOUR = 10
+
+        /** 限频窗口 */
+        private const val NOTIFY_WINDOW_MS = 60 * 60 * 1000L
+
+        /** `ctx.metricSeries` 的默认窗口天数 */
+        private const val DEFAULT_SERIES_DAYS = 30
+
+        /** `ctx.metricSeries` 的窗口上限：约一年，避免一次查询把整段历史拉出来 */
+        private const val MAX_SERIES_DAYS = 366
     }
 }
 

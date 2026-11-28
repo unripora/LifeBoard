@@ -214,7 +214,7 @@ class PluginViewModel(
      * 装了什么、版本、指标都没变，它推来的 `PluginList` 与旧值**相等**，
      * StateFlow 会直接吞掉这次发射。而「登录态变了」恰恰不体现在
      * `PluginList` 里（它在 [toRow] 里现问插件），于是列表会一直停在
-     * 「已登录」——登录成功、登出、清除凭据后都遇到过这个问题。
+     * 「已登录」——登录、登出后都遇到过这个问题。
      *
      * 存一份原样盘面，动作完成后就能自己重跑一遍 [applyList] 把登录态刷新出来。
      */
@@ -224,10 +224,14 @@ class PluginViewModel(
     private suspend fun applyList(list: PluginList) {
         if (!list.ready) return
         lastList = list
-        val rows = list.installed.map { it.toRow(deps) }
+        // 第一段：只用盘面元数据渲染，**完全不碰插件运行时**。
+        //
+        // 读登录态要进运行时，而运行时是单线程 + 互斥：插件正在同步/回补时，
+        // 这个等待会阻塞在不可取消的运行时调用上（超时也打不断）。
+        // 之前的实现直接等它，结果就是「切回插件页一片空白，任务结束才恢复」。
         _state.value = _state.value.copy(
             loading = false,
-            installed = rows,
+            installed = list.installed.map { it.toRowWithoutAuth() },
             pending = list.pending.map {
                 PendingRow(
                     archiveName = it.archiveName,
@@ -246,13 +250,25 @@ class PluginViewModel(
                 )
             },
         )
+        // 第二段：异步补登录态与健康度。慢、超时或插件正忙都只影响这一列的文案，
+        // 列表本身已经可见可点。
+        scope.launch {
+            val detailed = list.installed.map { summary ->
+                withTimeoutOrNull(AUTH_STATE_TIMEOUT_MS) { summary.toRow(deps) }
+                    ?: summary.toRowWithoutAuth()
+            }
+            // 期间可能又来了新盘面：只在仍是这一份时才写回，避免用旧数据覆盖新数据
+            if (lastList === list) {
+                _state.value = _state.value.copy(installed = detailed)
+            }
+        }
     }
 
     /**
      * 用最近一次盘面重算列表（不重新扫描）。
      *
      * 给「插件集合没变、只有登录态或健康度变了」的动作收尾用：
-     * 登录、登出、清除凭据、立即同步。
+     * 登录、登出、立即同步。
      */
     private suspend fun reloadRows() {
         lastList?.let { applyList(it) }
@@ -355,6 +371,35 @@ class PluginViewModel(
             authStateUnknown = needsLogin && trusted && auth == null,
         )
     }
+
+    /**
+     * 读登录态超时的降级行：完全不碰插件运行时，只用盘面上的元数据。
+     *
+     * 插件正忙时列表必须仍能显示——「装了什么」是静态事实，不该被一次
+     * 登录态查询拖住。登录态与健康度显示为「待确认」，等下次刷新再补。
+     */
+    private fun PluginSummary.toRowWithoutAuth(): PluginRow = PluginRow(
+        pluginId = pluginId,
+        displayName = displayName,
+        packageName = packageName,
+        versionName = versionName,
+        archiveName = archiveName,
+        metricCount = metricCount,
+        trusted = trusted,
+        healthy = null,
+        healthMessage = "",
+        signatureHashes = signatureHashes,
+        needsLogin = needsLogin,
+        loginText = "",
+        // 读登录态超时/失败时也要给登录入口。
+        //
+        // 安卓的插件是按需加载，后台采集又占着单线程运行时，800ms 内问不到
+        // 登录态很常见；此时若不给按钮，界面上只剩「登录状态待确认」，
+        // 用户既不能登录也没有重试入口——这是一条死路。
+        // 「登录」走 startLogin(OPEN)，插件只读取当前阶段，不会误清已登录态。
+        needsLoginAction = needsLogin && trusted,
+        authStateUnknown = needsLogin && trusted,
+    )
 
     private fun authText(auth: AuthState?): String = when (auth) {
         null -> ""
@@ -466,6 +511,25 @@ class PluginViewModel(
     }
 
     /**
+     * 列表页开关：开启按当前签名重新信任，关闭即停止使用。
+     *
+     * 重新信任用的签名来自这一行自己（也就是列表里展示的那套），
+     * 不会替用户接受一个新签名。
+     */
+    fun setEnabled(row: PluginRow, enabled: Boolean) {
+        if (!enabled) {
+            revokeTrust(row)
+            return
+        }
+        scope.launch {
+            runCatching { deps.plugins.trust(row.packageName, row.signatureHashes.toSet()) }
+                .onFailure { AppLogger.error("启用插件 ${row.pluginId} 失败", it) }
+            _state.value = _state.value.copy(message = "已启用 ${row.displayName}")
+            refresh()
+        }
+    }
+
+    /**
      * 卸载：删包并撤销信任。
      *
      * @param clearData true 时连私有数据、凭据与历史采集一起清掉；
@@ -503,39 +567,6 @@ class PluginViewModel(
             runCatching { deps.plugins.uninstallPending(row.archiveName) }
                 .onFailure { AppLogger.error("删除坏包 ${row.archiveName} 失败", it) }
             _state.value = _state.value.copy(message = "已删除 ${row.archiveName}")
-            refresh()
-        }
-    }
-
-    /**
-     * 清除某插件的全部凭据，需要重新登录。不可逆，UI 必须先确认。
-     *
-     * 删完库还要调一次插件的 `logout`：契约要求宿主在用户清除凭据时这么做
-     * （见 `SourcePlugin.logout` 的注释）。插件通常把 token 缓存在内存里，
-     * 只删库不通知它，下一次调用就会把旧凭据重新写回去——用户看到的是
-     * 「清了但还显示已登录」，以为清除没生效。
-     */
-    fun clearCredentials(row: PluginRow) {
-        scope.launch {
-            val result = runCatching {
-                val count = deps.plugins.clearCredentials(row.pluginId)
-                // 登出失败不影响「已清除」这个结论：库里的凭据已经删掉了
-                runCatching { deps.pluginInvoker.logout(row.pluginId) }
-                    .onFailure { AppLogger.warn("清除凭据后通知插件 ${row.pluginId} 登出失败：${it.message}") }
-                count
-            }
-            _state.value = _state.value.copy(
-                message = result.fold(
-                    onSuccess = { count ->
-                        if (count > 0) "已清除 ${row.displayName} 的 $count 项凭据" else "该插件没有已保存的凭据"
-                    },
-                    onFailure = { error ->
-                        AppLogger.error("清除插件 ${row.pluginId} 的凭据失败", error)
-                        "清除凭据失败：${error.message ?: error::class.simpleName ?: "未知错误"}"
-                    },
-                ),
-            )
-            // 登录态变了，重新问一遍插件把它显示到列表行上
             refresh()
         }
     }
@@ -730,9 +761,8 @@ class PluginViewModel(
     /**
      * 登出：让插件清掉自己名下的凭据。
      *
-     * 与「清除凭据」的区别见 `PluginScreen` 的确认文案：登出是**插件自己**
-     * 执行的注销（清多少、清哪些由插件决定），清除凭据是**宿主直接删库**，
-     * 不依赖插件实现。两者都会在结束时刷一次列表，登录态才跟得上。
+     * 登出是**插件自己**执行的注销（清多少、清哪些由插件决定），
+     * 结束后会刷一次列表，登录态才跟得上。
      */
     fun logout(row: PluginRow) {
         scope.launch {
@@ -753,5 +783,13 @@ class PluginViewModel(
          * 再补一次全量重扫更划算——重扫会重复释放重建运行时。
          */
         const val CACHED_SNAPSHOT_WAIT_MS = 3_000L
+
+        /**
+         * 单行「读登录态」的等待上限。
+         *
+         * 插件运行时是单线程且调用互斥：插件正在同步/回补时，`authState` 会排队。
+         * 超过这个时间就按「待确认」渲染该行——列表是静态事实，不能被一次查询拖空。
+         */
+        const val AUTH_STATE_TIMEOUT_MS = 800L
     }
 }

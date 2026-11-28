@@ -45,6 +45,10 @@ object JsHostFunctions {
         "ctx.reportMetricQueried",
         // 事件型指标的即时累加上报：会话完成一轮、任务失败一次都走这条
         "ctx.report",
+        // 插件主动发本地通知（宿主统一限频、同 tag 覆盖）
+        "ctx.notify",
+        // 历史指标的时间桶聚合查询（宿主按本地时区分桶、补零）
+        "ctx.metricSeries",
         "ctx.log.d",
         "ctx.log.i",
         "ctx.log.w",
@@ -110,8 +114,18 @@ object JsHostFunctions {
         "ctx.session.emit",
     )
 
+    /** 宿主托管的实时订阅，见 [JsLiveBridge] */
+    val LIVE: List<String> = listOf(
+        "ctx.live.watch",
+        "ctx.live.next",
+        "ctx.live.pause",
+        "ctx.live.resume",
+        "ctx.live.close",
+        "ctx.live.state",
+    )
+
     /** 全部函数，注册时用。 */
-    val ALL: List<String> = CONTEXT + HTTP + CRYPTO + WS + STREAM + SESSION
+    val ALL: List<String> = CONTEXT + HTTP + CRYPTO + WS + STREAM + SESSION + LIVE
 
     /**
      * 函数名 → 所属能力组。
@@ -124,6 +138,7 @@ object JsHostFunctions {
         name.startsWith("ctx.ws.") -> "WS"
         name.startsWith("ctx.stream.") -> "STREAM"
         name.startsWith("ctx.session.") -> "SESSION"
+        name.startsWith("ctx.live.") -> "LIVE"
         name.startsWith("ctx.crypto.") || name.startsWith("ctx.codec.") -> "CRYPTO"
         else -> "CONTEXT"
     }

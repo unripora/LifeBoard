@@ -9,6 +9,7 @@ import com.lifeboard.plugin.api.ButtonNode
 import com.lifeboard.plugin.api.ChartNode
 import com.lifeboard.plugin.api.ChartPoint
 import com.lifeboard.plugin.api.ChartSpec
+import com.lifeboard.plugin.api.ChatDetailPresentation
 import com.lifeboard.plugin.api.ChatMessage
 import com.lifeboard.plugin.api.ChatNode
 import com.lifeboard.plugin.api.ChatRole
@@ -17,6 +18,7 @@ import com.lifeboard.plugin.api.CollapsibleNode
 import com.lifeboard.plugin.api.ColumnNode
 import com.lifeboard.plugin.api.DividerNode
 import com.lifeboard.plugin.api.Emphasis
+import com.lifeboard.plugin.api.GridNode
 import com.lifeboard.plugin.api.ImageNode
 import com.lifeboard.plugin.api.InputNode
 import com.lifeboard.plugin.api.KeyValue
@@ -27,11 +29,17 @@ import com.lifeboard.plugin.api.PickerCandidate
 import com.lifeboard.plugin.api.PickerMode
 import com.lifeboard.plugin.api.PickerNode
 import com.lifeboard.plugin.api.PluginNode
+import com.lifeboard.plugin.api.PluginWidget
 import com.lifeboard.plugin.api.ProgressNode
 import com.lifeboard.plugin.api.ProgressRingSpec
+import com.lifeboard.plugin.api.QuestionItem
+import com.lifeboard.plugin.api.QuestionNode
+import com.lifeboard.plugin.api.QuestionOption
 import com.lifeboard.plugin.api.RowNode
 import com.lifeboard.plugin.api.SelectNode
 import com.lifeboard.plugin.api.SelectOption
+import com.lifeboard.plugin.api.SheetNode
+import com.lifeboard.plugin.api.SliderNode
 import com.lifeboard.plugin.api.Spacing
 import com.lifeboard.plugin.api.SpacerNode
 import com.lifeboard.plugin.api.StatusCardNode
@@ -42,6 +50,8 @@ import com.lifeboard.plugin.api.ToggleNode
 import com.lifeboard.plugin.api.Tone
 import com.lifeboard.plugin.api.UnsupportedNode
 import com.lifeboard.plugin.api.VideoNode
+import com.lifeboard.plugin.api.WhenNode
+import com.lifeboard.plugin.api.WidgetSize
 import com.lifeboard.shared.log.AppLogger
 import com.lifeboard.shared.plugin.json.PluginJsonArray
 import com.lifeboard.shared.plugin.json.PluginJsonObject
@@ -66,6 +76,10 @@ import com.lifeboard.shared.plugin.json.PluginJsonObject
  * 而不是整个插件崩掉。
  */
 internal object JsUiNodeParser {
+    /** 单次问答的题目上限：超过这个数量的「选择」已经不适合在手机上逐条点 */
+    private const val MAX_QUESTION_ITEMS = 12
+    private const val MAX_QUESTION_OPTIONS = 20
+
     // ---------- 详情页 UI ----------
 
     /**
@@ -149,6 +163,7 @@ internal object JsUiNodeParser {
                 spacing = JsNodePayloadParser.run { o.optString("spacing").toSpacing() },
                 card = o.optBoolean("card", true),
                 title = o.optString("title"),
+                widget = o.optWidget(),
             )
             "row" -> RowNode(
                 children = o.optNodes("children", depth, budget),
@@ -161,8 +176,32 @@ internal object JsUiNodeParser {
                 collapsed = o.optBoolean("collapsed", true),
                 summary = o.optString("summary"),
             )
+            "sheet" -> SheetNode(
+                title = truncateDisplay(o.optString("title"), JsTypeConverter.MAX_DISPLAY_TEXT_BYTES),
+                triggerLabel = truncateDisplay(
+                    o.optString("triggerLabel"),
+                    JsTypeConverter.MAX_DISPLAY_TEXT_BYTES,
+                ).ifBlank { "查看详情" },
+                children = o.optNodes("children", depth, budget),
+                triggerDetail = truncateDisplay(
+                    o.optString("triggerDetail"),
+                    JsTypeConverter.MAX_DISPLAY_TEXT_BYTES,
+                ),
+            )
             "spacer" -> SpacerNode(size = JsNodePayloadParser.run { o.optString("size").toSpacing() })
             "divider" -> DividerNode()
+            // 条件容器：条件只接受绑定或静态布尔，解析规则与 input.enabled 一致
+            "when" -> WhenNode(
+                condition = o.optBoundBoolean("condition", true),
+                children = o.optNodes("children", depth, budget),
+                fallback = o.optNodes("fallback", depth, budget),
+            )
+            // 网格：列数越界在渲染层收敛，这里只取整数，避免解析期做业务判断
+            "grid" -> GridNode(
+                columns = o.optInt("columns", 2),
+                children = o.optNodes("children", depth, budget),
+                spacing = JsNodePayloadParser.run { o.optString("spacing").toSpacing() },
+            )
 
             // ---- 内容 ----
             "text" -> TextNode(
@@ -185,7 +224,11 @@ internal object JsUiNodeParser {
                 if (spec == null) {
                     UnsupportedNode(type = "chart:${o.optJSONObject("chart")?.optString("kind") ?: "?"}", id = id)
                 } else {
-                    ChartNode(chart = spec, title = o.optString("title"))
+                    ChartNode(
+                        chart = spec,
+                        title = o.optString("title"),
+                        widget = o.optWidget(),
+                    )
                 }
             }
             "image" -> ImageNode(
@@ -267,6 +310,19 @@ internal object JsUiNodeParser {
                     enabled = o.optBoolean("enabled", true),
                 )
             }
+            // 滑块必须能提交，没有 actionId 时按占位处理（与按钮一致）
+            "slider" -> o.optMachineString("actionId")?.takeIf { it.isNotBlank() }?.let { actionId ->
+                SliderNode(
+                    actionId = actionId,
+                    label = o.optString("label"),
+                    min = o.optDouble("min", 0.0),
+                    max = o.optDouble("max", 1.0),
+                    step = o.optDouble("step", 0.0),
+                    value = o.optDouble("value", 0.0),
+                    unit = o.optString("unit"),
+                    enabled = o.optBoolean("enabled", true),
+                )
+            } ?: UnsupportedNode(type = "slider:actionId 非法", id = id)
             "picker" -> o.optMachineString("actionId")?.takeIf { it.isNotBlank() }?.let { actionId ->
                 PickerNode(
                     actionId = actionId,
@@ -279,6 +335,23 @@ internal object JsUiNodeParser {
                     emptyHint = o.optString("emptyHint").ifBlank { "暂无可选项" },
                 )
             }
+            // 多题一次提交：DSH 的 answer 要求一个 callId 下每道题都有 entry，
+            // 拆成多个 select 无法汇总成一次回传（见 QuestionItem 的说明）
+            "question" -> o.optMachineString("callId")?.takeIf { it.isNotBlank() }?.let { callId ->
+                val actionId = o.optMachineString("actionId")?.takeIf { it.isNotBlank() }
+                val questions = o.optQuestionItems()
+                when {
+                    actionId == null -> UnsupportedNode(type = "question:actionId 非法", id = id)
+                    questions.isEmpty() -> UnsupportedNode(type = "question:没有有效题目", id = id)
+                    else -> QuestionNode(
+                        callId = callId,
+                        actionId = actionId,
+                        questions = questions,
+                        title = o.optString("title"),
+                        submitLabel = o.optString("submitLabel").ifBlank { "提交" },
+                    )
+                }
+            } ?: UnsupportedNode(type = "question:callId 非法", id = id)
 
             // ---- 对话 ----
             "chat" -> ChatNode(
@@ -288,6 +361,11 @@ internal object JsUiNodeParser {
                 maxHeightDp = o.optInt("maxHeightDp", 0),
                 showTime = o.optBoolean("showTime", true),
                 emptyHint = o.optString("emptyHint").ifBlank { "暂无对话" },
+                detailPresentation = if (o.optString("detailPresentation") == "sheet") {
+                    ChatDetailPresentation.SHEET
+                } else {
+                    ChatDetailPresentation.INLINE
+                },
             )
 
             // ---- 媒体（本期只降级）----
@@ -326,6 +404,9 @@ internal object JsUiNodeParser {
         is ColumnNode -> copy(id = id, locked = locked)
         is RowNode -> copy(id = id, locked = locked)
         is CollapsibleNode -> copy(id = id, locked = locked)
+        is SheetNode -> copy(id = id, locked = locked)
+        is WhenNode -> copy(id = id, locked = locked)
+        is GridNode -> copy(id = id, locked = locked)
         is SpacerNode -> copy(id = id, locked = locked)
         is DividerNode -> copy(id = id, locked = locked)
         is TextNode -> copy(id = id, locked = locked)
@@ -342,10 +423,53 @@ internal object JsUiNodeParser {
         is InputNode -> copy(id = id, locked = locked)
         is SelectNode -> copy(id = id, locked = locked)
         is ToggleNode -> copy(id = id, locked = locked)
+        is SliderNode -> copy(id = id, locked = locked)
         is ChatNode -> copy(id = id, locked = locked)
         is PickerNode -> copy(id = id, locked = locked)
+        is QuestionNode -> copy(id = id, locked = locked)
         is AudioNode -> copy(id = id, locked = locked)
         is VideoNode -> copy(id = id, locked = locked)
+    }
+
+    /**
+     * 解析 `questions` 数组。
+     *
+     * 坏题目直接丢弃而不是让整张卡失败：一道题的字段写错，不该连带
+     * 另外几道能回答的题一起消失。全部丢弃时上层会转成占位节点。
+     */
+    private fun PluginJsonObject.optQuestionItems(): List<QuestionItem> {
+        val arr = optJSONArray("questions") ?: return emptyList()
+        val limit = minOf(arr.length(), MAX_QUESTION_ITEMS)
+        return (0 until limit).mapNotNull { i ->
+            val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+            val id = obj.optString("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val question = obj.optString("question")
+            if (question.isBlank()) return@mapNotNull null
+            QuestionItem(
+                id = id,
+                question = truncateDisplay(question, JsTypeConverter.MAX_DISPLAY_TEXT_BYTES),
+                detail = truncateDisplay(obj.optString("detail"), JsTypeConverter.MAX_DISPLAY_TEXT_BYTES),
+                header = truncateDisplay(obj.optString("header"), JsTypeConverter.MAX_DISPLAY_TEXT_BYTES),
+                options = obj.optQuestionOptions(),
+                multiSelect = obj.optBoolean("multiSelect", false),
+                allowCustom = obj.optBoolean("allowCustom", true),
+            )
+        }
+    }
+
+    /** 解析选项；label 为空的选项丢弃（回传按 label 匹配，空 label 无法回传） */
+    private fun PluginJsonObject.optQuestionOptions(): List<QuestionOption> {
+        val arr = optJSONArray("options") ?: return emptyList()
+        val limit = minOf(arr.length(), MAX_QUESTION_OPTIONS)
+        return (0 until limit).mapNotNull { i ->
+            val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+            val label = obj.optString("label")
+            if (label.isBlank()) return@mapNotNull null
+            QuestionOption(
+                label = truncateDisplay(label, JsTypeConverter.MAX_DISPLAY_TEXT_BYTES),
+                description = truncateDisplay(obj.optString("description"), JsTypeConverter.MAX_DISPLAY_TEXT_BYTES),
+            )
+        }
     }
 
     /** 递归解析 children；单层子节点数超限时截断，避免一个 row 里塞几千个节点 */
@@ -359,6 +483,17 @@ internal object JsUiNodeParser {
         return (0 until limit).mapNotNull { i ->
             arr.optJSONObject(i)?.let { toNode(it, depth + 1, budget) }
         }
+    }
+
+    /** 解析 `widget` 标记；id 为空或不是对象时视为没有声明 */
+    private fun PluginJsonObject.optWidget(): PluginWidget? {
+        val obj = optJSONObject("widget") ?: return null
+        val id = obj.optString("id").trim().takeIf { it.isNotEmpty() } ?: return null
+        // 与排序 key 同一条约束：机器标识不能截断，超长整块放弃
+        if (id.utf8Size() > JsTypeConverter.MAX_MACHINE_FIELD_BYTES) return null
+        val title = truncateDisplay(obj.optString("title"), JsTypeConverter.MAX_DISPLAY_TEXT_BYTES)
+        val size = if (obj.optString("size").lowercase() == "large") WidgetSize.LARGE else WidgetSize.SMALL
+        return PluginWidget(id = id, title = title.ifBlank { id }, size = size)
     }
 
     // ---- 绑定点解析 ----

@@ -266,8 +266,16 @@ sealed interface SessionAction {
  */
 sealed interface SessionUiEvent {
 
-    /** 追加一条完整消息 */
-    data class Message(val role: ChatRole, val text: String) : SessionUiEvent
+    /**
+     * 追加一条完整消息。
+     *
+     * @param detail 可折叠的处理过程（工具调用、思考片段）；为空则不显示折叠区
+     */
+    data class Message(
+        val role: ChatRole,
+        val text: String,
+        val detail: String = "",
+    ) : SessionUiEvent
 
     /**
      * 追加到当前回复末尾的流式片段。
@@ -284,4 +292,19 @@ sealed interface SessionUiEvent {
 
     /** 会话被插件侧关闭，宿主应停止会话并显示原因 */
     data class Closed(val reason: String) : SessionUiEvent
+
+    /**
+     * 请宿主重新调用 [SourcePlugin.detailUi] 并重绘整棵节点树。
+     *
+     * ## 为什么需要它
+     *
+     * 节点树是拉取式的：宿主只在打开详情页或插件动作返回 `RefreshUi` 时重建。
+     * 但有些 UI 变化不由用户操作触发——例如 DSH 的 `ask_user_question` 在
+     * 对话进行中弹出，用户此刻并没有点任何按钮。没有这个事件，问题卡只能
+     * 等到下一次用户动作才出现，而那时对话已经卡住了。
+     *
+     * 宿主应做去抖：一次重建就能覆盖多条消息引发的多次请求。
+     * 这个事件不影响会话消息与连接状态。
+     */
+    data object RefreshUi : SessionUiEvent
 }

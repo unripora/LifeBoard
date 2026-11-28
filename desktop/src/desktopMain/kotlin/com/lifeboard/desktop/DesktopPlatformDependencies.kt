@@ -46,6 +46,7 @@ import com.lifeboard.shared.platform.SecretCodec
 import com.lifeboard.shared.platform.SettingsStore
 import com.lifeboard.shared.platform.SourceHealthProbe
 import com.lifeboard.shared.platform.TextFileExporter
+import com.lifeboard.shared.ui.plugin.widget.SharedPluginWidgetsBackend
 import com.lifeboard.shared.log.AppLogger
 import com.lifeboard.shared.plugin.host.HostPluginContext
 import com.lifeboard.shared.repository.CredentialVault
@@ -62,7 +63,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.lang.reflect.InvocationTargetException
+import kotlinx.coroutines.suspendCancellableCoroutine
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.prefs.Preferences
@@ -207,6 +208,8 @@ object DesktopPlatformDependencies {
             // 卸载/清空数据要删库里的历史采集，两份 Store 与界面读的是同一个库
             pluginStore = stores.pluginStore,
             metricStore = stores.metricStore,
+            // 插件 `ctx.notify` 走同一个平台通知器（托盘气泡）
+            notifierProvider = { notifierInternal },
         )
     }
 
@@ -256,7 +259,10 @@ object DesktopPlatformDependencies {
         )
     }
 
-    fun create(): PlatformDependencies = PlatformDependencies(
+    fun create(): PlatformDependencies {
+        // 插件宿主只建一个：卡片后端与列表页必须看到同一份「装了什么/信不信」
+        val pluginHost = DesktopPluginHost(pluginRepository)
+        return PlatformDependencies(
         settings = settings,
         appInfo = DesktopAppInfo(),
         filePicker = SwingFilePicker(),
@@ -268,7 +274,7 @@ object DesktopPlatformDependencies {
         dashboard = DesktopDashboardBackend(stores.dashboardStore),
         screenTime = screenTimeBackendInternal,
         sourceHealth = DesktopSourceHealthProbe,
-        plugins = DesktopPluginHost(pluginRepository),
+        plugins = pluginHost,
         pluginInvoker = pluginInvokerInternal,
         // 详情页的「全部数据」：纯查库，不碰 QuickJS 运行时
         pluginDetailStore = DesktopPluginDetailStore(stores.pluginStore) { pluginRepository },
@@ -334,7 +340,10 @@ object DesktopPlatformDependencies {
         logStore = stores.logStore,
         // 规则编辑页要「选应用」（M4-4.6）：桌面端扫开始菜单快捷方式拿真实 exe 路径
         appCatalog = DesktopAppCatalog(),
+        // 插件卡片：详情页里带 widget 标记的卡片可添加到页签
+        pluginWidgets = SharedPluginWidgetsBackend(pluginInvokerInternal, pluginHost),
     )
+    }
 
     /**
      * 应用启动时的初始化（M4-4.1）。
@@ -529,33 +538,63 @@ private class PrefsSettingsStore : SettingsStore {
  * 桌面没有「分享」这一环：文件系统就是出口，用户选一个位置存下来，
  * 之后自己用邮件或聊天工具发。所以这里给的是保存对话框，不是「选个应用」。
  *
- * ## 必须在 EDT 上弹
+ * ## 必须在 EDT 上弹，而且必须异步
  *
- * 与 [SwingFilePicker] 同理，`showSaveDialog` 在非 EDT 线程调用会画出空白窗口。
- * 对话框本身是模态阻塞的，所以 `suspend` 语义与契约一致：
- * 拿到返回值的时刻就是用户点完按钮之后。
+ * `showSaveDialog` 在非 EDT 线程调用会画出空白窗口；但只在 EDT 上还不够。
+ * 这个函数是 `suspend` 的，调用方（`viewModelScope`）本身就跑在 Compose 的
+ * 协程栈上，就地弹模态窗口会在协程栈内部开 AWT 嵌套事件循环——与
+ * [SwingFilePicker] 里记录的是同一个坑（嵌套 flush 重入 → 协程续体被恢复两次
+ * → `Symbol cannot be cast` → 闪退）。所以同样先挂起、再 `invokeLater`，
+ * 让对话框从事件循环顶层弹出。
  */
 private object SwingTextFileExporter : TextFileExporter {
 
     override val available: Boolean = true
 
     override suspend fun export(fileName: String, mimeType: String, content: String): Boolean {
-        val chooser = JFileChooser().apply {
-            dialogTitle = "导出日志"
-            // 预填文件名：用户点导出就是想存一份，不该再让他起名字
-            selectedFile = File(defaultDirectory(), fileName)
-            fileSelectionMode = JFileChooser.FILES_ONLY
-        }
-        if (chooser.showSaveDialog(null) != JFileChooser.APPROVE_OPTION) return false
+        val target = chooseTarget(fileName) ?: return false
 
-        val target = chooser.selectedFile ?: return false
-        return runCatching {
-            // 对话框自己会问「是否覆盖」，这里直接写
-            target.parentFile?.mkdirs()
-            target.writeText(content)
-            true
-        }.getOrDefault(false)
+        // 写盘放到 IO：导出的日志可能有几百 KB，不该压在 UI 线程上
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                // 对话框自己会问「是否覆盖」，这里直接写
+                target.parentFile?.mkdirs()
+                target.writeText(content)
+                true
+            }.getOrDefault(false)
+        }
     }
+
+    /**
+     * 弹保存对话框，等用户选完再返回目标文件。
+     *
+     * 取消或对话框异常都返回 null——调用方只需要知道「没存成」。
+     */
+    private suspend fun chooseTarget(fileName: String): File? =
+        suspendCancellableCoroutine { cont ->
+            SwingUtilities.invokeLater {
+                if (!cont.isActive) return@invokeLater
+                val chosen = try {
+                    JFileChooser().apply {
+                        dialogTitle = "导出日志"
+                        // 预填文件名：用户点导出就是想存一份，不该再让他起名字
+                        selectedFile = File(defaultDirectory(), fileName)
+                        fileSelectionMode = JFileChooser.FILES_ONLY
+                    }.let { chooser ->
+                        if (chooser.showSaveDialog(null) == JFileChooser.APPROVE_OPTION) {
+                            chooser.selectedFile
+                        } else {
+                            null
+                        }
+                    }
+                } catch (e: Throwable) {
+                    // 对话框内部异常：当作「没存」，不要升级成崩溃
+                    AppLogger.error("保存对话框异常", e)
+                    null
+                }
+                cont.resumeWith(Result.success(chosen))
+            }
+        }
 
     /**
      * 默认落在用户主目录。
@@ -608,35 +647,70 @@ private class DesktopAppInfo : AppInfo {
  * 虽然通常就是 EDT，但协程调度器并不保证这一点——`scope.launch` 的续体
  * 可能落在别的线程上，所以这里显式切回 EDT，不依赖调用方碰巧在主线程。
  *
- * ## 为什么用 invokeAndWait 而不是 invokeLater
+ * ## 为什么**任何情况**下都不能就地弹模态窗口
  *
- * 契约是 `suspend`，调用方要拿到用户选择的结果才能继续。`invokeLater`
- * 会立即返回、拿不到值，等于把「等用户选完」这件事丢掉，只能靠回调绕回来，
- * 那样 `pickFile` 的返回值就失去意义了。
+ * 这里曾经有一条「已经在 EDT 上就直接弹」的快捷分支，加上更早的
+ * `invokeAndWait` 写法。两者都会在插件跑长任务（例如回补 30 天）时点
+ * 「选择插件文件」直接闪退，报的是同一对错误：
+ * `Fatal exception in coroutines machinery ...` 与
+ * `class kotlinx.coroutines.internal.Symbol cannot be cast to ... PickedFile`。
  *
- * `invokeAndWait` 会阻塞当前线程直到对话框关闭。这里阻塞是安全的：
- * 调用方在 IO 或 UI 协程里，不在渲染的关键路径上。
+ * 根因不是文件选择本身，而是**模态对话框的嵌套事件循环**：
+ *
+ * 1. Compose 的协程（包括 `rememberCoroutineScope()` 起的那些）由
+ *    `FlushCoroutineDispatcher` 调度，而它在「已经在 UI 线程上」时会
+ *    **内联执行**。所以 `pickFile` 实际上是在一段协程栈里被调用的。
+ * 2. 此时调 `showOpenDialog`，AWT 会在同一个线程上开一个嵌套事件循环；
+ *    Compose 仍在这个嵌套循环里继续渲染、并 flush 自己的协程队列。
+ * 3. 长任务期间队列里堆着大量待恢复的续体，flush 有活可干；嵌套的
+ *    flush 会重入上一次 flush 的交换队列，把同一个
+ *    `DispatchedContinuation` 跑第二遍。第二次 `takeState()` 拿到的是
+ *    `UNDEFINED` 哨兵值（就是那个 `Symbol`），它被当作恢复值塞给续体，
+ *    续体里第一个 `CHECKCAST`（这里是 `PickedFile`）就抛 CCE。
+ * 4. 这个 CCE 抛在 `DispatchedTask.run` 内部，按 kotlinx 的约定属于
+ *    「协程机制自身出错」，于是报致命异常并闪退。
+ *
+ * 所以「模态对话框阻塞 EDT 是可接受的」这个判断是错的：阻塞本身没问题，
+ * 错在**让嵌套事件循环发生在协程栈内部**。修法是：一律先挂起，再用
+ * `invokeLater` 把窗口排到事件循环顶层去弹。这时协程栈已经退出，
+ * 嵌套循环外面没有 flush，也就不会重入。
+ *
+ * `invokeAndWait` 同样不能用：在 EDT 上会自己等自己，在别的线程上会把
+ * Compose 的调度线程占住，症状与上面一样。
  */
 private class SwingFilePicker : FilePicker {
 
+    /**
+     * 同时只允许一个选择窗口。
+     *
+     * 用户连点两下时，第二个窗口会开在第一个窗口的嵌套事件循环里——
+     * 正是上面要躲开的形态。这里把第二下当成「取消」直接返回 null。
+     */
+    private val picking = Mutex()
+
     override suspend fun pickFile(mimeTypes: List<String>): PickedFile? {
-        // 已经在 EDT 上时不能再 invokeAndWait——会自己等自己，永久死锁
-        return if (SwingUtilities.isEventDispatchThread()) {
-            showChooser(mimeTypes)
-        } else {
-            val holder = arrayOfNulls<PickedFile>(1)
-            try {
-                SwingUtilities.invokeAndWait { holder[0] = showChooser(mimeTypes) }
-            } catch (e: InterruptedException) {
-                // 线程被中断说明用户关了窗口或应用正在退出，当作「没选」处理
-                Thread.currentThread().interrupt()
-                return null
-            } catch (e: InvocationTargetException) {
-                // 对话框内部异常，交给上层当「没选」，不要升级成崩溃
-                AppLogger.error("文件选择器异常", e.targetException ?: e)
-                return null
+        if (!picking.tryLock()) return null
+
+        try {
+            return suspendCancellableCoroutine { cont ->
+                // 即使当前就在 EDT 上也要 invokeLater：把窗口排到事件循环顶层，
+                // 不要让它嵌在调用方（Compose 协程 / flush）的栈里
+                SwingUtilities.invokeLater {
+                    if (!cont.isActive) return@invokeLater
+                    val picked = try {
+                        showChooser(mimeTypes)
+                    } catch (e: Throwable) {
+                        // 对话框内部异常：当作「没选」，不要升级成崩溃
+                        AppLogger.error("文件选择器异常", e)
+                        null
+                    }
+                    // resumeWith 是 Continuation 的成员，不依赖扩展函数的重载解析
+                    cont.resumeWith(Result.success(picked))
+                }
             }
-            holder[0]
+        } finally {
+            // 选完、取消、抛异常、协程被取消，都要放锁，否则按钮永久失效
+            picking.unlock()
         }
     }
 

@@ -15,6 +15,7 @@ import com.lifeboard.plugin.api.CodeNode
 import com.lifeboard.plugin.api.CollapsibleNode
 import com.lifeboard.plugin.api.ColumnNode
 import com.lifeboard.plugin.api.DividerNode
+import com.lifeboard.plugin.api.GridNode
 import com.lifeboard.plugin.api.ImageNode
 import com.lifeboard.plugin.api.InputNode
 import com.lifeboard.plugin.api.KeyValueNode
@@ -22,8 +23,11 @@ import com.lifeboard.plugin.api.ListNode
 import com.lifeboard.plugin.api.PickerNode
 import com.lifeboard.plugin.api.PluginNode
 import com.lifeboard.plugin.api.ProgressNode
+import com.lifeboard.plugin.api.QuestionNode
 import com.lifeboard.plugin.api.RowNode
 import com.lifeboard.plugin.api.SelectNode
+import com.lifeboard.plugin.api.SheetNode
+import com.lifeboard.plugin.api.SliderNode
 import com.lifeboard.plugin.api.SpacerNode
 import com.lifeboard.plugin.api.StatusCardNode
 import com.lifeboard.plugin.api.TableNode
@@ -31,6 +35,7 @@ import com.lifeboard.plugin.api.TextNode
 import com.lifeboard.plugin.api.ToggleNode
 import com.lifeboard.plugin.api.UnsupportedNode
 import com.lifeboard.plugin.api.VideoNode
+import com.lifeboard.plugin.api.WhenNode
 import com.lifeboard.shared.panel.CardDragState
 import com.lifeboard.shared.panel.dragHandle
 
@@ -107,6 +112,9 @@ internal fun RenderNode(node: PluginNode, context: RenderContext) {
         is ColumnNode -> RenderColumn(node, context)
         is RowNode -> RenderRow(node, context)
         is CollapsibleNode -> RenderCollapsible(node, context)
+        is SheetNode -> RenderSheet(node, context)
+        is WhenNode -> RenderWhen(node, context)
+        is GridNode -> RenderGrid(node, context)
         is SpacerNode -> RenderSpacer(node)
         is DividerNode -> RenderDivider()
 
@@ -132,7 +140,9 @@ internal fun RenderNode(node: PluginNode, context: RenderContext) {
         is InputNode -> RenderInput(node, context)
         is SelectNode -> RenderSelect(node, context)
         is ToggleNode -> RenderToggle(node, context)
+        is SliderNode -> RenderSlider(node, context)
         is PickerNode -> RenderPicker(node, context)
+        is QuestionNode -> RenderQuestion(node, context)
 
         // 媒体（本期只降级）
         is AudioNode -> RenderMediaUnsupported("音频")

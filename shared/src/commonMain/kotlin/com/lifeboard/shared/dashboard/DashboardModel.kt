@@ -29,6 +29,14 @@ enum class CardType {
      * 而图表卡要能同时画「步数 + 睡眠」，语义对不上。
      */
     CHART,
+
+    /**
+     * 插件卡片：插件用 `ColumnNode.widget` 标记的卡片，可以放进页签并直接操作。
+     *
+     * 配置在 `configJson` 里：`{pluginId, widgetId, size}`。宿主不缓存插件 UI，
+     * 渲染时重新调用插件的 `detailUi` 并取出对应子树。
+     */
+    PLUGIN_WIDGET,
 }
 
 /**

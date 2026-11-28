@@ -3,6 +3,7 @@ package com.lifeboard.shared.plugin.js
 import com.lifeboard.plugin.api.Align
 import com.lifeboard.plugin.api.BarChartSpec
 import com.lifeboard.plugin.api.ChartPoint
+import com.lifeboard.plugin.api.ChartSeries
 import com.lifeboard.plugin.api.ChartSpec
 import com.lifeboard.plugin.api.Emphasis
 import com.lifeboard.plugin.api.KeyValue
@@ -84,6 +85,8 @@ internal object JsNodePayloadParser {
         "line" -> LineChartSpec(
             points = o.optJSONArray("points").toChartPoints(),
             unit = o.optString("unit"),
+            // 多序列为可选增量：旧插件不传就是空，回落单序列
+            series = o.optJSONArray("series").toChartSeries(),
         )
         "bar" -> BarChartSpec(
             bars = o.optJSONArray("bars").toChartPoints(),
@@ -103,6 +106,17 @@ internal object JsNodePayloadParser {
         return (0 until length()).mapNotNull { i ->
             val o = optJSONObject(i) ?: return@mapNotNull null
             ChartPoint(label = o.optString("label"), value = o.optDouble("value", 0.0))
+        }
+    }
+
+    /** 解析多序列：`[{ name, points: [{label, value}] }]`；缺失或空返回空表 */
+    private fun PluginJsonArray?.toChartSeries(): List<ChartSeries> {
+        if (this == null) return emptyList()
+        return (0 until length()).mapNotNull { i ->
+            val o = optJSONObject(i) ?: return@mapNotNull null
+            val points = o.optJSONArray("points").toChartPoints()
+            if (points.isEmpty()) return@mapNotNull null
+            ChartSeries(name = o.optString("name"), points = points)
         }
     }
 

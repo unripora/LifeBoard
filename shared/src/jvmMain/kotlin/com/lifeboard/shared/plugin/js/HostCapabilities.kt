@@ -32,6 +32,15 @@ object HostCapabilities {
     /** 凭据读写 */
     const val CTX_CREDENTIALS = "ctx.credentials"
 
+    /** 插件主动发本地通知（`ctx.notify`） */
+    const val CTX_NOTIFY = "ctx.notify"
+
+    /** 宿主托管的实时订阅（`ctx.live`） */
+    const val CTX_LIVE = "ctx.live"
+
+    /** 历史指标时间桶聚合查询（`ctx.metricSeries`） */
+    const val CTX_METRIC_SERIES = "ctx.metricSeries"
+
     /**
      * 当前已实现、可供 `requires` 匹配的能力。**只列已验证可用项**
      *
@@ -44,6 +53,9 @@ object HostCapabilities {
         CONTRACT_LOGIN_INTENT,
         CTX_FILES_WRITE,
         CTX_CREDENTIALS,
+        CTX_NOTIFY,
+        CTX_LIVE,
+        CTX_METRIC_SERIES,
     )
 
     /**

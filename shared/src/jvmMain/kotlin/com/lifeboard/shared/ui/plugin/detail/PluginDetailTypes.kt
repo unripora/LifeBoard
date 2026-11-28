@@ -38,6 +38,13 @@ data class PluginDetailUiState(
     val root: PluginNode? = null,
     /** 区块顺序策略：默认按插件给的顺序，自定义按用户拖动后的顺序 */
     val orderMode: BlockOrderMode = BlockOrderMode.DEFAULT,
+    /**
+     * 详情页顶层块的展示顺序（见 PluginPageOrder）。
+     *
+     * 与 `root` 的 children 顺序分离：信息块、全部数据、操作块不在插件树里，
+     * 但同样参与拖动排序。
+     */
+    val pageOrder: List<String> = emptyList(),
     /** 「全部数据」：上次同步拿到的原始条目，按指标分组 */
     val rawGroups: List<RawRecordGroup> = emptyList(),
     /** 当前选中的时间段 */

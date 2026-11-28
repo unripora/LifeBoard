@@ -15,8 +15,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.update
@@ -103,6 +106,21 @@ class PluginSessionController(
 
     @Volatile
     private var active: Boolean = false
+
+    /**
+     * 「请重拉详情页」信号。
+     *
+     * 插件在会话里发现界面需要变化（例如待回答问题出现）时发 `refreshUi`，
+     * 页面据此重新调用 `detailUi`。只做信号、不带数据：节点树是拉取式的，
+     * 重拉一次就能拿到全部最新内容。
+     *
+     * `extraBufferCapacity = 1` + `tryEmit`：会话回调可能在插件线程上，
+     * 不能挂起；同一瞬间多个请求合并成一次重建即可（领取方会去抖）。
+     */
+    private val _uiRefresh = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+
+    /** 详情页订阅它来重建节点树；见 [_uiRefresh] */
+    val uiRefresh: SharedFlow<Unit> = _uiRefresh.asSharedFlow()
 
     private var deltaJob: Job? = null
 
@@ -329,7 +347,7 @@ class PluginSessionController(
     fun apply(event: SessionUiEvent) {
         val key = activeKey
         when (event) {
-            is SessionUiEvent.Message -> appendMessage(key, event.role, event.text)
+            is SessionUiEvent.Message -> appendMessage(key, event.role, event.text, event.detail)
             is SessionUiEvent.Delta -> applyDelta(key, event.text)
             is SessionUiEvent.Status -> stateOf(key).update {
                 it.copy(
@@ -343,6 +361,10 @@ class PluginSessionController(
                 )
             }
             SessionUiEvent.Clear -> stateOf(key).update { it.copy(messages = emptyList()) }
+            // 不改会话状态：只通知页面重拉节点树，由领取方去抖
+            SessionUiEvent.RefreshUi -> {
+                _uiRefresh.tryEmit(Unit)
+            }
             is SessionUiEvent.Closed -> {
                 appendMessage(key, ChatRole.SYSTEM, event.reason)
                 active = false
@@ -463,10 +485,12 @@ class PluginSessionController(
         }
     }
 
-    private fun appendMessage(key: String, role: ChatRole, text: String) {        if (text.isEmpty()) return
+    private fun appendMessage(key: String, role: ChatRole, text: String, detail: String = "") {
+        // 正文为空但有处理过程：仍然落一条，折叠区就是它的全部内容
+        if (text.isEmpty() && detail.isEmpty()) return
         pendingAssistant[key] = false
         stateOf(key).update { current ->
-            val messages = current.messages + ChatMessage(role, text)
+            val messages = current.messages + ChatMessage(role, text, detail = detail)
             current.copy(messages = messages.takeLast(MAX_MESSAGES))
         }
     }

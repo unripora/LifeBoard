@@ -287,8 +287,7 @@ class PluginRuntimeManager<T : Any>(
     }
 
     /** 关闭全部实例（宿主退出） */
-    fun shutdownAll(closer: (T) -> Unit = close) {
-        val all = synchronized(lock) {
+    fun shutdownAll(closer: (T) -> Unit = close) {        val all = synchronized(lock) {
             val snapshot = slots.values.filterNot { it.closing }.mapNotNull { it.runtime }
             slots.clear()
             snapshot

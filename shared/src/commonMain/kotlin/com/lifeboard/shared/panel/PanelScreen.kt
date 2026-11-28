@@ -56,9 +56,15 @@ import com.lifeboard.shared.dashboard.ChartConfigCodec
 import com.lifeboard.shared.dashboard.ChartDensity
 import com.lifeboard.shared.dashboard.ChartType
 import com.lifeboard.shared.dashboard.DashboardCards
+import com.lifeboard.shared.dashboard.PluginWidgetCodec
+import com.lifeboard.shared.dashboard.PluginWidgetConfig
+import com.lifeboard.plugin.api.WidgetSize
 import com.lifeboard.shared.platform.LocalPlatform
+import com.lifeboard.shared.platform.PluginWidgetEntry
+import com.lifeboard.shared.platform.PluginWidgetsBackend
 import com.lifeboard.shared.repository.model.DashboardCard
 import java.time.LocalDate
+import kotlin.math.min
 
 /**
  * 单张卡片的**最小可读宽度**。
@@ -77,6 +83,48 @@ private val CARD_MIN_WIDTH = 320.dp
  * 4 列在 1400dp 以上的桌面上正好是参考图那种「一屏 4 个方块」的密度。
  */
 private const val MAX_CARD_COLUMNS = 4
+
+/**
+ * 一张卡占几列。
+ *
+ * 只有插件卡片声明了 `LARGE` 才跨两列；其余卡片保持原有的一列。
+ * 列数不足两列时退化为 1，不能出现「占两列的卡挤在一列里」。
+ */
+internal fun cardSpan(card: DashboardCard, columns: Int): Int {
+    if (DashboardCards.parseType(card.type) != CardType.PLUGIN_WIDGET) return 1
+    val config = PluginWidgetCodec.decode(card.configJson) ?: return 1
+    return if (config.size == WidgetSize.LARGE) min(2, columns) else 1
+}
+
+/**
+ * 按 span 把卡片切成行。
+ *
+ * 用「累加 span，放不下就换行」而不是 `chunked(columns)`：
+ * 大卡之后可能只剩下半行，硬塞一张小卡会把它压成半宽，
+ * 用户看到的是「这张卡怎么窄了」而不是「换行了」。
+ *
+ * @param entries 原始下标与卡片；下标用于拖动排序，不能在分组时丢
+ */
+internal fun chunkBySpan(
+    entries: List<Pair<Int, DashboardCard>>,
+    columns: Int,
+): List<List<Pair<Int, DashboardCard>>> {
+    val rows = mutableListOf<List<Pair<Int, DashboardCard>>>()
+    var current = mutableListOf<Pair<Int, DashboardCard>>()
+    var used = 0
+    for (entry in entries) {
+        val span = cardSpan(entry.second, columns)
+        if (current.isNotEmpty() && used + span > columns) {
+            rows += current
+            current = mutableListOf()
+            used = 0
+        }
+        current += entry
+        used += span
+    }
+    if (current.isNotEmpty()) rows += current
+    return rows
+}
 
 /**
  * 首页仪表盘。
@@ -160,6 +208,18 @@ fun PanelScreen(
     // 正在编辑配置的那张图表卡。null 表示不在编辑
     var editingChartCard by remember(tabId) { mutableStateOf<DashboardCard?>(null) }
 
+    // 插件卡片：只在「添加卡片」打开时拉一次，避免每次进面板都逐个调插件的 detailUi。
+    // 某个插件卡住时由后端限时，失败就当没有可添加的卡片。
+    val widgetBackend = deps.pluginWidgets
+    var pluginWidgets by remember(tabId) { mutableStateOf<List<PluginWidgetEntry>>(emptyList()) }
+    var loadingPluginWidgets by remember(tabId) { mutableStateOf(false) }
+    LaunchedEffect(adding, widgetBackend) {
+        if (!adding || widgetBackend == null) return@LaunchedEffect
+        loadingPluginWidgets = true
+        pluginWidgets = runCatching { widgetBackend.listWidgets() }.getOrDefault(emptyList())
+        loadingPluginWidgets = false
+    }
+
     // 正在换绑数据源的那张指标卡。null 表示不在换绑。
     // 与 pickingMetric 分开：换绑针对一张已存在的卡，加卡针对「将要新增的卡」，
     // 两者共用一个弹窗但落点不同
@@ -222,23 +282,29 @@ fun PanelScreen(
                 // 只有确实读完了才显示空态：未就绪时上面已经用默认卡片兜住
                 EmptyTabHint(
                     onAdd = { adding = true },
-                    // 用户页签才有「添加卡片」；面板被清空时同样可以加回去
-                    canAdd = DashboardCards.isCardTab(tabId) && addable.isNotEmpty(),
+                    // 用户页签才有「添加卡片」；面板被清空时同样可以加回去。
+                    // 装配了插件卡片后端时，即使内置类型都加过了也还能加插件卡
+                    canAdd = DashboardCards.isCardTab(tabId) &&
+                        (addable.isNotEmpty() || widgetBackend != null),
                 )
             }
 
             // 卡片按行切成若干列。用 Column + 行内 Row 而不是 LazyVerticalGrid：
-            // 外层已经是纵向滚动，嵌套一个可滚动的网格会把滚动手势抢走
-            rows.withIndex().chunked(columns).forEach { indexedChunk ->
+            // 外层已经是纵向滚动，嵌套一个可滚动的网格会把滚动手势抢走。
+            // 大卡（插件声明 LARGE）占两列，所以按 span 累加分行而不是 chunked。
+            chunkBySpan(rows.withIndex().map { it.index to it.value }, columns).forEach { rowEntries ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    indexedChunk.forEach { (index, card) ->
+                    var used = 0
+                    rowEntries.forEach { (index, card) ->
                         val type = DashboardCards.parseType(card.type) ?: return@forEach
+                        val span = cardSpan(card, columns)
+                        used += span
                         Column(
                             modifier = Modifier
-                                .weight(1f)
+                                .weight(span.toFloat())
                                 .dragHandle(
                                     enabled = editing,
                                     index = index,
@@ -264,10 +330,12 @@ fun PanelScreen(
                             // 保留这一行而不是整条藏起来：它是重新打开的入口
                             if (card.enabled) {
                                 CardHost(
+                                    card = card,
                                     type = type,
                                     state = state,
                                     metricReading = metricStates.firstOrNull { it.cardId == card.cardId },
                                     chartState = chartStates.firstOrNull { it.cardId == card.cardId },
+                                    pluginWidgets = widgetBackend,
                                     // 指标卡可以点开换数据源（M6b2c）。其他类型传 null：
                                     // 它们读的是固定位置的数据，没有「换源」这回事
                                     onChangeMetricSource = if (type == CardType.METRIC) {
@@ -289,14 +357,16 @@ fun PanelScreen(
                     }
                     // 末行不足列数时用空白撑住，否则最后一张卡会被拉成整行宽，
                     // 与上一行的列宽对不齐
-                    repeat(columns - indexedChunk.size) {
+                    repeat(columns - used) {
                         Spacer(Modifier.weight(1f))
                     }
                 }
             }
 
             // 编辑态才出现：没有任何卡可加时整块不显示，避免一个点不动的按钮
-            if (editing && DashboardCards.isCardTab(tabId) && addable.isNotEmpty()) {
+            if (editing && DashboardCards.isCardTab(tabId) &&
+                (addable.isNotEmpty() || widgetBackend != null)
+            ) {
                 OutlinedButton(
                     onClick = { adding = true },
                     modifier = Modifier.fillMaxWidth(),
@@ -317,6 +387,9 @@ fun PanelScreen(
     if (adding) {
         AddCardDialog(
             candidates = addable,
+            pluginWidgets = pluginWidgets,
+            loadingPlugins = loadingPluginWidgets,
+            canAddPlugins = widgetBackend != null,
             onDismiss = { adding = false },
             onPick = { type ->
                 if (type == CardType.METRIC) {
@@ -335,6 +408,18 @@ fun PanelScreen(
                         // 关掉再让用户重开一遍，等于什么都没说
                         if (ok) adding = false
                     }
+                }
+            },
+            onPickPlugin = { entry ->
+                dashboardVm.addPluginWidget(
+                    tabId = tabId,
+                    config = PluginWidgetConfig(
+                        pluginId = entry.pluginId,
+                        widgetId = entry.widgetId,
+                        size = entry.size,
+                    ),
+                ) { ok ->
+                    if (ok) adding = false
                 }
             },
         )
@@ -430,11 +515,15 @@ fun PanelScreen(
  */
 @Composable
 private fun CardHost(
+    /** 插件卡片要读 configJson；其余类型只用到 type */
+    card: DashboardCard,
     type: CardType,
     state: PanelUiState,
     metricReading: MetricCardState?,
     /** 图表卡的渲染输入；非图表卡为 null */
     chartState: ChartCardState?,
+    /** 插件卡片的渲染入口；未装配时为 null */
+    pluginWidgets: PluginWidgetsBackend?,
     /** 指标卡的「换数据源」入口；非指标卡为 null */
     onChangeMetricSource: (() -> Unit)?,
     onRefresh: () -> Unit,
@@ -479,6 +568,43 @@ private fun CardHost(
         // 图表卡：数据与渲染都在 5.1 接入。配置损坏与「无数据」分开说明——
         // 前者要用户去改配置，后者只是这个时间窗内还没有数据
         CardType.CHART -> ChartCard(state = chartState)
+
+        // 插件卡片：内容是插件在 detailUi 里声明并标记的可操作子树
+        CardType.PLUGIN_WIDGET -> PluginWidgetCard(card = card, backend = pluginWidgets)
+    }
+}
+
+/**
+ * 插件卡片。
+ *
+ * 配置坏了与「这一端没装配插件后端」分开说：前者要用户删掉重加，
+ * 后者是桌面/测试环境的已知限制，换一台设备就好。
+ */
+@Composable
+private fun PluginWidgetCard(card: DashboardCard, backend: PluginWidgetsBackend?) {
+    val config = PluginWidgetCodec.decode(card.configJson)
+    when {
+        config == null -> GlassCard(modifier = Modifier.fillMaxWidth()) {
+            Text(
+                "插件卡片配置已损坏，请删除后重新添加。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        backend == null -> GlassCard(modifier = Modifier.fillMaxWidth()) {
+            Text(
+                "这一端暂不支持插件卡片。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        else -> backend.Render(
+            pluginId = config.pluginId,
+            widgetId = config.widgetId,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 
@@ -1127,15 +1253,20 @@ private fun CardEditBar(
 @Composable
 private fun AddCardDialog(
     candidates: List<CardType>,
+    /** 插件声明可添加的卡片；需要先调各插件 detailUi，因此是异步结果 */
+    pluginWidgets: List<PluginWidgetEntry>,
+    loadingPlugins: Boolean,
+    canAddPlugins: Boolean,
     onDismiss: () -> Unit,
     onPick: (CardType) -> Unit,
+    onPickPlugin: (PluginWidgetEntry) -> Unit,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("添加卡片") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                if (candidates.isEmpty()) {
+                if (candidates.isEmpty() && !canAddPlugins) {
                     Text(
                         "没有可添加的卡片了。",
                         style = MaterialTheme.typography.bodySmall,
@@ -1147,6 +1278,44 @@ private fun AddCardDialog(
                         onClick = { onPick(type) },
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text(DashboardCards.labelOf(type)) }
+                }
+                if (canAddPlugins) {
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                    Text(
+                        "插件卡片",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    when {
+                        loadingPlugins -> Text(
+                            "正在读取插件卡片…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+
+                        pluginWidgets.isEmpty() -> Text(
+                            "已安装的插件没有提供可添加的卡片。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+
+                        else -> pluginWidgets.forEach { entry ->
+                            TextButton(
+                                onClick = { onPickPlugin(entry) },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    Text(entry.title)
+                                    Text(
+                                        "${entry.pluginName} · " +
+                                            if (entry.size == WidgetSize.LARGE) "大卡" else "小卡",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         },

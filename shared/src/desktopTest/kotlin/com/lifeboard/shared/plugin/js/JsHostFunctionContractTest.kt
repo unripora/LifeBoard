@@ -57,6 +57,7 @@ class JsHostFunctionContractTest {
             "CodecApi" to "ctx.codec",
             "LogApi" to "ctx.log",
             "WsApi" to "ctx.ws",
+            "LiveApi" to "ctx.live",
             "StreamApi" to "ctx.stream",
             "SessionApi" to "ctx.session",
         )
@@ -161,7 +162,7 @@ class JsHostFunctionContractTest {
     fun `四个桥接注册的函数合起来就是全集`() {
         val grouped = JsHostFunctions.CONTEXT + JsHostFunctions.HTTP +
             JsHostFunctions.CRYPTO + JsHostFunctions.WS + JsHostFunctions.STREAM +
-            JsHostFunctions.SESSION
+            JsHostFunctions.SESSION + JsHostFunctions.LIVE
 
         assertEquals(
             "分组清单与 ALL 不一致",

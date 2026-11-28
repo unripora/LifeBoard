@@ -20,8 +20,11 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.time.LocalDate
@@ -55,6 +58,14 @@ class PluginDetailViewModel(private val deps: PlatformDependencies) {
     private var sessionController: PluginSessionController? = null
 
     /**
+     * 订阅「插件要求重绘节点树」的协程。
+     *
+     * 一个插件只有一个控制器，重复装配（动作后再进 startBinding）不应再起第二条
+     * 收集协程，否则每次刷新会触发两次 `detailUi`。
+     */
+    private var refreshJob: kotlinx.coroutines.Job? = null
+
+    /**
      * 会话绑定。
      *
      * 用稳定对象转发到当前控制器，而不是直接把控制器传进界面：
@@ -83,27 +94,26 @@ class PluginDetailViewModel(private val deps: PlatformDependencies) {
         )
         _state.value = _state.value.copy(
             orderMode = mode,
-            root = displayRoot(pluginRoot, mode),
+            // 顺序偏好只影响「块怎么排」，不改插件给的节点树本身
+            pageOrder = buildPageOrder(pluginRoot, mode),
         )
     }
 
     /**
      * 拖动结束：只在自定义模式下生效，并把新顺序落盘。
      *
-     * 参数是根 children 的下标——渲染层只对根的直接子节点开放拖动，
-     * 所以这里不需要处理嵌套层级。
+     * 参数是页面块的展示下标（信息 / 全部数据 / 插件子块 / 操作都在同一串里），
+     * 与插件树的下标无关。
      */
     fun onBlockDrop(from: Int, to: Int) {
         if (_state.value.orderMode != BlockOrderMode.CUSTOM) return
-        val root = _state.value.root ?: return
-        val children = rootChildren(root)
-        val moved = moveNode(children, from, to)
-        if (moved == children) return
+        val moved = movePageOrder(_state.value.pageOrder, from, to)
+        if (moved == _state.value.pageOrder) return
         deps.settings.putString(
-            BLOCK_ORDER_KEY_PREFIX + currentPluginId,
-            Json.encodeToString(nodeOrderKeys(moved)),
+            PAGE_ORDER_KEY_PREFIX + currentPluginId,
+            Json.encodeToString(moved),
         )
-        _state.value = _state.value.copy(root = withRootChildren(root, moved))
+        _state.value = _state.value.copy(pageOrder = moved)
     }
 
     private fun readOrderMode(pluginId: String): BlockOrderMode =
@@ -120,16 +130,26 @@ class PluginDetailViewModel(private val deps: PlatformDependencies) {
     }
 
     /**
-     * 按顺序策略套用用户偏好。
+     * 计算页面块的展示顺序。
      *
-     * 只重排根节点 children：树结构下给每个容器维护独立顺序偏好会让设置项
-     * 指数膨胀，且插件每次调整结构都会让保存的顺序错位。
+     * 插件子块的 key 由节点自身决定（id 或「类型#下标」），所以插件刷新树后
+     * 只要块还在，用户调好的位置就能沿用。
      */
-    private fun displayRoot(root: PluginNode?, mode: BlockOrderMode): PluginNode? {
-        if (root == null || mode != BlockOrderMode.CUSTOM) return root
-        val children = rootChildren(root)
-        if (children.isEmpty()) return root
-        return withRootChildren(root, applyNodeOrder(children, readSavedOrder(currentPluginId)))
+    private fun buildPageOrder(root: PluginNode?, mode: BlockOrderMode): List<String> {
+        val nodes = pageNodes(root)
+        val default = defaultPageOrder(nodes)
+        if (mode != BlockOrderMode.CUSTOM) return default
+
+        val savedPage = readPageOrder(currentPluginId)
+        if (savedPage.isNotEmpty()) return applyPageOrder(default, savedPage)
+        // 没有页面级偏好时，用旧的 plugin.blockOrder 迁移一次插件子块顺序
+        return migratePluginOrder(default, readSavedOrder(currentPluginId))
+    }
+
+    private fun readPageOrder(pluginId: String): List<String> {
+        val text = deps.settings.getString(PAGE_ORDER_KEY_PREFIX + pluginId, "")
+        if (text.isEmpty()) return emptyList()
+        return runCatching { Json.decodeFromString<List<String>>(text) }.getOrDefault(emptyList())
     }
 
     /** 界面离开时调用，取消在途的协程 */
@@ -158,18 +178,18 @@ class PluginDetailViewModel(private val deps: PlatformDependencies) {
                 null
             }
 
+            this@PluginDetailViewModel.currentPluginId = pluginId
+            pluginRoot = root
+            val mode = readOrderMode(pluginId)
             _state.value = _state.value.copy(
                 loading = false,
                 missing = false,
                 info = buildDetailInfo(deps, summary),
-                orderMode = readOrderMode(pluginId),
-                root = null,
+                orderMode = mode,
+                root = root,
+                pageOrder = buildPageOrder(root, mode),
             )
-            this@PluginDetailViewModel.currentPluginId = pluginId
-            pluginRoot = root
-            val ordered = displayRoot(root, _state.value.orderMode)
-            _state.value = _state.value.copy(root = ordered)
-            startBindingIfNeeded(pluginId, ordered)
+            startBindingIfNeeded(pluginId, root)
             reloadRaw(pluginId, _state.value.rawRange)
         }
     }
@@ -183,6 +203,7 @@ class PluginDetailViewModel(private val deps: PlatformDependencies) {
             PluginInvokerSessionEndpoint(deps.pluginInvoker, pluginId)
         }
         sessionController = controller
+        observeUiRefresh(pluginId, controller)
         // 注册数据源，渲染层求值时按 source 名查表
         PluginBindingRegistry.attach(pluginId, SessionBindingSource(conversation))
         PluginBindingRegistry.attach(
@@ -198,9 +219,35 @@ class PluginDetailViewModel(private val deps: PlatformDependencies) {
         }
     }
 
+    /**
+     * 订阅插件的「请重绘」信号。
+     *
+     * 只重建插件自己的节点树，不重读通用信息与原始条目：这个信号来自会话
+     * 过程中的界面变化（例如 DSH 的问题卡出现），与采集数据无关，重读那两块
+     * 既慢又会把用户正在看的时间段/翻页位置冲掉。
+     */
+    private fun observeUiRefresh(pluginId: String, controller: PluginSessionController) {
+        if (refreshJob != null) return
+        refreshJob = scope.launch {
+            // 多条消息可能各发一次 refreshUi：conflate 只保留最新请求，
+            // 避免为同一批变化连续拉多次 detailUi
+            controller.uiRefresh.conflate().collect {
+                val refreshed = runCatching {
+                    withContext(Dispatchers.IO) { deps.pluginInvoker.detailUi(pluginId) }
+                }.onFailure {
+                    AppLogger.warn("插件 $pluginId 要求重绘，但 detailUi 失败：${it.message}")
+                }.getOrNull() ?: return@collect
+                pluginRoot = refreshed
+                _state.value = _state.value.copy(
+                    root = refreshed,
+                    pageOrder = buildPageOrder(refreshed, _state.value.orderMode),
+                )
+            }
+        }
+    }
+
     /** 切换会话 key，复用连接与控制器中按 key 隔离的消息。 */
-    fun switchSession(sessionKey: String) {
-        val controller = sessionController ?: return
+    fun switchSession(sessionKey: String) {        val controller = sessionController ?: return
         if (sessionKey.isBlank() || sessionKey == controller.activeSessionKey) return
         _state.value = _state.value.copy(currentSessionKey = sessionKey)
         controller.startAsync(sessionKey, SessionConfig())
@@ -285,7 +332,12 @@ class PluginDetailViewModel(private val deps: PlatformDependencies) {
         //      界面上留下一句「Job was cancelled」，而数据其实刚拉回来
         //   2. 顶栏的圆环完全不知道有活在跑，看着像卡死
         // 后台任务的定义就是它该活过页面，所以交给进程级的 TaskCenter。
-        TaskCenter.launch("插件操作", info.displayName ?: info.pluginId) {
+        // 标题用按钮上的文案，而不是笼统的「插件操作」。
+        //
+        // 任务面板是事后唯一能查「刚才做了什么」的地方：只写「插件操作」，
+        // 用户看到一个任务在跑却不知道是同步今天还是回补 30 天，等于没有记录。
+        val actionLabel = labelOfAction(_state.value.root, actionId) ?: "插件操作"
+        TaskCenter.launch(actionLabel, info.displayName ?: info.pluginId) {
             _state.value = _state.value.copy(busy = true)
 
             // 不再订阅 streamDeltas：详情页改成节点树后，增量没有可靠的落点
@@ -313,12 +365,25 @@ class PluginDetailViewModel(private val deps: PlatformDependencies) {
                     is ActionResult.RefreshUi -> {
                         // 刷新后仍是同一批节点，只是内容变了：顺序偏好要重新套上，
                         // 否则用户调好的顺序每同步一次就被插件打回原形
-                        pluginRoot = result.root
-                        _state.value.copy(
-                            busy = false,
-                            root = displayRoot(result.root, _state.value.orderMode),
-                            message = "已完成",
-                        )
+                        //
+                        // root 为 null 表示「这次没拿到界面」（插件超时/被中断/未信任）。
+                        // 此时**必须保留上一次的树**：直接清空会让整页内容连同按钮一起消失，
+                        // 用户刚点完同步就看到一片空白，既不知道成没成功，也没有重试入口。
+                        val refreshed = result.root
+                        if (refreshed != null) {
+                            pluginRoot = refreshed
+                            _state.value.copy(
+                                busy = false,
+                                root = refreshed,
+                                pageOrder = buildPageOrder(refreshed, _state.value.orderMode),
+                                message = "已完成",
+                            )
+                        } else {
+                            _state.value.copy(
+                                busy = false,
+                                message = "已同步，但界面暂时无法刷新（插件未响应），显示的是上一次的内容",
+                            )
+                        }
                     }
                     is ActionResult.ShowMessage ->
                         _state.value.copy(busy = false, message = result.text)
@@ -353,8 +418,20 @@ class PluginDetailViewModel(private val deps: PlatformDependencies) {
         }
     }
 
-    /** 从插件盘面里找一个插件。找不到说明已被卸载 */
+    /**
+     * 从插件盘面里找一个插件。找不到说明已被卸载。
+     *
+     * **优先读已发布的盘面**，找不到才重扫。这条顺序很关键：
+     * `refresh()` 会全量重扫并重建所有插件运行时，而详情页在每次操作后都要
+     * 重新取一次摘要——在同步刚结束、插件还在收尾时重扫，会把正在使用的实例
+     * 连根拔掉，界面上表现为「内容连同按钮一起消失」。
+     */
     private suspend fun findSummary(pluginId: String): PluginSummary? {
+        // 宿主扫过时这里立刻返回当前值；没扫过则等一小会儿，仍没有才重扫
+        val cached = withTimeoutOrNull(SNAPSHOT_WAIT_MS) {
+            deps.plugins.snapshots().first { it.ready }
+        }
+        cached?.installed?.firstOrNull { it.pluginId == pluginId }?.let { return it }
         val list = withContext(Dispatchers.IO) { deps.plugins.refresh() }
         return list.firstOrNull { it.pluginId == pluginId }
     }
@@ -458,39 +535,18 @@ class PluginDetailViewModel(private val deps: PlatformDependencies) {
      * 删完还要通知插件登出（契约要求，见 `SourcePlugin.logout`）：
      * 插件通常把 token 缓存在内存里，不通知它，下一次调用可能把旧凭据写回来。
      */
-    fun clearCredentials() {
-        val info = _state.value.info ?: return
-        scope.launch {
-            val result = runCatching {
-                val count = withContext(Dispatchers.IO) { deps.plugins.clearCredentials(info.pluginId) }
-                runCatching { withContext(Dispatchers.IO) { deps.pluginInvoker.logout(info.pluginId) } }
-                    .onFailure { AppLogger.warn("清除凭据后通知插件 ${info.pluginId} 登出失败：${it.message}") }
-                count
-            }
-            _state.value = _state.value.copy(
-                message = result.fold(
-                    onSuccess = { count ->
-                        if (count > 0) "已清除 ${info.displayName} 的 $count 项凭据" else "该插件没有已保存的凭据"
-                    },
-                    onFailure = { error ->
-                        AppLogger.error("清除插件 ${info.pluginId} 的凭据失败", error)
-                        "清除凭据失败：${error.message ?: error::class.simpleName ?: "未知错误"}"
-                    },
-                ),
-                info = if (result.isSuccess) {
-                    _state.value.info?.copy(
-                        loginText = "未登录",
-                        needsLoginAction = true,
-                        authStateUnknown = false,
-                    )
-                } else {
-                    _state.value.info
-                },
-            )
-        }
-    }
-
     fun consumeMessage() {
         _state.value = _state.value.copy(message = null)
+    }
+
+    private companion object {
+        /**
+         * 等宿主盘面首值的上限。
+         *
+         * 宿主通常已经扫过（切页签、从列表点进来），首值立刻到手；
+         * 只有冷启动直落详情页时才需要等。给 1.5 秒是为了避免「为了拿一条摘要
+         * 就全量重扫」——那条路径会把正在同步的插件运行时连根拔掉。
+         */
+        const val SNAPSHOT_WAIT_MS = 1_500L
     }
 }

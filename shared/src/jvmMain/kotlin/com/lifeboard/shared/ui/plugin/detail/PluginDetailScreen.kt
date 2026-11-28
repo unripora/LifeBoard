@@ -1,5 +1,6 @@
 package com.lifeboard.shared.ui.plugin.detail
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.lifeboard.shared.panel.dragHandle
 import com.lifeboard.shared.panel.rememberCardDrag
 import kotlinx.coroutines.flow.MutableStateFlow
 import com.lifeboard.shared.ui.theme.GlassCard
@@ -48,10 +50,6 @@ private sealed interface Danger {
 
     data object Revoke : Danger {
         override val label = "停止使用"
-    }
-
-    data object ClearCredentials : Danger {
-        override val label = "清除凭据"
     }
 
     data object Uninstall : Danger {
@@ -95,13 +93,13 @@ fun PluginDetailScreen(
     val snackbar = remember { SnackbarHostState() }
     var danger by remember { mutableStateOf<Danger?>(null) }
     var orderMenu by remember { mutableStateOf(false) }
-    // 拖动复用仪表盘卡片的手势与位移逻辑：长按后可跨卡片移动。
-    // 计数必须用「根节点的直接子节点数」而不是节点总数：只有顶层参与排序，
-    // 用总数会让 LaunchedEffect 的重置时机与实际卡片数错开。
-    val topLevelCount = rootChildren(state.root).size
-    // 至少得有一个可拖的节点，排序菜单才有意义
-    val canReorder = rootChildren(state.root).any { isReorderableNode(it) }
-    val drag = rememberCardDrag(topLevelCount) { from, to -> vm.onBlockDrop(from, to) }
+    // 页面块：插件信息 / 全部数据 / 插件子块 / 操作。顺序由 VM 给出，
+    // 拖动的下标就是这里的下标——信息与操作块也一起参与排序
+    val pageOrder = state.pageOrder
+    val blockCount = pageOrder.size
+    // 至少两块才有排序可言
+    val canReorder = blockCount > 1
+    val drag = rememberCardDrag(blockCount) { from, to -> vm.onBlockDrop(from, to) }
 
     LaunchedEffect(state.message) {
         state.message?.let {
@@ -170,7 +168,7 @@ fun PluginDetailScreen(
                                 )
                                 if (state.orderMode == BlockOrderMode.CUSTOM) {
                                     Text(
-                                        "长按卡片拖动排序；输入、选择与开关保持原位。",
+                                        "长按任意块拖动排序，信息、全部数据与操作块都能移动。",
                                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -205,21 +203,15 @@ fun PluginDetailScreen(
                     )
                 }
                 else -> {
-                    InfoSection(info)
-                    // 全部数据必须在插件自定义区块**之前**：这是宿主对「采集到了什么」的
-                    // 权威汇总，插件自己的区块是它挑出来讲的细节。顺序反了的话，
-                    // 用户会以为插件没展示的数据就不存在
-                    AllDataBlock(
-                        groups = state.rawGroups,
-                        range = state.rawRange,
-                        availableRange = state.availableRange,
-                        onSelectRange = vm::selectRange,
-                    )
-                    // 插件自定义内容放在通用信息与通用操作之间：
-                    // 上面的信息是宿主对插件的认定，下面的操作是宿主提供的兜底，
-                    // 插件内容夹在中间，既不会冒充宿主信息，也不会盖住危险操作
                     val root = state.root
-                    if (root != null) {
+                    val pluginNodes = remember(root) { pageNodes(root) }
+                    val blockIndex = remember(pluginNodes) {
+                        pluginNodes.withIndex().associate { (index, node) -> pluginBlockId(node, index) to index }
+                    }
+                    // 绑定解析保持原样：对整棵树收集一次，逐块渲染时按下标取已解析节点
+                    val resolvedNodes = if (root == null) {
+                        emptyList()
+                    } else {
                         val pluginId = state.info?.pluginId.orEmpty()
                         // 先收集树里出现的所有绑定，逐一订阅成 Compose 状态，
                         // 再在每次重组时求值。直接读 StateFlow.value 不会触发重组，
@@ -237,21 +229,46 @@ fun PluginDetailScreen(
                         val resolved = resolveNodes(root) { ref ->
                             byRef[ref] ?: BoundValue.Unavailable
                         }
-                        if (resolved != null) {
-                            PluginNodeTree(
-                                root = resolved,
-                                busy = state.busy,
-                                onAction = vm::onAction,
-                                onSessionSubmit = vm::submitToSession,
-                                orderMode = state.orderMode,
-                                drag = drag,
-                            )
+                        remember(resolved) { pageNodes(resolved) }
+                    }
+                    val renderContext = RenderContext(
+                        busy = state.busy,
+                        onAction = vm::onAction,
+                        onSessionSubmit = vm::submitToSession,
+                    )
+
+                    // 四类块都按同一串顺序渲染：信息 / 全部数据 / 插件子块 / 操作
+                    pageOrder.forEachIndexed { index, blockId ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(
+                                    if (state.orderMode == BlockOrderMode.CUSTOM) {
+                                        Modifier.dragHandle(true, index, blockCount, drag)
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
+                        ) {
+                            when (blockId) {
+                                PAGE_BLOCK_INFO -> InfoSection(info)
+                                PAGE_BLOCK_ALL_DATA -> AllDataBlock(
+                                    groups = state.rawGroups,
+                                    range = state.rawRange,
+                                    availableRange = state.availableRange,
+                                    onSelectRange = vm::selectRange,
+                                )
+                                PAGE_BLOCK_ACTIONS -> OperationSection(
+                                    info = info,
+                                    onDanger = { danger = it },
+                                )
+                                else -> {
+                                    val node = blockIndex[blockId]?.let { resolvedNodes.getOrNull(it) }
+                                    if (node != null) RenderNode(node, renderContext)
+                                }
+                            }
                         }
                     }
-                    OperationSection(
-                        info = info,
-                        onDanger = { danger = it },
-                    )
                 }
             }
         }
@@ -264,7 +281,6 @@ fun PluginDetailScreen(
             onConfirm = { clearData ->
                 when (action) {
                     Danger.Revoke -> vm.revokeTrust()
-                    Danger.ClearCredentials -> vm.clearCredentials()
                     Danger.ClearData -> vm.clearPluginData()
                     Danger.Uninstall -> vm.uninstall(clearData)
                 }
@@ -277,24 +293,37 @@ fun PluginDetailScreen(
 
 @Composable
 private fun InfoSection(info: PluginDetailInfo) {
+    // 信息块默认收起：进详情页先看数据和插件内容，需要核对来源时再展开
+    var expanded by remember { mutableStateOf(false) }
+
     GlassCard(modifier = Modifier.fillMaxWidth()) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { expanded = !expanded },
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            // 收起时只留插件名字，标题右边的状态也不占位
             Text(info.displayName, style = MaterialTheme.typography.titleSmall)
             Text(
-                statusText(info),
+                if (expanded) "收起 ▴" else "展开 ▾",
                 style = MaterialTheme.typography.labelSmall,
-                color = if (info.healthy == false) {
-                    MaterialTheme.colorScheme.error
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
+                color = MaterialTheme.colorScheme.primary,
             )
         }
 
+        if (!expanded) return@GlassCard
+
+        Text(
+            statusText(info),
+            style = MaterialTheme.typography.labelSmall,
+            color = if (info.healthy == false) {
+                MaterialTheme.colorScheme.error
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+        )
         LabeledValue("包名", info.packageName)
         LabeledValue("版本", "v${info.versionName}")
         LabeledValue("数据指标", "${info.metricCount} 项")
@@ -303,7 +332,7 @@ private fun InfoSection(info: PluginDetailInfo) {
             LabeledValue("异常原因", info.healthMessage, error = true)
         }
 
-        // 登录态只读：这里不提供登录按钮，多轮登录流程统一在列表页完成
+        // 登录态只读：这里不提供登录按钮，登录流程统一在列表页的三点菜单里
         if (info.needsLogin) {
             LabeledValue(
                 "登录状态",
@@ -319,10 +348,9 @@ private fun InfoSection(info: PluginDetailInfo) {
                 )
             }
         }
-    }
 
-    if (info.signatureHashes.isNotEmpty()) {
-        GlassCard(modifier = Modifier.fillMaxWidth()) {
+        // 签名指纹并入信息块：它回答的是「这个插件是谁」，不该单独占一张卡
+        if (info.signatureHashes.isNotEmpty()) {
             Text(
                 "签名指纹",
                 style = MaterialTheme.typography.labelSmall,
@@ -350,7 +378,7 @@ private fun OperationSection(info: PluginDetailInfo, onDanger: (Danger) -> Unit)
     GlassCard(modifier = Modifier.fillMaxWidth()) {
         Text("操作", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
 
-        // 按钮换行而不是横排：桌面端窗口窄时「停止使用/清除凭据/卸载」会被
+        // 按钮换行而不是横排：桌面端窗口窄时「停止使用/卸载」会被
         // 挤出右侧边界直接消失，FlowRow 让它们在放不下时自动折到下一行
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -358,9 +386,6 @@ private fun OperationSection(info: PluginDetailInfo, onDanger: (Danger) -> Unit)
         ) {
             if (info.trusted) {
                 OutlinedButton(onClick = { onDanger(Danger.Revoke) }) { Text("停止使用") }
-            }
-            if (info.needsLogin) {
-                OutlinedButton(onClick = { onDanger(Danger.ClearCredentials) }) { Text("清除凭据") }
             }
             // 数据可能来自已停止使用的插件，所以不挂在 trusted 条件下：
             // 「清不干净」和「还在不在用」是两件事
@@ -414,11 +439,6 @@ private fun DangerDialog(
         Danger.Revoke ->
             "将停止 ${displayName} 的采集，之后不再拉取数据。" +
                 "已采集的数据、卡片与保存的凭据都保留，重新信任后可继续使用。"
-        Danger.ClearCredentials ->
-            "将删除 ${displayName} 保存的登录凭据，无法恢复。\n\n" +
-                "与「登出」的区别：登出由插件自己执行，清什么由插件决定；" +
-                "这里由宿主直接把凭据全部删掉。插件本身与已采集的数据不受影响，" +
-                "下次同步前需要回到列表页重新登录。"
         Danger.ClearData ->
             "将删除 ${displayName} 的私有文件、登录凭据与已采集的历史数据，" +
                 "卡片与趋势图里属于它的数据也会一起消失。插件包与信任关系保留，可以重新登录再采。"

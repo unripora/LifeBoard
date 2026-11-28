@@ -64,13 +64,15 @@ class DesktopPluginRepository(
     private val credentials: CredentialVault,
     pluginStore: PluginStore,
     metricStore: MetricStore,
+    /** 插件主动发通知的平台实现；不传表示这一端没有通知能力 */
+    notifierProvider: (() -> com.lifeboard.shared.platform.Notifier?)? = null,
 ) {
 
     private val fileSystem = DesktopPluginFileSystem()
 
     private val trustStore = PluginTrustStore(settings)
 
-    private val loader = JsPluginLoader(fileSystem, trustStore).apply {
+    private val loader = JsPluginLoader(fileSystem, trustStore, notifierProvider = notifierProvider).apply {
         // 运行时生命周期开关：**默认关闭**，与改造前行为一致。
         // 开启需要专项测试与真机验证通过（见任务 P_plan 的 B7/9.2）。
         lazyInstantiation = settings.getBoolean(KEY_LAZY, false)

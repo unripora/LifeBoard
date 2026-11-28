@@ -87,6 +87,13 @@ data class PlatformDependencies(
     val textExporter: TextFileExporter,
     val logStore: com.lifeboard.shared.repository.LogStore,
     val appCatalog: AppCatalog,
+    /**
+     * 插件卡片：列出可添加的 widget、在主界面渲染插件卡片。
+     *
+     * 默认 `null` 表示这一端没有装配该能力（或测试环境），
+     * 界面据此隐藏「插件卡片」入口，而不是画一个点不动的按钮。
+     */
+    val pluginWidgets: PluginWidgetsBackend? = null,
 )
 
 /**

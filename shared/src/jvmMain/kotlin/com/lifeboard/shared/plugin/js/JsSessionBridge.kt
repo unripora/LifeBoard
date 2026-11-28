@@ -15,7 +15,7 @@ import com.lifeboard.shared.plugin.json.PluginJsonObject
  * 「用户说的」「对方说的」「状态变了」，纯文本表达不了，所以这里收一个
  * **受控的 JSON 对象**，由宿主翻译成 [SessionUiEvent]。
  *
- * 仍然不允许插件塞任意 UI：类型只有 message / delta / status / clear / closed，
+ * 仍然不允许插件塞任意 UI：类型只有 message / delta / status / clear / refreshUi / closed，
  * 未知类型直接报错，让作者在开发期就知道拼错了，而不是线上静默丢消息。
  *
  * @param sink 接收事件；由加载器指向具体的 [JsSourcePlugin] 实例
@@ -52,6 +52,7 @@ class JsSessionBridge(
             "message" -> SessionUiEvent.Message(
                 role = parseRole(o.optString("role")),
                 text = o.optString("text"),
+                detail = o.optString("detail"),
             )
             "delta" -> SessionUiEvent.Delta(o.optString("text"))
             "status" -> SessionUiEvent.Status(
@@ -59,6 +60,8 @@ class JsSessionBridge(
                 inputEnabled = o.optBoolean("inputEnabled", true),
             )
             "clear" -> SessionUiEvent.Clear
+            // 问题卡这类「不是用户点出来的」界面变化：让宿主重拉 detailUi
+            "refreshUi" -> SessionUiEvent.RefreshUi
             "closed" -> SessionUiEvent.Closed(o.optString("reason", "会话已结束"))
             else -> throw IllegalArgumentException("未知会话事件类型：$type")
         }

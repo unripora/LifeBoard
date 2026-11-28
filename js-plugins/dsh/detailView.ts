@@ -16,7 +16,7 @@
 // 这样依赖方向始终是「视图 → 会话」，不会形成循环。
 
 import type { PickerCandidate, UiNode } from '../types/plugin-contract.js';
-import type { SessionSummary } from './sessionWire.js';
+import type { PendingUserQuestion, SessionSummary } from './sessionWire.js';
 
 /**
  * 视图层访问会话状态的窄接口。
@@ -49,6 +49,8 @@ export interface DetailBridge {
     /** 数据源 key 的前缀换算 */
     sessionKeyOf(sessionId: string): string
     sessionIdOf(key: string): string
+    /** 当前会话里等待用户回答的问题（来自 Host 投影） */
+    pendingQuestions(): PendingUserQuestion[]
 }
 
 /**
@@ -143,50 +145,68 @@ export function buildDetailUi(bridge: DetailBridge): UiNode {
             body: '还没有会话清单，点下方「刷新会话」。',
         }];
 
-    const conversation: UiNode[] = currentKey.length > 0
-        ? [
-            {
-                type: 'chat',
-                id: 'messages',
-                // 固定高度让对话区自己滚，输入框稳定在下方
-                maxHeightDp: 360,
-                selfName: '我',
-                peerName: '电脑',
-                emptyHint: '连接后在这里对话',
-                messages: { binding: 'session:' + currentKey + ':messages' },
-            },
-            {
-                type: 'text',
-                id: 'sessionStatus',
-                card: false,
-                emphasis: 'caption',
-                body: { binding: 'session:' + currentKey + ':status' },
-            },
-            {
-                type: 'input',
-                id: 'send',
-                actionId: 'dsh.send',
-                placeholder: '给电脑发指令…',
-                submitLabel: '发送',
-                submitTo: 'session:' + currentKey,
-                enabled: { binding: 'session:' + currentKey + ':inputEnabled' },
-            },
-        ]
-        : [{
-            type: 'text',
-            card: false,
-            emphasis: 'caption',
-            body: currentId.length > 0
-                ? '正在连接会话…'
-                : '先在上面选一个会话，或点「刷新会话」拉取清单。',
-        }];
+    // 对话作为一张可外置的卡片：详情页与主界面页签渲染的是同一棵子树。
+    // 即使还没选会话也声明 widget——用户可以先把它加到页签，回详情页选完会话后
+    // 卡片下次重建就有内容；否则「添加卡片」里永远看不到它
+    const conversationCard: UiNode = {
+        type: 'column',
+        card: true,
+        id: 'conversation',
+        title: '对话',
+        widget: { id: 'conversation', title: '对话', size: 'large' },
+        children: currentKey.length > 0
+            ? [
+                {
+                    type: 'chat',
+                    id: 'messages',
+                    // 固定高度让对话区自己滚，输入框稳定在下方
+                    maxHeightDp: 360,
+                    selfName: '我',
+                    peerName: '电脑',
+                    emptyHint: '连接后在这里对话',
+                    // 处理过程不再在气泡里铺开：气泡只留一行入口，
+                    // 点开悬浮窗看完整记录，避免一长串折叠区把对话挤掉
+                    detailPresentation: 'sheet',
+                    messages: { binding: 'session:' + currentKey + ':messages' },
+                },
+                {
+                    type: 'text',
+                    id: 'sessionStatus',
+                    card: false,
+                    emphasis: 'caption',
+                    body: { binding: 'session:' + currentKey + ':status' },
+                },
+                {
+                    type: 'input',
+                    id: 'send',
+                    actionId: 'dsh.send',
+                    placeholder: '给电脑发指令…',
+                    submitLabel: '发送',
+                    submitTo: 'session:' + currentKey,
+                    enabled: { binding: 'session:' + currentKey + ':inputEnabled' },
+                },
+            ]
+            : [
+                {
+                    type: 'text',
+                    card: false,
+                    emphasis: 'caption',
+                    body: currentId.length > 0
+                        ? '正在连接会话…'
+                        : '还没有选中会话。先回到插件详情页选择一个会话，再回来这里。',
+                },
+                // 主界面里没有会话选择器，给一个刷新入口：插件会重新拉清单并尝试连接
+                { type: 'button', actionId: 'dsh.refreshSessions', label: '刷新会话', primary: true },
+            ],
+    };
 
     return {
         type: 'column',
         children: [
             { type: 'column', card: true, id: 'status', children: header },
+            ...buildQuestionCards(bridge.pendingQuestions()),
             ...picker,
-            ...conversation,
+            conversationCard,
             {
                 type: 'row',
                 id: 'actions',
@@ -196,6 +216,42 @@ export function buildDetailUi(bridge: DetailBridge): UiNode {
             },
         ],
     };
+}
+
+/**
+ * 把 Host 投影里的待答问题翻译成 `question` 卡片。
+ *
+ * 一张卡对应一个工具调用：用户一次提交整批答案，插件再回给
+ * `userQuestions/answer`。放在对话上方，是因为问题出现时对话本身
+ * 已经停在那里等答案，用户不该先滚过一屏历史才看到它。
+ */
+function buildQuestionCards(pending: PendingUserQuestion[]): UiNode[] {
+    return pending.map((item) => ({
+        // 问题卡片平时不该占版面：外面套一层悬浮窗，页面上只留一行入口
+        type: 'sheet',
+        id: 'question-sheet-' + item.callId,
+        title: '需要你确认',
+        triggerLabel: '有 ' + item.questions.length + ' 个问题待确认',
+        triggerDetail: item.questions[0]?.question ?? '',
+        children: [
+            {
+                type: 'question',
+                callId: item.callId,
+                actionId: 'dsh.answerQuestions',
+                title: '电脑在等你回答',
+                submitLabel: '提交',
+                questions: item.questions.map((question) => ({
+                    id: question.id,
+                    question: question.question,
+                    detail: question.detail,
+                    header: question.header,
+                    options: question.options,
+                    multiSelect: question.multiSelect,
+                    allowCustom: question.allowCustom,
+                })),
+            },
+        ],
+    }));
 }
 
 /** 处理详情页上的按钮与选择器回传 */
@@ -299,8 +355,17 @@ function toCandidate(bridge: DetailBridge): (session: SessionSummary) => PickerC
     };
 }
 
-/** 界面上的会话名：id 太长只取前 8 位，能用工作目录就带上目录名 */
+/**
+ * 界面上的会话名。
+ *
+ * 优先级：宿主标题 → 工作目录名 + id 短号 → 纯 id 短号。
+ *
+ * 早期只看 `cwd` + id，于是每条都显示成「某个目录 · a1b2c3d4」——
+ * 用户根本分不清哪条是哪个对话。标题由宿主按首条消息生成，才是能认人的信息。
+ */
 export function sessionLabel(session: SessionSummary): string {
+    const title = session.title?.trim() ?? '';
+    if (title.length > 0) return title;
     const short = session.sessionId.slice(0, 8);
     return session.cwd !== undefined && session.cwd.length > 0
         ? cwdName(session.cwd) + ' · ' + short

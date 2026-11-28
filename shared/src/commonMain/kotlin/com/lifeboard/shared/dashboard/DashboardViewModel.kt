@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.random.Random
 
 /**
  * 仪表盘布局状态。
@@ -272,6 +273,48 @@ class DashboardViewModel(
                 )
                 // insertCard 成功返回 0、被 IGNORE 挡住才返回 -1（见 DashboardStore 契约），
                 // 这里必须判 >= 0：写成 > 0 会把「已经落库」误报成失败
+                runCatching { store.insertCard(card) >= 0 }.getOrDefault(false)
+            }
+            onAdded(ok)
+        }
+    }
+
+    /**
+     * 添加一张插件卡片。
+     *
+     * 身份是「插件 id + widget id」而不是卡片类型：同一个页签可以同时放
+     * DSH 的对话卡和别的插件的状态卡，但同一个插件的同一个 widget 放两张
+     * 没有意义，按配置判重。
+     */
+    fun addPluginWidget(
+        tabId: String,
+        config: PluginWidgetConfig,
+        onAdded: (Boolean) -> Unit = {},
+    ) {
+        if (config.pluginId.isBlank() || config.widgetId.isBlank()) {
+            onAdded(false)
+            return
+        }
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                if (!DashboardCards.isCardTab(tabId)) return@withContext false
+                val existing = store.getCardsByTab(tabId)
+                val duplicate = existing.any { row ->
+                    DashboardCards.parseType(row.type) == CardType.PLUGIN_WIDGET &&
+                        PluginWidgetCodec.decode(row.configJson)?.let {
+                            it.pluginId == config.pluginId && it.widgetId == config.widgetId
+                        } == true
+                }
+                if (duplicate) return@withContext false
+                val card = DashboardCard(
+                    // 同一毫秒连点同一张卡会撞主键；拼随机后缀把概率压到足够低
+                    cardId = "card_${System.currentTimeMillis()}_widget_${Random.nextInt(1000, 9999)}",
+                    type = CardType.PLUGIN_WIDGET.name,
+                    order = (existing.maxOfOrNull { it.order } ?: -1) + 1,
+                    tabId = tabId,
+                    configJson = PluginWidgetCodec.encode(config),
+                )
+                // 与 addCard 一致：insertCard 返回 0 是成功、-1 才是被 IGNORE 挡住
                 runCatching { store.insertCard(card) >= 0 }.getOrDefault(false)
             }
             onAdded(ok)

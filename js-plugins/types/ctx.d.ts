@@ -338,6 +338,131 @@ export interface WsApi {
 }
 
 // ---------------------------------------------------------------------------
+// 实时订阅
+// ---------------------------------------------------------------------------
+
+/** 建立订阅的可选项。 */
+export interface LiveOptions {
+    /** 握手请求额外请求头。 */
+    headers?: HeaderMap;
+}
+
+/** `ctx.live.state()` 的返回值。 */
+export interface LiveState {
+    /** `closed` 之后 `next` 取完剩余事件会报错。 */
+    state: 'connecting' | 'open' | 'closed';
+
+    /** 是否处于暂停投递状态。 */
+    paused: boolean;
+
+    /** 已到达、但插件还没取走的事件数。 */
+    queued: number;
+
+    /** 因插件消费过慢被丢弃的事件数。 */
+    dropped: number;
+
+    /** 已连续重连次数，连上后清零。 */
+    attempts: number;
+}
+
+/** 连接建立（首次或重连成功）。 */
+export interface LiveOpenEvent {
+    type: 'open';
+    /** true 表示这是断线后的重连成功，false 表示首次连上。 */
+    reconnected: boolean;
+}
+
+/** 收到一条文本消息。 */
+export interface LiveMessageEvent {
+    type: 'message';
+    data: string;
+}
+
+/** 连接断开，宿主正在按指数退避重连。 */
+export interface LiveReconnectingEvent {
+    type: 'reconnecting';
+    /** 第几次重连（从 1 开始）。 */
+    attempt: number;
+    /** 本次重连等待的毫秒数。 */
+    delayMs: number;
+}
+
+/** 订阅终结，之后不再产出事件。 */
+export interface LiveClosedEvent {
+    type: 'closed';
+    code: number;
+    reason: string;
+    /** 主动关闭或对端正常关闭为 true；连接失败导致终结为 false。 */
+    clean: boolean;
+    /** 终结原因；正常关闭为 null。 */
+    error: string | null;
+}
+
+export type LiveEvent =
+    | LiveOpenEvent
+    | LiveMessageEvent
+    | LiveReconnectingEvent
+    | LiveClosedEvent;
+
+/**
+ * 宿主托管的实时订阅。
+ *
+ * 与 {@link WsApi} 的分工：`ws` 是原始连接（建连/收发/重连都由插件自己管），
+ * `live` 由宿主负责断线重连、心跳与暂停/恢复，插件只消费事件。
+ *
+ * **同样是拉取模型**：宿主函数收不了 JS 回调，插件用循环取事件：
+ *
+ * ```js
+ * const id = ctx.live.watch('wss://gw/events');
+ * for (;;) {
+ *     const ev = await ctx.live.next(id);
+ *     if (ev.type === 'closed') break;
+ *     if (ev.type === 'message') handle(ev.data);
+ * }
+ * ```
+ *
+ * 只投递**文本帧**；二进制帧会被丢弃并记一条宿主日志。
+ */
+export interface LiveApi {
+    /**
+     * 建一个订阅，**同步**返回订阅 id。
+     *
+     * 连接结果通过 `next` 取到的 `open` / `closed` 事件给出，
+     * 因此不必处理「Promise 成功但连接马上又掉了」的两段状态。
+     *
+     * @throws 超过每插件 8 条订阅上限、或 url 非法时同步报错
+     */
+    watch(url: string, options?: LiveOptions): string;
+
+    /**
+     * 取下一个事件；当前没有事件时挂起。
+     *
+     * 同一条订阅**同一时刻只允许一个** `next` 在等待，第二个会同步抛错。
+     *
+     * @throws 订阅不存在、或已关闭且事件已取完
+     */
+    next(id: string): Promise<LiveEvent>;
+
+    /**
+     * 暂停投递。
+     *
+     * 暂停期间收到的消息只保留**最新一条**，恢复时投递它——
+     * 页面不可见时应该关心「现在是什么状态」，而不是补播攒下的历史。
+     * 连接状态事件（open/reconnecting）不受暂停影响。
+     */
+    pause(id: string): void;
+
+    /** 恢复投递，并把暂停期间保留的最新一条消息交给等待方或队列。 */
+    resume(id: string): void;
+
+    /** 主动关闭订阅：取消重连，产出一条 `closed` 事件。 */
+    close(id: string): void;
+
+    /** 读订阅状态与积压计数，用于自检与日志。 */
+    state(id: string): LiveState;
+}
+
+// ---------------------------------------------------------------------------
 // 流式输出
 // ---------------------------------------------------------------------------
 
@@ -479,6 +604,7 @@ export interface SessionApi {
      * | `delta` | `text` | 追加到当前回复末尾（增量，不是累计） |
      * | `status` | `text`、`inputEnabled` | 状态文案与输入可用性 |
      * | `clear` | 无 | 清空消息 |
+     * | `refreshUi` | 无 | 请宿主重拉 `detailUi`（问题卡等非用户操作触发的界面变化） |
      * | `closed` | `reason` | 插件侧关闭会话 |
      */
     emit(payload: string): void;
@@ -536,6 +662,7 @@ export interface PluginCtx {
     crypto: CryptoApi;
     codec: CodecApi;
     ws: WsApi;
+    live: LiveApi;
     stream: StreamApi;
     log: LogApi;
 
@@ -546,6 +673,27 @@ export interface PluginCtx {
      * @param days 取最近多少天，默认 7
      */
     recentMetrics(metricKey: string, days?: number): MetricSample[];
+
+    /**
+     * 读本插件历史指标并按时间桶聚合，返回图表点（按时间升序，空桶补 0）。
+     *
+     * 周桶以**周一**为起点，按宿主本地时区划分。数据源是按天聚合的指标表，
+     * 因此 `bucket` 只支持 `day / week / month`；传 `hour` 会报错
+     * （日聚合数据无法还原小时颗粒度）。
+     *
+     * 多个指标各调一次、拼成折线图的多序列即可实现叠加对比。
+     *
+     * @param options.metricKey manifest 里声明的 metricKey
+     * @param options.days 最近多少天（含今天），默认 30
+     * @param options.bucket 桶粒度，默认 `day`
+     * @param options.agg 聚合方式，默认 `avg`
+     */
+    metricSeries(options: {
+        metricKey: string;
+        days?: number;
+        bucket?: 'day' | 'week' | 'month';
+        agg?: 'avg' | 'min' | 'max' | 'sum' | 'count';
+    }): Array<{ label: string; value: number }>;
 
     /**
      * 上报原始条目。
@@ -585,6 +733,33 @@ export interface PluginCtx {
      * @param at 归属日期 `yyyy-MM-dd`；缺省为宿主本地时区的今天
      */
     report(metricKey: string, value: number, at?: string): void;
+
+    /**
+     * 发一条本地通知。
+     *
+     * ## 宿主替你做的事
+     *
+     * - **限频**：每个插件每小时最多 10 条，超出返回 `delivered: 'none'` 且
+     *   `reason: 'rate-limited'`，不抛异常（通知失败不该打断业务逻辑）。
+     * - **同 tag 覆盖**：相同 `tag` 的通知复用同一个 id，新的一条覆盖旧的，
+     *   适合「同步进度」这类只需要看最新状态的提示。
+     * - **权限**：Android 13+ 需要用户授予通知权限；未授权时返回 `none`。
+     *
+     * ## 点击行为
+     *
+     * 点击回到 LifeBoard（当前不保证直达插件详情页）。不要指望点击一定会发生：
+     * 用户可能直接划掉通知。
+     *
+     * @param options.title 标题，**必填**（为空时调用失败）
+     * @param options.body 正文
+     * @param options.tag 同 tag 覆盖
+     * @returns 实际送达程度；`delivered` 为 `weak` / `strong` / `none`
+     */
+    notify(options: {
+        title: string;
+        body?: string;
+        tag?: string;
+    }): { delivered: 'weak' | 'strong' | 'none'; reason?: string };
 
     /** 本插件 id。 */
     pluginId(): string;

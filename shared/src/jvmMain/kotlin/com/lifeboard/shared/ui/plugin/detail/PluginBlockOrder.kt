@@ -8,6 +8,7 @@ import com.lifeboard.plugin.api.CodeNode
 import com.lifeboard.plugin.api.CollapsibleNode
 import com.lifeboard.plugin.api.ColumnNode
 import com.lifeboard.plugin.api.DividerNode
+import com.lifeboard.plugin.api.GridNode
 import com.lifeboard.plugin.api.ImageNode
 import com.lifeboard.plugin.api.InputNode
 import com.lifeboard.plugin.api.KeyValueNode
@@ -15,8 +16,11 @@ import com.lifeboard.plugin.api.ListNode
 import com.lifeboard.plugin.api.PluginNode
 import com.lifeboard.plugin.api.PickerNode
 import com.lifeboard.plugin.api.ProgressNode
+import com.lifeboard.plugin.api.QuestionNode
 import com.lifeboard.plugin.api.RowNode
 import com.lifeboard.plugin.api.SelectNode
+import com.lifeboard.plugin.api.SheetNode
+import com.lifeboard.plugin.api.SliderNode
 import com.lifeboard.plugin.api.SpacerNode
 import com.lifeboard.plugin.api.StatusCardNode
 import com.lifeboard.plugin.api.TableNode
@@ -24,6 +28,7 @@ import com.lifeboard.plugin.api.TextNode
 import com.lifeboard.plugin.api.ToggleNode
 import com.lifeboard.plugin.api.UnsupportedNode
 import com.lifeboard.plugin.api.VideoNode
+import com.lifeboard.plugin.api.WhenNode
 import kotlin.math.abs
 
 /** 区块顺序策略：插件默认顺序 / 用户自定义顺序 */
@@ -77,7 +82,7 @@ fun nodeKey(node: PluginNode, index: Int): String =
  */
 fun isReorderableNode(node: PluginNode): Boolean =
     !node.locked && node !is InputNode && node !is SelectNode &&
-        node !is ToggleNode && node !is PickerNode
+        node !is ToggleNode && node !is SliderNode && node !is PickerNode && node !is QuestionNode
 
 /** 可拖动节点在根 children 中的下标，按原顺序 */
 fun reorderableIndices(children: List<PluginNode>): List<Int> =
@@ -169,6 +174,7 @@ private fun nodeTypeTag(node: PluginNode): String = when (node) {
     is ColumnNode -> "column"
     is RowNode -> "row"
     is CollapsibleNode -> "collapsible"
+    is SheetNode -> "sheet"
     is SpacerNode -> "spacer"
     is DividerNode -> "divider"
     is ProgressNode -> "progress"
@@ -182,4 +188,10 @@ private fun nodeTypeTag(node: PluginNode): String = when (node) {
     // 历史上不存在以这两个词为 key 的旧偏好，因此不会与任何历史 key 冲突
     is ChatNode -> "chat"
     is PickerNode -> "picker"
+    // v6 新增：同样只能追加
+    is QuestionNode -> "question"
+    // 本期新增：只能追加，不能与任何历史 key 冲突
+    is SliderNode -> "slider"
+    is WhenNode -> "when"
+    is GridNode -> "grid"
 }

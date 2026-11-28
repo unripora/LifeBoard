@@ -50,7 +50,25 @@ sealed interface ChartSpec
 data class LineChartSpec(
     val points: List<ChartPoint>,
     val unit: String = "",
+    /**
+     * 多序列叠加。为空时按 [points] 画单条线（旧插件零改动）。
+     *
+     * 提供它之后 [points] 只作为兜底，宿主优先渲染 [series]：
+     * 插件常把「最近 30 天步数 / 睡眠」放同一张图对比，单序列字段表达不了。
+     */
+    val series: List<ChartSeries> = emptyList(),
 ) : ChartSpec
+
+/**
+ * 折线图里的一条序列。
+ *
+ * @property name 图例名称
+ * @property points 该序列的点，长度不要求与其它序列一致（宿主按各自点数画）
+ */
+data class ChartSeries(
+    val name: String,
+    val points: List<ChartPoint>,
+)
 
 /**
  * 柱状图。
@@ -103,6 +121,13 @@ data class ChatMessage(
     val turnId: String = "",
     val timeLabel: String? = null,
     val pending: Boolean = false,
+    /**
+     * 可折叠的补充信息：工具调用记录、思考片段等「处理过程」。
+     *
+     * 这些内容不属于对话正文，但不该被静默丢掉——用户排查问题时要能展开看。
+     * 宿主默认折叠，[text] 为空而 [detail] 非空时整条按「处理过程」呈现。
+     */
+    val detail: String = "",
 )
 
 /** 消息角色 */

@@ -54,6 +54,7 @@ object DashboardCards {
         CardType.SOURCE_HEALTH -> "数据源状态"
         CardType.METRIC -> "指标"
         CardType.CHART -> "自定义图表"
+        CardType.PLUGIN_WIDGET -> "插件卡片"
     }
 
     /**
@@ -74,12 +75,12 @@ object DashboardCards {
     /**
      * 这类卡片能否在同一个页签里出现多张。
      *
-     * 指标卡绑的是「某个源的具体指标」，图表卡绑的是一整份配置——
-     * 两者都要能摆多张（「步数 / 睡眠 / 屏幕使用」是正常需求）。
+     * 指标卡绑的是「某个源的具体指标」，图表卡绑的是一整份配置，
+     * 插件卡片绑的是「某插件的某个 widget」——三者都要能摆多张。
      * 其余类型读固定位置的数据，一张就够。
      */
     private fun CardType.repeatable(): Boolean =
-        this == CardType.METRIC || this == CardType.CHART
+        this == CardType.METRIC || this == CardType.CHART || this == CardType.PLUGIN_WIDGET
 
     /**
      * 这张卡是否与页签里已有的某张卡重复。
@@ -107,6 +108,9 @@ object DashboardCards {
         // 不按类型一刀切禁止：两张「步数折线」和「步数+睡眠折线」外观可能相同，
         // 但用户确实可能想并排看，误拦比多放一张更让人困惑。
         if (type == CardType.CHART) return false
+        // 插件卡片的身份也在 configJson（pluginId + widgetId），
+        // 由 DashboardViewModel.addPluginWidget 单独判重
+        if (type == CardType.PLUGIN_WIDGET) return false
         if (type != CardType.METRIC) {
             return existing.any { parseType(it.type) == type }
         }

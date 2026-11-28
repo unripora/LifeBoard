@@ -22,6 +22,10 @@ class HostCapabilitiesTest {
         assertTrue(HostCapabilities.unmet(listOf(HostCapabilities.CONTRACT_ERROR_CODE)).isEmpty())
         assertTrue(HostCapabilities.unmet(listOf(HostCapabilities.CTX_FILES_WRITE)).isEmpty())
         assertTrue(HostCapabilities.unmet(listOf(HostCapabilities.CTX_CREDENTIALS)).isEmpty())
+        // 本轮新增能力：已实现且有单测，才允许插件在 requires 里声明
+        assertTrue(HostCapabilities.unmet(listOf(HostCapabilities.CTX_NOTIFY)).isEmpty())
+        assertTrue(HostCapabilities.unmet(listOf(HostCapabilities.CTX_LIVE)).isEmpty())
+        assertTrue(HostCapabilities.unmet(listOf(HostCapabilities.CTX_METRIC_SERIES)).isEmpty())
     }
 
     @Test

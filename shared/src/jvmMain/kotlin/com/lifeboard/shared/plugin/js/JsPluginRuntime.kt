@@ -1,5 +1,6 @@
 package com.lifeboard.shared.plugin.js
 
+import com.lifeboard.jsengine.HostFunctionDispatcher
 import com.lifeboard.jsengine.JsRuntime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -61,6 +62,36 @@ class JsPluginRuntime private constructor(
     /** 单段同步预算超限次数；连续超限用于停用插件 */
     private val syncBudgetExceeded = java.util.concurrent.atomic.AtomicInteger(0)
 
+    /**
+     * 当前这次调用里「已经交给宿主、还没回结果」的异步 token。
+     *
+     * 用途只有一个：区分「插件在空转」与「插件在等宿主 I/O」。
+     * 没有它时，预算只能按总时长算，于是一次正常的多次 HTTP 采集
+     * （1~2 秒）会被当成死循环掐断——实测小米健康 fetch/detailUi 全被误杀。
+     *
+     * 只在专用线程上读写（宿主动作与 Promise 落地都在该线程）。
+     */
+    private val callPendingTokens = mutableSetOf<String>()
+
+    /**
+     * 记录一次宿主异步调用，返回给 JS 的原值。
+     *
+     * token 来自 `HostFunctionDispatcher.pending(token)` 的编码，格式固定为
+     * `<pending:token>`；非异步返回值原样透传。
+     */
+    private fun trackHostReply(reply: String): String {
+        val token = pendingTokenOf(reply)
+        if (token != null) synchronized(callPendingTokens) { callPendingTokens += token }
+        return reply
+    }
+
+    /** 从 `<pending:token>` 里取出 token；不是异步标记时返回 null */
+    private fun pendingTokenOf(reply: String): String? {
+        if (!reply.startsWith("<pending:")) return null
+        if (!reply.endsWith(">")) return null
+        return reply.substring("<pending:".length, reply.length - 1).takeIf { it.isNotEmpty() }
+    }
+
     /** 常驻泵每轮推进前执行的钩子（例如恢复会话上下文绑定）；在专用线程上调用 */
     @Volatile
     private var pumpHook: (() -> Unit)? = null
@@ -88,7 +119,14 @@ class JsPluginRuntime private constructor(
 
                     // 先装桥接再执行模块：模块顶层代码可能就要用 ctx.*
                     val bridges = buildBridges(rt)
-                    bridges.install(rt)
+                    // 包一层再注册：宿主异步返回的 token 要在本次调用里被记住，
+                    // 否则预算无法区分「在等宿主 I/O」与「同步空转」
+                    rt.registerHostFunctions(
+                        bridges.allFunctionNames,
+                        HostFunctionDispatcher { name, argsJson ->
+                            trackHostReply(bridges.invoke(name, argsJson))
+                        },
+                    )
 
                     rt.setModules(modules)
                     rt.evaluateModule(entry)
@@ -167,6 +205,8 @@ class JsPluginRuntime private constructor(
      */
     fun resolveAndDrain(token: String, resultJson: String = "null", error: String? = null) {
         post { rt ->
+            // 结果已回：本次调用不再处于「等宿主」状态
+            synchronized(callPendingTokens) { callPendingTokens.remove(token) }
             rt.resolvePromise(token, resultJson, error)
             rt.drainJobs()
             lastActivityAt = System.currentTimeMillis()
@@ -223,6 +263,17 @@ class JsPluginRuntime private constructor(
      * 这里从进入 JS 到真正返回计一次预算；超时即请求中断，
      * 让解释器在下一个安全点抛异常退出。
      *
+     * # 判据：无进展，而不是总时长
+     *
+     * 早先这里用 `future.get(1000ms)` 直接限总时长，把「插件在等宿主 I/O」
+     * 也当成死循环：一次正常的多次 HTTP 采集（1~2 秒）会被直接中断，
+     * 表现为详情页整棵树加载不出来、同步永远失败。
+     *
+     * 现在的口径是：只要这段等待里还有**本调用发出的、尚未回结果的宿主异步操作**
+     * （见 [callPendingTokens]），就认为插件在正常等待，预算重新计时；
+     * 一旦所有异步结果都回来了、JS 却不返回，才是真的同步空转。
+     * 另外保留 [HARD_LIMIT_MS] 兜底，避免宿主永不回调时无限等下去。
+     *
      * ## 为什么超时后还要再等一小段
      *
      * `requestInterrupt` 是异步的：只置标志，解释器在安全点才检查。
@@ -231,19 +282,69 @@ class JsPluginRuntime private constructor(
      */
     fun <T> runOnRuntimeWithBudget(block: (JsRuntime) -> T): T {
         val rt = runtimeRef()
-        val future = executor.submit<T> { block(rt) }
-        return try {
-            future.get(SYNC_BUDGET_MS, TimeUnit.MILLISECONDS)
-        } catch (e: java.util.concurrent.TimeoutException) {
-            runCatching { runtime?.requestInterrupt() }
-            // 给解释器一点时间在安全点退出；超时也不阻塞永久
-            runCatching { future.get(INTERRUPT_GRACE_MS, TimeUnit.MILLISECONDS) }
-            syncBudgetExceeded.incrementAndGet()
-            throw JsSyncBudgetExceededException(
-                "插件 $pluginId 单段同步执行超过 ${SYNC_BUDGET_MS}ms，已请求中断"
-            )
-        } catch (e: java.util.concurrent.ExecutionException) {
-            throw e.cause ?: e
+        // 每次调用单独一份「在等宿主」的账：上一次调用留下的 token 不属于本次
+        synchronized(callPendingTokens) { callPendingTokens.clear() }
+        val startedAt = System.nanoTime()
+        // 专用线程是单线程：本次任务可能排在上一个调用后面。预算必须从**真正开始执行**
+        // 时算起，否则排队时间会被算成「同步执行」，并发进入的调用全被误杀。
+        val beganAt = java.util.concurrent.atomic.AtomicLong(0)
+        val future = executor.submit<T> {
+            beganAt.set(System.nanoTime())
+            try {
+                block(rt)
+            } finally {
+                synchronized(callPendingTokens) { callPendingTokens.clear() }
+            }
+        }
+        var segmentStart = startedAt
+        var countedFromStart = false
+        while (true) {
+            // 还没轮到自己：不计预算，只做低频等待
+            val beganAtNs = beganAt.get()
+            if (beganAtNs == 0L) {
+                if (future.isDone) {
+                    try {
+                        return future.get()
+                    } catch (e: java.util.concurrent.ExecutionException) {
+                        throw e.cause ?: e
+                    }
+                }
+                try {
+                    return future.get(BUDGET_POLL_MS, TimeUnit.MILLISECONDS)
+                } catch (_: java.util.concurrent.TimeoutException) {
+                    continue
+                } catch (e: java.util.concurrent.ExecutionException) {
+                    throw e.cause ?: e
+                }
+            }
+            if (!countedFromStart) {
+                // 预算从真正开始执行那一刻算起，排队时间不算
+                segmentStart = beganAtNs
+                countedFromStart = true
+            }
+            val waited = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - segmentStart)
+            if (waited >= SYNC_BUDGET_MS) {
+                val waitingOnHost = synchronized(callPendingTokens) { callPendingTokens.isNotEmpty() }
+                val totalMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - beganAtNs)
+                if (waitingOnHost && totalMs < HARD_LIMIT_MS) {
+                    // 在等宿主（HTTP/WS 等）：换一段预算继续等
+                    segmentStart = System.nanoTime()
+                } else {
+                    runCatching { runtime?.requestInterrupt() }
+                    runCatching { future.get(INTERRUPT_GRACE_MS, TimeUnit.MILLISECONDS) }
+                    syncBudgetExceeded.incrementAndGet()
+                    throw JsSyncBudgetExceededException(
+                        "插件 $pluginId 连续 ${SYNC_BUDGET_MS}ms 无进展，已请求中断"
+                    )
+                }
+            }
+            try {
+                return future.get(BUDGET_POLL_MS, TimeUnit.MILLISECONDS)
+            } catch (e: java.util.concurrent.TimeoutException) {
+                // 轮询到期只是「还没结束」，继续按上面的口径判断
+            } catch (e: java.util.concurrent.ExecutionException) {
+                throw e.cause ?: e
+            }
         }
     }
 
@@ -327,11 +428,30 @@ class JsPluginRuntime private constructor(
         /** 常驻泵的推进间隔（毫秒），取值理由见 [startPump] */
         private const val PUMP_INTERVAL_MILLIS = 5L
 
-        /** 单段同步执行预算：超过即视为卡死，请求中断 */
-        const val SYNC_BUDGET_MS = 1_000L
+        /**
+         * 单段同步执行预算：连续这么久没有任何进展即视为卡死，请求中断。
+         *
+         * 1 秒对「构建一整页界面」这类调用太紧：实测小米健康的 `detailUi`
+         * 在渲染详情页时会连续跑一两秒（多次跨 native 读历史指标 + 拼节点树），
+         * 被误杀后整页内容连带按钮一起消失。3 秒仍能在一个死循环上快速止损，
+         * 而正常调用有充足余量。
+         */
+        const val SYNC_BUDGET_MS = 3_000L
 
         /** 请求中断后等待解释器退出的宽限 */
         private const val INTERRUPT_GRACE_MS = 500L
+
+        /** 预算轮询粒度：比 SYNC_BUDGET_MS 小一个量级，判定误差可忽略 */
+        private const val BUDGET_POLL_MS = 50L
+
+        /**
+         * 整次调用的硬上限（含等宿主 I/O）。
+         *
+         * 「无进展」口径不会因为等待而累计，但宿主回调可能永远不来；
+         * 这里给一个总时长兜底，避免调用方被永久挂住。与会话侧的
+         * 「60 秒无进展」保持同一量级。
+         */
+        private const val HARD_LIMIT_MS = 60_000L
 
         fun create(pluginId: String): JsPluginRuntime = JsPluginRuntime(pluginId)
     }

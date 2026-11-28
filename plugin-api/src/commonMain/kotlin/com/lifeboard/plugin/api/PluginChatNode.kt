@@ -46,6 +46,8 @@ package com.lifeboard.plugin.api
  * @property maxHeightDp 超过后内部滚动；0 表示不限制（跟随内容，整页滚动）
  * @property showTime 是否显示时间
  * @property emptyHint 无消息时的提示文案
+ * @property detailPresentation 处理过程的呈现方式；SHEET 时气泡里只留一行入口，
+ *   点击弹悬浮窗展示完整记录，避免一长串折叠区把对话挤满
  */
 data class ChatNode(
     val messages: Bound<List<ChatMessage>> = Bound.Static(emptyList()),
@@ -54,9 +56,19 @@ data class ChatNode(
     val maxHeightDp: Int = 0,
     val showTime: Boolean = true,
     val emptyHint: String = "暂无对话",
+    val detailPresentation: ChatDetailPresentation = ChatDetailPresentation.INLINE,
     override val id: String? = null,
     override val locked: Boolean = false,
 ) : NodeContent
+
+/** 聊天消息里处理过程的呈现方式 */
+enum class ChatDetailPresentation {
+    /** 就地展开：点一下气泡内的「查看处理过程」，内容在气泡里铺开 */
+    INLINE,
+
+    /** 悬浮窗：气泡里只留入口，点击后内容出现在悬浮层 */
+    SHEET,
+}
 
 /**
  * 弹层选择：从一份**清单**里选一项或多项。

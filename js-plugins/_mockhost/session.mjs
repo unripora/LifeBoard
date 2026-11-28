@@ -25,6 +25,22 @@ function check(name, ok, detail) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/** 在插件返回的节点树里按 type 找一个节点（深度优先） */
+function findNode(node, type) {
+    if (node === null || typeof node !== 'object') return null;
+    if (Array.isArray(node)) {
+        for (const item of node) {
+            const hit = findNode(item, type);
+            if (hit !== null) return hit;
+        }
+        return null;
+    }
+    if (node.type === type) return node;
+    const children = node.children;
+    if (Array.isArray(children)) return findNode(children, type);
+    return null;
+}
+
 /** 插件推给宿主的所有会话 UI 事件 */
 function sessionEvents(mock) {
     return mock.snapshot().emitted.session.map((raw) => {
@@ -101,7 +117,16 @@ async function main() {
                             ok: true,
                             value: {
                                 items: [
-                                    { sessionId: 's1', running: true, blank: false, agentAvailable: true, updatedAt: 1 },
+                                    {
+                                        sessionId: 's1', running: true, blank: false,
+                                        agentAvailable: true, updatedAt: 1, cwd: 'D:\\work\\lifeboard',
+                                        // 宿主随列表下发的 `title` 投影：界面必须用它当会话名
+                                        projections: {
+                                            kind: 'sequenced',
+                                            asOfSeq: 1,
+                                            values: { title: '修复部署脚本' },
+                                        },
+                                    },
                                 ],
                             },
                         },
@@ -169,6 +194,38 @@ async function main() {
             type: 'event', streamId: 's1',
             event: { type: 'user/message', data: { role: 'user', text: '在吗', source: { rpcId: 'other-rpc' } } },
         },
+        {
+            type: 'event', streamId: 's1',
+            event: {
+                type: 'user/message',
+                data: {
+                    role: 'user',
+                    content: [{
+                        type: 'text',
+                        text: '这段应该在\n<system-reminder>\nTime sampled while preparing turn 1, step 1: 2026-11-27T09:36:05+08:00\n'
+                            + 'Browser time zone for this request: Etc/GMT-8.\n'
+                            + 'Elapsed since the preceding message: 5m.\n</system-reminder>',
+                    }],
+                    source: { rpcId: 'third-rpc' },
+                },
+            },
+        },
+        {
+            type: 'event', streamId: 's1',
+            event: {
+                type: 'assistant/message',
+                data: {
+                    message: {
+                        role: 'assistant',
+                        content: [
+                            { type: 'reasoning', text: '先确认文件是否存在' },
+                            { type: 'tool-call', name: 'read_file' },
+                            { type: 'text', text: '我看了一下，没问题。' },
+                        ],
+                    },
+                },
+            },
+        },
         { type: 'assistant-stream', streamId: 's1', frame: { type: 'start', attemptId: 'a1', revision: 10 } },
         {
             type: 'assistant-stream', streamId: 's1',
@@ -194,6 +251,35 @@ async function main() {
         '同文本的电脑端新消息仍显示，本机回声被抑制',
         userMessages.filter((m) => m.text === '在吗').length === 1,
         JSON.stringify(userMessages),
+    );
+
+    const cleaned = userMessages.find((m) => m.text.startsWith('这段应该在'));
+    check(
+        '宿主注入的 system-reminder 不进入聊天记录',
+        cleaned !== undefined
+            && cleaned.text === '这段应该在'
+            && !cleaned.text.includes('Time sampled'),
+        JSON.stringify(cleaned?.text),
+    );
+
+    // 处理过程：工具调用进 detail（折叠区），不进正文
+    const toolMessage = sessionEvents(mock).find(
+        (e) => e.type === 'message' && typeof e.detail === 'string' && e.detail.includes('调用工具'),
+    );
+    check(
+        '工具调用汇总为可折叠的处理过程',
+        toolMessage !== undefined && !String(toolMessage.text).includes('调用工具'),
+        JSON.stringify(toolMessage),
+    );
+
+    // 会话清单名称：必须用宿主 title，而不是 id/目录
+    const ui = await mod.detailUi();
+    const picker = findNode(ui, 'picker');
+    const label = picker?.candidates?.[0]?.label;
+    check(
+        '会话名使用宿主标题而不是 id',
+        label === '修复部署脚本',
+        JSON.stringify(label),
     );
 
     const statuses = sessionEvents(mock).filter((e) => e.type === 'status');

@@ -60,6 +60,13 @@ class JsPluginLoader(
      * 就只能真的等 60 秒——那种测试没人会跑，等于没测。
      */
     private val nowMs: () -> Long = { System.currentTimeMillis() },
+    /**
+     * 插件通知的平台实现。
+     *
+     * 由各端在装配时注入（Android 是 `AndroidNotifier`，桌面是 `DesktopNotifier`）；
+     * 测试不传表示「这一端没有通知能力」，`ctx.notify` 会如实报错。
+     */
+    private val notifierProvider: (() -> com.lifeboard.shared.platform.Notifier?)? = null,
 ) {
 
     /**
@@ -78,6 +85,9 @@ class JsPluginLoader(
      * 排查日志时分不清是哪个桥发起的。
      */
     private val wsTokenSeq = AtomicLong(0)
+
+    /** 实时订阅 id / 异步 token 的全局序号，与上面两串分开便于排查 */
+    private val liveTokenSeq = AtomicLong(0)
 
     @Volatile
     private var entries: List<Entry> = emptyList()
@@ -962,17 +972,16 @@ class JsPluginLoader(
         val idFromName = archiveName.substringBeforeLast('.')
 
         return try {
-            // 每次加载都重新解压：包可能已被替换，复用旧目录会读到混合内容
-            fileSystem.deleteDir(fileSystem.pluginsRoot() + File.separator + idFromName)
-
+            // 先读包（只读，不动磁盘）：包可能已被替换，但**没有变化时不能碰解压目录**。
+            //
+            // 早先这里一进来就 deleteDir + 重新解压。插件正在跑同步时，重扫会把这
+            // 个目录从它脚下删掉：Windows 上文件被占用导致解压失败，整批插件被记成
+            // broken，列表瞬间变空——用户看到「插件全没了，等任务结束才回来」。
+            // 因此删除与解压推迟到「确定要重建运行时」之后。
             val files = fileSystem.readArchive(archiveName)
             if (files.isEmpty()) {
                 return LoadResult.Failure(BrokenJsPlugin(archiveName, "包里没有脚本文件"))
             }
-
-            // 解压到磁盘：入口脚本之外的相对 import 由引擎按模块表解析，
-            // 但插件的 `ctx.files` 数据目录需要根目录存在
-            fileSystem.extractArchive(archiveName)
 
             val manifestBytes = files[JsPluginManifest.MANIFEST_NAME]
                 ?: return LoadResult.Failure(BrokenJsPlugin(archiveName, "缺少 manifest.json"))
@@ -1071,6 +1080,11 @@ class JsPluginLoader(
                 return LoadResult.Success(reusable)
             }
 
+            // 走到这里说明要新建（或重建）运行时：此时才动磁盘。
+            // 先删旧目录再解压，保证不会读到「新旧混合」的内容。
+            fileSystem.deleteDir(fileSystem.pluginsRoot() + File.separator + idFromName)
+            fileSystem.extractArchive(archiveName)
+
             // 延迟实例化：校验全部通过后只登记「启动配方」，不创建运行时。
             // 这是按需加载的关键一步——列表可以列出插件，但不执行任何脚本。
             if (lazyInstantiation) {
@@ -1107,6 +1121,7 @@ class JsPluginLoader(
 
         val httpHolder = arrayOfNulls<JsHttpBridge>(1)
         val wsHolder = arrayOfNulls<JsWebSocketBridge>(1)
+        val liveHolder = arrayOfNulls<JsLiveBridge>(1)
         val bridgeHolder = arrayOfNulls<JsPluginContextBridge>(1)
         // 增量的接收方是 JsSourcePlugin，它要等 start 之后才构造出来。
         // 入口脚本在模块顶层就 emit 是允许的，那时没有实例，按「无人接收」丢弃。
@@ -1119,6 +1134,7 @@ class JsPluginLoader(
             val contextBridge = JsPluginContextBridge(
                 contextProvider = { contextRef.require() },
                 pluginIdProvider = { manifest.id },
+                notifierProvider = notifierProvider,
             )
             // WebSocket 桥同样只持有 runtime：OkHttp 回调在别的线程，
             // 帧统一投回插件专用线程再落地 Promise
@@ -1126,6 +1142,12 @@ class JsPluginLoader(
                 runtime = runtime,
                 tokenProvider = { "ws#${wsTokenSeq.incrementAndGet()}" },
                 pinnedCaSha256 = manifest.pinnedCaSha256,
+            )
+            // 实时订阅桥同样只持有 runtime：重连定时器与 OkHttp 回调都在别的线程，
+            // 事件统一投回插件专用线程再分发
+            val live = JsLiveBridge(
+                runtime = runtime,
+                idProvider = { "live#${liveTokenSeq.incrementAndGet()}" },
             )
             // HTTP 桥不持有 JsRuntime：OkHttp 回调在别的线程，
             // 必须把结果投回插件专用线程，由 JsPluginRuntime 统一调度
@@ -1137,11 +1159,15 @@ class JsPluginLoader(
                 // 用的是同一张自签 CA。只装 HTTP 的后果是配对顺利、详情页一建
                 // `wss://` 就 PKIX 失败——从界面看只是「上次连接失败」，
                 // 很难联想到另一套客户端还没信任这张证书。
-                onCaTrusted = { der -> ws.installPinnedCa(der) },
+                onCaTrusted = { der ->
+                    ws.installPinnedCa(der)
+                    live.installPinnedCa(der)
+                },
             )
             val crypto = JsCryptoBridge()
             httpHolder[0] = http
             wsHolder[0] = ws
+            liveHolder[0] = live
             bridgeHolder[0] = contextBridge
 
             val stream = JsStreamBridge { text -> streamHolder[0]?.emitStreamDelta(text) }
@@ -1154,6 +1180,7 @@ class JsPluginLoader(
                     http.functionNames() to http,
                     crypto.functionNames() to crypto,
                     ws.functionNames() to ws,
+                    live.functionNames() to live,
                     stream.functionNames() to stream,
                     session.functionNames() to session,
                 )
@@ -1203,6 +1230,7 @@ class JsPluginLoader(
                 runtime = runtime,
                 httpBridge = httpHolder[0],
                 wsBridge = wsHolder[0],
+                liveBridge = liveHolder[0],
                 contentHash = contentHash,
                 manifest = manifest,
             )
@@ -1272,6 +1300,9 @@ class JsPluginLoader(
             .onFailure { AppLogger.warn("取消插件 HTTP 请求失败：${entry.manifest.id}（${it.message}）") }
         runCatching { entry.wsBridge?.cancelAll() }
             .onFailure { AppLogger.warn("关闭插件 WebSocket 失败：${entry.manifest.id}（${it.message}）") }
+        // 订阅走了独立的 OkHttp 客户端与重连定时器，漏掉这一步插件停机后仍会重连
+        runCatching { entry.liveBridge?.closeAll() }
+            .onFailure { AppLogger.warn("关闭插件实时订阅失败：${entry.manifest.id}（${it.message}）") }
         runCatching { entry.runtime.close() }
             .onFailure { AppLogger.warn("关闭插件运行时失败：${entry.manifest.id}（${it.message}）") }
     }
@@ -1283,6 +1314,8 @@ class JsPluginLoader(
         val httpBridge: JsHttpBridge?,
         /** 长连接桥；卸载时必须 cancelAll，否则后台还挂着未关闭的 socket */
         val wsBridge: JsWebSocketBridge?,
+        /** 实时订阅桥；租约释放时必须 closeAll，取消重连并关闭全部订阅 */
+        val liveBridge: JsLiveBridge?,
         /**
          * 包内容的 sha256。
          *

@@ -81,6 +81,7 @@ sealed interface NodeInteractive : PluginNode {
  *   嵌套容器默认 `false`，从机制上避免卡片套娃（旧实现对每个区块各写一次卡片，
  *   嵌套后两层边框会叠在一起，看起来像表格）
  * @property title 卡片标题；为空则不显示标题行
+ * @property widget 非空表示这张卡片可以添加到主界面页签；见 [PluginWidget]
  */
 data class ColumnNode(
     override val children: List<PluginNode>,
@@ -89,6 +90,7 @@ data class ColumnNode(
     val title: String = "",
     override val id: String? = null,
     override val locked: Boolean = false,
+    val widget: PluginWidget? = null,
 ) : NodeContainer
 
 /**
@@ -128,6 +130,70 @@ data class CollapsibleNode(
     override val children: List<PluginNode>,
     val collapsed: Boolean = true,
     val summary: String = "",
+    override val id: String? = null,
+    override val locked: Boolean = false,
+) : NodeContainer
+
+/**
+ * 悬浮窗区块：页面上只留一行入口，点击后把 [children] 放进悬浮层展示。
+ *
+ * 与 [CollapsibleNode] 的分工：折叠块是「就地展开」，内容仍占页面高度；
+ * 悬浮窗是「按需覆盖」，适合处理过程、确认表单这类平时不该占版面的内容。
+ *
+ * 悬浮层尺寸由宿主决定：手机为屏宽减固定边距，桌面与详情页卡片同宽，
+ * 高度上限为可用高度的 80%，超出时窗内滚动。插件不参与像素决策。
+ *
+ * @property title 悬浮窗标题
+ * @property triggerLabel 入口那一行文案（如「查看处理过程」）
+ * @property triggerDetail 入口右侧的次要信息（如「12 步」）；空则不显示
+ */
+data class SheetNode(
+    val title: String,
+    val triggerLabel: String,
+    override val children: List<PluginNode>,
+    val triggerDetail: String = "",
+    override val id: String? = null,
+    override val locked: Boolean = false,
+) : NodeContainer
+
+/**
+ * 条件容器：按布尔绑定决定渲染 [children] 还是 [fallback]。
+ *
+ * 条件只支持数据绑定，不支持表达式（见 `Bound` 的约定）：插件想表达更复杂的
+ * 判断，就在下一次 `detailUi` 里给出结果，而不是让宿主实现一套表达式语言。
+ *
+ * 条件变化时宿主只重组这一支，不重推整棵树——这正是它相对「插件每次重算整页」
+ * 的价值。绑定不可用时按 [fallback] 处理，与「数据没来」的直觉一致。
+ *
+ * @property condition 条件绑定；静态值同样可用（便于插件先在本地调试）
+ * @property children 条件为真时渲染的子树
+ * @property fallback 条件为假时渲染的子树；为空则不渲染任何内容
+ */
+data class WhenNode(
+    val condition: Bound<Boolean>,
+    override val children: List<PluginNode>,
+    val fallback: List<PluginNode> = emptyList(),
+    override val id: String? = null,
+    override val locked: Boolean = false,
+) : NodeContainer
+
+/**
+ * 网格：固定列数、等宽排列子节点。
+ *
+ * 为什么是**非 lazy** 的固定列：卡片内嵌滚动列表会与外层页面滚动冲突，
+ * 而网格里的内容量（几张状态卡）本来就不需要虚拟化。行数由子节点数量决定，
+ * 最后一行不足时左对齐。
+ *
+ * 列数由插件指定（1–4），两端一致跟随，不做设备断点：同一张卡在手机与桌面
+ * 应该是同一种信息密度，而不是「手机上两列、桌面上四列」的另一种布局。
+ *
+ * @property columns 列数，越界由宿主收敛到 1..4
+ * @property spacing 单元格间距档位
+ */
+data class GridNode(
+    val columns: Int = 2,
+    override val children: List<PluginNode>,
+    val spacing: Spacing = Spacing.NORMAL,
     override val id: String? = null,
     override val locked: Boolean = false,
 ) : NodeContainer
@@ -175,12 +241,14 @@ data class StatusCardNode(
  * 图表。内置模板优先于 [ImageNode] 自绘：一次实现所有插件受益，且自动跟随深浅色。
  *
  * @property title 图表标题；为空则不显示标题行
+ * @property widget 非空表示这张图表可以添加到主界面页签；见 [PluginWidget]
  */
 data class ChartNode(
     val chart: ChartSpec,
     val title: String = "",
     override val id: String? = null,
     override val locked: Boolean = false,
+    val widget: PluginWidget? = null,
 ) : NodeContent
 
 /**
@@ -418,6 +486,39 @@ data class ToggleNode(
     override val actionId: String?,
     val label: String,
     val checked: Boolean = false,
+    val enabled: Boolean = true,
+    override val id: String? = null,
+    override val locked: Boolean = true,
+) : NodeInteractive
+
+/**
+ * 数值滑块。
+ *
+ * ## 提交时机：松手，不是拖动中
+ *
+ * 拖动中每一帧都回传会让插件被高频率调用（一次拖动几十次动作），既浪费
+ * 又会让界面在「本地值 / 插件回传值」之间抖动。宿主在松手时提交一次，
+ * 拖动过程只改本地状态。
+ *
+ * ## 回传格式
+ *
+ * `onAction(actionId, 数值文本)`，与按钮/开关走同一条动作通道。数值文本
+ * 不补无意义的小数位（`50` 而不是 `50.0`），插件直接解析即可。
+ *
+ * @property min 最小值
+ * @property max 最大值；小于 [min] 时由宿主按 `min` 处理
+ * @property step 步长；`<= 0` 表示连续滑动，否则按步长吸附
+ * @property value 当前值，由插件给出（受控）；越界由宿主收敛
+ * @property unit 数值后缀，如「%」「℃」
+ */
+data class SliderNode(
+    override val actionId: String?,
+    val label: String = "",
+    val min: Double = 0.0,
+    val max: Double = 1.0,
+    val step: Double = 0.0,
+    val value: Double = 0.0,
+    val unit: String = "",
     val enabled: Boolean = true,
     override val id: String? = null,
     override val locked: Boolean = true,

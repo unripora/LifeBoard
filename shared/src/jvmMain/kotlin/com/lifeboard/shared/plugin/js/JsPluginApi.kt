@@ -73,6 +73,8 @@ object JsPluginApi {
      *    - 新绑定源 `sessionList`（`sessionList:items`）；`session` 源新增
      *      `turnState` 字段；`session:<key>:*` 的 `<key>` 现在是**真正的会话标识**
      *      （旧宿主忽略它，只认第一条会话）
+     *    - 同代新增（纯增量）：`sheet` 节点（入口 + 悬浮窗）与
+     *      `chat.detailPresentation`（处理过程改走悬浮窗）
      *
      * ## 为什么 v5 破例递增（删字段 + 改语义）
      *
@@ -143,12 +145,21 @@ object JsPluginApi {
         ),
         5 to listOf(
             "新节点 chat（对话流）与 picker（从清单里弹层选择）",
+            "新节点 sheet（页面上只留一行入口，点击弹悬浮窗展示子树）",
+            "chat.detailPresentation（inline/sheet：处理过程就地展开还是进悬浮窗）",
             "text.card",
             "list.itemActionId / list.itemPayloads",
             "select.selectedValues / select.options[].payload",
             "chatMessage.id / chatMessage.turnId",
             "绑定源 sessionList（sessionList:items）；session 源新增 turnState",
             "删除 code.language（宿主不做语法高亮，保留字段会误导）",
+            "ctx.notify",
+            "说明：ctx.notify 每插件每小时最多 10 条，同 tag 覆盖，点击回到应用",
+            "节点 slider / when / grid（数值调节、条件容器、固定列网格）",
+            "ctx.live.watch/next/pause/resume/close/state",
+            "说明：ctx.live 由宿主托管断线重连与心跳；暂停期间只保留最新一条消息",
+            "ctx.metricSeries",
+            "说明：ctx.metricSeries 按 day/week/month 分桶聚合，空桶补零，周起点周一；日聚合数据不支持 hour 桶",
         ),
     )
 
