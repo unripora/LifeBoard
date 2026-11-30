@@ -1,5 +1,6 @@
 package com.lifeboard.desktop
 
+import com.lifeboard.desktop.platform.DesktopRawRecordSink
 import com.lifeboard.plugin.api.RawRecord
 import com.lifeboard.shared.db.DatabaseStores
 import com.lifeboard.shared.db.DatabaseDriverFactory
