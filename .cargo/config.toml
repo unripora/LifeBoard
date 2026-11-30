@@ -1,0 +1,4 @@
+# 统一 Cargo 目标目录，避免产物散落在 src-tauri/target。
+# build/ 已在 .gitignore 中忽略。
+[build]
+target-dir = "build/tauri-target"

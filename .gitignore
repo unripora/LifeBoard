@@ -27,6 +27,9 @@ mihealth-log.txt
 dist/
 .trae/
 tmp/
+# Web 前端构建链（产物 dist/ 已被上面的 dist/ 规则覆盖）
+web/node_modules/
+
 # JS 插件构建链
 js-plugins/node_modules/
 js-plugins/package-lock.json
@@ -50,3 +53,16 @@ replay_pid*.log
 *.db-wal
 # 仅忽略根目录的临时截图；app/desktop 下的正式资源图片正常入库
 /*.png
+
+# Rust / Tauri 构建产物（目标目录由 .cargo/config.toml 统一到 build/tauri-target）
+src-tauri/target/
+src-tauri/gen/
+/target/
+
+# TypeScript 生成物：增量缓存与 vite.config 的 tsc 输出
+*.tsbuildinfo
+web/vite.config.js
+web/vite.config.d.ts
+
+# 根目录临时日志
+/*.log
