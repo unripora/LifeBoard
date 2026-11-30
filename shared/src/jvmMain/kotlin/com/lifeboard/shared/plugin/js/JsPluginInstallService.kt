@@ -217,8 +217,9 @@ class JsPluginInstallService(
                 val name = entry.name
                 if (!PluginFileSystem.isSafeEntryName(name)) continue
 
-                // 只保留脚本与 manifest：安装阶段其余资源一概不落盘
-                if (!name.endsWith(".js") && name != JsPluginManifest.MANIFEST_NAME) continue
+                // manifest、包根脚本与 web/** 静态资源（M7）；其余一概不落盘。
+                // 与加载器共用同一份判定，否则安装期与加载期算出的内容哈希会不一致。
+                if (!PluginFileSystem.isPackagedEntry(name)) continue
 
                 entryCount++
                 if (entryCount > PluginFileSystem.MAX_ENTRIES) return null

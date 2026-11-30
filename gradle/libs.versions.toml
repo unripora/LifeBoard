@@ -44,6 +44,14 @@ serialization = "1.7.3"
 # lifecycle-runtime-compose 完全一致（2.9.6），否则同一张依赖图里会出现
 # 两个 lifecycle-common，ViewModel 的 scope 与界面生命周期对不上。
 composeLifecycle = "2.9.6"
+# Web 桌面壳（M2）：JCEF 的 Maven 封装。
+# 版本号等同 CEF 版本；**必须与下面的原生包版本成对升级**，
+# 否则 jcefmaven 找不到与 CefBuildInfo 匹配的资源，会退回到从 GitHub 下载。
+jcefmaven = "135.0.20"
+# 与 jcefmaven 152.0.6 对应的 Windows x64 原生包（约 171MB）。
+# 走依赖而不是让 jcefmaven 首次启动去 GitHub 拉：构建可复现，
+# 安装包自带原生库，用户首次打开无需联网。
+jcefNatives = "jcef-ca49ada+cef-135.0.20+ge7de5c3+chromium-135.0.7049.85"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -100,6 +108,12 @@ kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-
 # **这里必须钉版本**：这些坐标不在 CMP 的对齐表里（不钉的话 version 是空字符串，
 # 解析直接报 "Could not find ...:."），与上面那三个 androidx-lifecycle-* 不是一回事。
 compose-lifecycle-viewmodel = { group = "org.jetbrains.androidx.lifecycle", name = "lifecycle-viewmodel-compose", version.ref = "composeLifecycle" }
+
+# === Web 桌面壳（M2）===
+# 只带 Java 侧封装
+jcefmaven = { group = "me.friwi", name = "jcefmaven", version.ref = "jcefmaven" }
+# Windows x64 原生库（含一份 `jcef-natives-windows-amd64-<tag>.tar.gz`）
+jcef-natives-windows-amd64 = { group = "me.friwi", name = "jcef-natives-windows-amd64", version.ref = "jcefNatives" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="card">
+    <div class="row">
+      <div class="row" style="justify-content: flex-start; gap: 12px;">
+        <img class="badge" src="badge.svg" alt="示例徽标" />
+        <div>
+          <div class="title">网页插件已运行</div>
+          <div class="hint">sandbox="allow-scripts"，与宿主不同源</div>
+        </div>
+      </div>
+      <button id="refresh">刷新</button>
+    </div>
+    <div class="hint" id="line">点击「刷新」经宿主调用 plugin.action</div>
+    <div class="data" id="data">尚未取数</div>
+  </div>
+  <script>
+    var count = 0;
+    var button = document.getElementById('refresh');
+    button.addEventListener('click', function () {
+      button.disabled = true;
+      window.lifeboard.call('plugin.action', { actionId: 'refresh' }).then(function () {
+        count += 1;
+        document.getElementById('line').textContent = '宿主已执行动作 ×' + count;
+      }).catch(function (error) {
+        document.getElementById('line').textContent = '动作失败：' + error.message;
+      }).then(function () {
+        button.disabled = false;
+      });
+
+      window.lifeboard.call('http.fetch', { url: 'https://example.com/demo.json' })
+        .then(function (res) {
+          var data = JSON.parse(res.body);
+          document.getElementById('data').textContent = data.message + '（' + data.value + '）';
+        })
+        .catch(function (error) {
+          document.getElementById('data').textContent = '取数失败：' + error.message;
+        });
+    });
+  </script>
+</body>
+</html>

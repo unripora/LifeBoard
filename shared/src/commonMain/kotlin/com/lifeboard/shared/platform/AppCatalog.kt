@@ -1,7 +1,5 @@
 package com.lifeboard.shared.platform
 
-import androidx.compose.ui.graphics.ImageBitmap
-
 /**
  * 「已安装应用」的查询端口（M4-4.6）。
  *
@@ -33,8 +31,13 @@ interface AppCatalog {
     /** 列出可识别的应用，按名称排序；失败时返回空列表而不是抛异常 */
     suspend fun list(): List<AppEntry>
 
-    /** 取单个应用的图标；拿不到时返回 null，由界面显示通用占位 */
-    suspend fun icon(key: String): ImageBitmap?
+    /**
+     * 取单个应用的图标，返回 **PNG 编码字节**；拿不到时返回 null，由界面显示通用占位。
+     *
+     * 返回字节而不是 `ImageBitmap`（M-pre）：契约层不再依赖 Compose，
+     * 界面侧用 `decodePng`（Android `BitmapFactory` / 桌面 skia）解码。
+     */
+    suspend fun icon(key: String): ByteArray?
 
     /**
      * 把标识符翻成可读名称。查不到时**应当原样返回 [key]**，
@@ -56,7 +59,7 @@ interface AppCatalog {
         /** 什么都查不到的实现，供「本端不采集应用」的场景与测试使用 */
         val Empty: AppCatalog = object : AppCatalog {
             override suspend fun list(): List<AppEntry> = emptyList()
-            override suspend fun icon(key: String): ImageBitmap? = null
+            override suspend fun icon(key: String): ByteArray? = null
             override suspend fun label(key: String): String = key
         }
     }

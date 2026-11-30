@@ -1,0 +1,13 @@
+{
+  "id": "com.lifeboard.demo.web",
+  "name": "网页卡片示例",
+  "version": "1.0.0",
+  "versionCode": 1,
+  "apiVersion": 5,
+  "entry": "main.js",
+  "lifecycle": "onDemand",
+  "description": "演示 M7 的 iframe 插件形态：包内 web/index.html 自绘 SVG 卡片，经宿主代理连接受白名单限制的域名。",
+  "author": "LifeBoard",
+  "defaultTabName": "示例",
+  "httpAllowlist": ["example.com"]
+}

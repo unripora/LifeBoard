@@ -3,12 +3,18 @@ package com.lifeboard.shared.navigation
 import androidx.compose.runtime.Composable
 
 /**
- * 一个内置页签的页面。
+ * 一个内置页签的页面（Compose 渲染注册表，M-pre 从 `PageRoute.kt` 拆出）。
+ *
+ * ## 路由元数据与渲染函数是分开的
+ *
+ * 路由的纯数据部分（id / 标题 / 是否内置）在 `BuiltinTabs` 的 [com.lifeboard.shared.dashboard.BuiltinTab]
+ * 里，本文件只负责「路由名 → 这一端真能画出来的 Composable」。
+ * Web 壳不使用本文件，它直接按 `BuiltinTab` 元数据走自己的路由。
  *
  * ## 为什么是「注册表」而不是 `when (route)`
  *
  * 页签清单在 `shared`（`BuiltinTabs`），具体页面在各自的模块里（Android 的无障碍、
- * 通知源页在 `:app`，桌面的页面将来同样在 `:desktop`）。中间必须有东西把
+ * 通知源页在 `:app`，桌面的页面在 `:desktop`）。中间必须有东西把
  * 「清单里的路由名」映射到「这一端真能画出来的 Composable」。
  *
  * 如果写成 `when (route) { "panel" -> PanelScreen(...); ... }`，这个 `when` 只能落在
@@ -27,48 +33,10 @@ fun interface PageRoute {
      * 画出这个页面。
      *
      * 参数全部来自共享层，不出现任何平台类型——各端注册时自己把需要的
-     * 平台能力（`LocalPlatform.current`）取好、闭包捕获进去。
+     * 平台能力（`platform`）取好、闭包捕获进去。
      */
     @Composable
     fun Content(host: PageHost)
-}
-
-/**
- * 页面能用到的壳能力。
- *
- * 只给「跳转」这一件事。页面需要的数据自己去 `LocalPlatform.current` 取——
- * 把数据也塞进来会让这个接口变成第二个依赖容器，而它存在的唯一理由是
- * 「页面要能触发导航，但导航归壳管」。
- */
-interface PageHost {
-    /**
-     * 当前页签的 id。
-     *
-     * 页签**不是**路由：同一份面板界面被多个页签共用（内置「面板」+ 用户自建页签），
-     * 页面要靠这个 id 去取「本页签有哪些卡片」。只有路由名的话，
-     * 用户自建的页签在 `render(route)` 这一步就分辨不出来（它们的 route 都是 null）。
-     */
-    val tabId: String
-
-    /**
-     * 切到另一个内置页签（按路由名）。
-     *
-     * 用于「数据源状态卡点一下去通知源页」这类跨页跳转。
-     * 路由不存在时什么都不做——目标页在这一端可能本来就没注册。
-     */
-    fun navigateTo(route: String)
-
-    /**
-     * 打开任务的编辑界面。
-     *
-     * 单独一个方法而不是 `navigateTo("task/$id")`：编辑任务是**全屏浮层**
-     * 而非页签，两者在壳里的处理完全不同（页签要换选中态，浮层不换）。
-     * 硬塞进路由字符串会让壳里出现「这个 route 是页签还是浮层」的判断。
-     */
-    fun editTask(taskId: Long)
-
-    /** 新建任务，同上 */
-    fun createTask()
 }
 
 /** 页面注册表的查询结果 */

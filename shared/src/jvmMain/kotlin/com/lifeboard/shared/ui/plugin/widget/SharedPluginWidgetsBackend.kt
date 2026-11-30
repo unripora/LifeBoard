@@ -94,6 +94,60 @@ class SharedPluginWidgetsBackend(
         return out
     }
 
+    override suspend fun tree(pluginId: String, widgetId: String): PluginNode? {
+        val root = runCatching {
+            withContext(Dispatchers.IO) {
+                withTimeoutOrNull(6_000) { invoker.detailUi(pluginId) }
+            }
+        }.getOrNull() ?: return null
+        val found = findWidget(root, widgetId) ?: return null
+        return resolveForWeb(pluginId, found)
+    }
+
+    /**
+     * 把绑定节点求值成静态快照再交给 Web 壳（M6）。
+     *
+     * Compose 侧靠 `collectAsState` 持续重组；Web 壳拿到的是一次性 JSON，
+     * 绑定源的值必须在这里同步取出（`StateFlow.value` 订阅即有值），否则前端
+     * 只能看到「内容由插件提供」。求值失败时返回原始树，保证卡片不白屏。
+     */
+    private fun resolveForWeb(pluginId: String, node: PluginNode): PluginNode = runCatching {
+        val controller = PluginSessionRegistry.controllerFor(pluginId) {
+            PluginInvokerSessionEndpoint(invoker, pluginId)
+        }
+        startWidgetSession(pluginId, node, controller)
+        val refs = collectBindingRefs(node)
+        if (refs.isEmpty()) {
+            node
+        } else {
+            val values = refs.associateWith { ref ->
+                PluginBindingRegistry.sourceOf(pluginId, ref.source)
+                    ?.observe(ref.key, ref.field)
+                    ?.value
+                    ?: BoundValue.Unavailable
+            }
+            resolveNodes(node) { ref -> values[ref] ?: BoundValue.Unavailable } ?: node
+        }
+    }.getOrDefault(node)
+
+    /** 把输入投给会话源（M6）；未连接时返回 false，由桥层提示用户 */
+    override suspend fun submitSession(pluginId: String, key: String, text: String): Boolean {
+        val controller = PluginSessionRegistry.controllerFor(pluginId) {
+            PluginInvokerSessionEndpoint(invoker, pluginId)
+        }
+        if (!controller.isActive) return false
+        controller.submit(key, text)
+        return true
+    }
+
+    override suspend fun action(
+        pluginId: String,
+        actionId: String,
+        value: String?,
+    ): ActionResult = withContext(Dispatchers.IO) {
+        invoker.onAction(pluginId, actionId, value)
+    }
+
     @Composable
     override fun Render(pluginId: String, widgetId: String, modifier: Modifier) {
         PluginWidgetCard(pluginId = pluginId, widgetId = widgetId, invoker = invoker, modifier = modifier)

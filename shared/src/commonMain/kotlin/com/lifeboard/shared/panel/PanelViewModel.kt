@@ -8,10 +8,6 @@ import com.lifeboard.core.model.StreakInfo
 import com.lifeboard.core.model.TaskConfig
 import com.lifeboard.core.util.Dates
 import com.lifeboard.shared.dashboard.CardType
-import com.lifeboard.shared.dashboard.ChartAxis
-import com.lifeboard.shared.dashboard.ChartConfigCodec
-import com.lifeboard.shared.dashboard.ChartDensity
-import com.lifeboard.shared.dashboard.ChartType
 import com.lifeboard.shared.platform.PlatformDependencies
 import com.lifeboard.shared.platform.remindLevelName
 import com.lifeboard.shared.repository.model.DashboardCard
@@ -60,31 +56,6 @@ data class MetricCardState(
     val cardId: String,
     val tabId: String,
     val result: MetricResult,
-)
-
-/**
- * 面板上的一张图表卡的渲染输入。
- *
- * 与 [MetricCardState] 并列而不是合并：图表读的是整段时间窗，
- * 指标卡读的是单点值，两者的失败模式与刷新时机都不同。
- *
- * @property model 已经整形好的渲染模型；null 表示配置损坏，无法绘制
- */
-data class ChartCardState(
-    val cardId: String,
-    val tabId: String,
-    val model: ChartRenderModel?,
-    /** 图表形态。渲染器据此决定用哪套画法 */
-    val chartType: ChartType = ChartType.LINE,
-    /** 分类占比，仅饼图使用 */
-    val categories: CategoryBreakdown? = null,
-    /** 环形进度的目标值；null 表示没有可用目标 */
-    val ringTarget: Double? = null,
-    /** 卡片标题：用户自定义名，没命名时是类型名 */
-    val title: String = "",
-    /** 方块密度。渲染器与卡片外壳都按它换排版 */
-    val density: ChartDensity = ChartDensity.COMFORTABLE,
-    val configError: Boolean = false,
 )
 
 /**
@@ -354,85 +325,20 @@ class PanelViewModel(
     /**
      * 读一张图表卡。
      *
-     * 配置解析失败与数据读取失败分开处理：前者是「这张卡坏了，需要改配置」，
+     * 查询逻辑与 Web 桥共用 [ChartCardService]，这里只补上所属页签。
+     * 配置解析失败与数据读取失败由服务层区分，前者是「这张卡坏了，需要改配置」，
      * 后者是「源没了或没数据」，用户要做的动作不一样。
      */
     private suspend fun readChartCard(
         tabId: String,
         card: DashboardCard,
         today: String,
-    ): ChartCardState {
-        val config = ChartConfigCodec.decode(card.configJson)
-            ?: return ChartCardState(cardId = card.cardId, tabId = tabId, model = null, configError = true)
-
-        // 饼图读分类数据，不走时间序列：两者是不同的查询路径
-        if (config.chartType == ChartType.PIE) {
-            val categories = ChartQueryService(scope).readCategoryBreakdown(
-                sourceKey = config.categorySourceKey.orEmpty(),
-                topN = config.topN ?: 5,
-                days = config.timeWindowDays,
-                today = today,
-            )
-            return ChartCardState(
-                cardId = card.cardId,
-                tabId = tabId,
-                model = null,
-                chartType = ChartType.PIE,
-                categories = categories,
-                title = config.displayTitle(),
-                density = config.density,
-            )
-        }
-
-        // 热力图与环形进度只用第一条序列：一张图只有一种深浅标度 / 一个当前值，
-        // 多读几条既画不出来，也会白跑查询
-        val requestedSeries = when (config.chartType) {
-            ChartType.HEATMAP, ChartType.RING -> config.series.take(1)
-            else -> config.series
-        }
-        val loaded = requestedSeries.map { series ->
-            ChartQueryService(scope).readConfiguredSeries(
-                sourceKey = series.sourceKey,
-                metricKey = series.metricKey,
-                label = series.label,
-                unit = series.unit,
-                days = config.timeWindowDays,
-                today = today,
-                taskId = series.taskId,
-            )
-        }
-        // 顺序必须与 loaded 一一对应：渲染模型按顺序配对轴，
-        // 同一个指标可以带不同任务、挂不同轴各出现一次
-        val requested = requestedSeries.map {
-            RequestedSeries(
-                label = it.label,
-                unit = it.unit,
-                axis = if (it.axis == ChartAxis.RIGHT) ChartAxisSlot.RIGHT else ChartAxisSlot.LEFT,
-            )
-        }
-        // 环形进度要目标值：复用任务规则里的阈值。只有单序列形态才需要，
-        // 多序列各自一个目标没有可比性
-        val ringTarget = if (config.chartType == ChartType.RING) {
-            val first = requestedSeries.firstOrNull()
-            if (first == null) {
-                null
-            } else {
-                val tasks = scope.taskStore.getAll()
-                resolveRingTarget(first.sourceKey, first.metricKey, tasks)
-            }
-        } else {
-            null
-        }
-        return ChartCardState(
-            cardId = card.cardId,
-            tabId = tabId,
-            model = buildChartRenderModel(requested, loaded, showLegend = config.showLegend),
-            chartType = config.chartType,
-            ringTarget = ringTarget,
-            title = config.displayTitle(),
-            density = config.density,
-        )
-    }
+    ): ChartCardState = ChartCardService(scope).read(
+        tabId = tabId,
+        cardId = card.cardId,
+        configJson = card.configJson,
+        today = today,
+    )
 
     /**
      * 刷新数据源健康度，只保留需要用户处理的两类：

@@ -1,0 +1,359 @@
+package com.lifeboard.shared.plugin.web
+
+import com.lifeboard.shared.platform.PluginHost
+import com.lifeboard.shared.platform.PluginWebBackend
+import com.lifeboard.shared.platform.PluginWebFetchRequest
+import com.lifeboard.shared.platform.PluginWebFetchResult
+import com.lifeboard.shared.platform.PluginWebPage
+import com.lifeboard.shared.plugin.fs.PluginFileSystem
+import com.lifeboard.shared.plugin.js.JsPluginManifest
+import com.lifeboard.shared.proxy.ProxyFetchBackend
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Cookie
+import okhttp3.CookieJar
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+
+/**
+ * 插件网页入口与代理网络的 JVM 实现（M7）。
+ *
+ * ## 页面
+ *
+ * 包内 `web/index.html` 是唯一入口。为了让它能在 `sandbox="allow-scripts"`
+ * 的 iframe（不透明 origin）里跑，宿主把同包的相对 css/js/图片**内联**进 HTML：
+ * 沙箱里的页面没有宿主 origin，既不能读自定义 scheme，也不能按相对路径请求资源。
+ * 内联后整页就是一份自包含文档，前端只需再注入引导脚本。
+ *
+ * 只处理标准写法（`<link rel="stylesheet" href>`、`<script src>`、`<img src>`）。
+ * 不支持的写法表现为资源缺失，不会静默改变语义；体积上限 1.5 MB，超限报错而不是截断。
+ *
+ * ## 网络
+ *
+ * 唯一出口是 [fetch]：先校验 manifest 的 `httpAllowlist`，再以插件自己的
+ * CookieJar 发请求。不把宿主凭据透给插件，也不开本地端口（那是 M7b）。
+ */
+class SharedPluginWebBackend(
+    private val plugins: PluginHost,
+    private val fileSystem: PluginFileSystem,
+    private val client: OkHttpClient = defaultClient(),
+    /**
+     * 用户在插件详情页覆盖的白名单（M7b）；null 表示沿用 manifest。
+     *
+     * 做成 provider 而不是直接持有 store：`http.fetch` 与本地代理端口必须
+     * 用同一份生效白名单，但不应该把持久化细节渗进这一层。
+     */
+    private val allowlistOverride: (String) -> List<String>? = { null },
+) : PluginWebBackend, ProxyFetchBackend {
+
+    /** 每个插件一份 CookieJar：A 插件的登录态不能被 B 插件带到同一个站点 */
+    private val cookieJars = ConcurrentHashMap<String, MutableList<Cookie>>()
+
+    /** 每个插件一份派生 client，复用基 client 的连接池与线程池 */
+    private val pluginClients = ConcurrentHashMap<String, OkHttpClient>()
+
+    override suspend fun page(pluginId: String): PluginWebPage? {
+        val archive = archiveNameOf(pluginId) ?: return null
+        val files = withContext(Dispatchers.IO) {
+            runCatching { fileSystem.readArchive(archive) }.getOrNull()
+        } ?: return null
+        val entry = WEB_ENTRY
+        val source = files[entry]?.toString(Charsets.UTF_8) ?: return null
+        val html = withContext(Dispatchers.IO) { inlineAssets(source, files) }
+        val bytes = html.toByteArray(Charsets.UTF_8).size
+        if (bytes > MAX_PAGE_BYTES) {
+            throw IllegalStateException(
+                "插件页面内联后 ${bytes / 1024} KB，超过 ${MAX_PAGE_BYTES / 1024} KB 上限",
+            )
+        }
+        return PluginWebPage(entry = entry, html = html)
+    }
+
+    override suspend fun fetch(
+        pluginId: String,
+        request: PluginWebFetchRequest,
+    ): PluginWebFetchResult {
+        val url = request.url.trim().toHttpUrlOrNull()
+            ?: return failure("url 不合法：${request.url.take(120)}")
+        if (url.scheme != "http" && url.scheme != "https") {
+            return failure("只支持 http/https，当前为 ${url.scheme}")
+        }
+
+        val manifestAllowlist = withContext(Dispatchers.IO) { manifestAllowlist(pluginId) }
+            ?: return failure("插件未安装或 manifest 不可读")
+        val allowlist = allowlistOverride(pluginId) ?: manifestAllowlist
+        if (allowlist.isEmpty()) {
+            return failure("插件未在 manifest 声明网络白名单（httpAllowlist）")
+        }
+        if (!isHostAllowed(url.host, allowlist)) {
+            return failure("域名不在白名单：${url.host}")
+        }
+
+        return withContext(Dispatchers.IO) { execute(pluginId, url, request) }
+    }
+
+    // ───────── 页面 ─────────
+
+    private suspend fun archiveNameOf(pluginId: String): String? {
+        // 冷启动时盘面可能还没就绪；等 3 秒，不为了打开一张卡触发全量重扫
+        val snapshot = withTimeoutOrNull(3_000) { plugins.snapshots().first { it.ready } }
+            ?: return null
+        return snapshot.installed
+            .firstOrNull { it.pluginId == pluginId && it.trusted }
+            ?.archiveName
+    }
+
+    /**
+     * 把相对资源内联进 HTML。
+     *
+     * 只认相对路径：外链、`data:`、以 `/` 开头的绝对路径原样保留——
+     * 沙箱里它们要么可用（外链），要么本来就取不到（绝对路径），宿主不猜。
+     */
+    internal fun inlineAssets(html: String, files: Map<String, ByteArray>): String {
+        var out = html
+
+        out = LINK_TAG.replace(out) { match ->
+            val tag = match.value
+            val rel = firstGroup(ATTR_REL, tag)?.lowercase().orEmpty()
+            if (!rel.contains("stylesheet")) return@replace tag
+            val href = firstGroup(ATTR_HREF, tag) ?: return@replace tag
+            val path = localPath(href) ?: return@replace tag
+            val text = files[path]?.toString(Charsets.UTF_8) ?: return@replace tag
+            "<style>\n$text\n</style>"
+        }
+
+        out = SCRIPT_TAG.replace(out) { match ->
+            val tag = match.value
+            val src = match.groupValues[1].ifBlank { match.groupValues[2] }
+            val path = localPath(src) ?: return@replace tag
+            val text = files[path]?.toString(Charsets.UTF_8) ?: return@replace tag
+            // 内联脚本不能保留 type="module" 的相对导入语义，但单文件脚本不受影响
+            "<script>\n$text\n</script>"
+        }
+
+        out = IMG_TAG.replace(out) { match ->
+            val tag = match.value
+            val src = firstGroup(ATTR_SRC, tag) ?: return@replace tag
+            val path = localPath(src) ?: return@replace tag
+            val bytes = files[path] ?: return@replace tag
+            val mime = mimeOf(path) ?: return@replace tag
+            val dataUri = "data:$mime;base64,${Base64.getEncoder().encodeToString(bytes)}"
+            ATTR_SRC.replace(tag) { attr ->
+                val quote = if (attr.value.contains('"')) "\"" else "'"
+                attr.value.substringBefore('=') + "=$quote$dataUri$quote"
+            }
+        }
+
+        return out
+    }
+
+    private fun localPath(ref: String): String? {
+        val value = ref.trim()
+        if (value.isEmpty()) return null
+        if (value.startsWith("http://") || value.startsWith("https://")) return null
+        if (value.startsWith("//") || value.startsWith("data:") || value.startsWith("/")) return null
+        if (value.contains("..")) return null
+        val clean = value.removePrefix("./")
+        return "web/$clean"
+    }
+
+    private fun mimeOf(path: String): String? = when (path.substringAfterLast('.', "").lowercase()) {
+        "css" -> "text/css"
+        "js", "mjs" -> "text/javascript"
+        "svg" -> "image/svg+xml"
+        "png" -> "image/png"
+        "jpg", "jpeg" -> "image/jpeg"
+        "gif" -> "image/gif"
+        "webp" -> "image/webp"
+        "woff" -> "font/woff"
+        "woff2" -> "font/woff2"
+        else -> null
+    }
+
+    // ───────── 网络 ─────────
+
+    /** manifest 声明的白名单；null 表示插件未安装或 manifest 不可读 */
+    override suspend fun manifestAllowlist(pluginId: String): List<String>? {
+        val archive = archiveNameOf(pluginId) ?: return null
+        val bytes = runCatching { fileSystem.readArchive(archive) }.getOrNull()
+            ?.get(JsPluginManifest.MANIFEST_NAME)
+            ?: return null
+        return JsPluginManifest.parse(bytes.toString(Charsets.UTF_8))?.httpAllowlist
+    }
+
+    /** 生效白名单：覆盖值优先，其次 manifest；与本地代理端口共用同一判定 */
+    override suspend fun effectiveAllowlist(pluginId: String): List<String>? =
+        allowlistOverride(pluginId) ?: manifestAllowlist(pluginId)
+
+    private fun execute(
+        pluginId: String,
+        url: HttpUrl,
+        request: PluginWebFetchRequest,
+    ): PluginWebFetchResult {
+        val method = request.method.trim().uppercase().ifBlank { "GET" }
+        val mediaType = request.headers.entries
+            .firstOrNull { it.key.equals("content-type", ignoreCase = true) }
+            ?.value
+            ?.toMediaTypeOrNull()
+            ?: "application/json; charset=utf-8".toMediaTypeOrNull()
+
+        val body = when {
+            method == "GET" || method == "HEAD" -> null
+            request.body == null -> "".toRequestBody(mediaType)
+            else -> request.body.toRequestBody(mediaType)
+        }
+
+        val builder = Request.Builder().url(url)
+        request.headers.forEach { (key, value) ->
+            // 身份与连接级头由宿主掌握，插件不能覆盖
+            if (key.lowercase() in FORBIDDEN_HEADERS) return@forEach
+            runCatching { builder.addHeader(key, value) }
+        }
+        runCatching { builder.method(method, body) }
+            .getOrElse { return failure("请求方法不合法：$method") }
+
+        val timeoutMs = (request.timeoutMs ?: DEFAULT_TIMEOUT_MS)
+            .coerceIn(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS)
+        val effective = clientFor(pluginId).newBuilder()
+            .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .writeTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .build()
+
+        return runCatching { effective.newCall(builder.build()).execute().use(::toResult) }
+            .getOrElse { failure(it.message ?: "网络请求失败") }
+    }
+
+    private fun clientFor(pluginId: String): OkHttpClient =
+        pluginClients.computeIfAbsent(pluginId) {
+            client.newBuilder().cookieJar(jarFor(pluginId)).build()
+        }
+
+    private fun jarFor(pluginId: String): CookieJar = object : CookieJar {
+        override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+            val jar = cookieJars.computeIfAbsent(pluginId) { mutableListOf() }
+            synchronized(jar) {
+                val now = System.currentTimeMillis()
+                jar.removeAll { it.expiresAt < now }
+                cookies.forEach { cookie ->
+                    jar.removeAll {
+                        it.name == cookie.name && it.domain == cookie.domain && it.path == cookie.path
+                    }
+                    jar += cookie
+                }
+            }
+        }
+
+        override fun loadForRequest(url: HttpUrl): List<Cookie> {
+            val jar = cookieJars[pluginId] ?: return emptyList()
+            synchronized(jar) {
+                val now = System.currentTimeMillis()
+                return jar.filter { it.expiresAt >= now && it.matches(url) }
+            }
+        }
+    }
+
+    private fun toResult(response: Response): PluginWebFetchResult {
+        val bytes = readBounded(response) ?: return failure("响应体超过 ${MAX_BODY_BYTES / 1024} KB")
+        val textual = isTextual(response.body?.contentType()?.toString())
+        val headers = response.headers.names().associate { it.lowercase() to response.headers.get(it).orEmpty() }
+        return PluginWebFetchResult(
+            ok = true,
+            status = response.code,
+            headers = headers,
+            body = if (textual) String(bytes, Charsets.UTF_8) else "",
+            bodyBase64 = if (textual) null else Base64.getEncoder().encodeToString(bytes),
+        )
+    }
+
+    /** 有界读取：先看 Content-Length，再逐块累计，超限返回 null（不截断） */
+    private fun readBounded(response: Response): ByteArray? {
+        val body = response.body ?: return ByteArray(0)
+        if ((body.contentLength()) > MAX_BODY_BYTES) return null
+        val stream = body.byteStream()
+        val buffer = java.io.ByteArrayOutputStream()
+        val chunk = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val read = stream.read(chunk)
+            if (read == -1) break
+            total += read
+            if (total > MAX_BODY_BYTES) return null
+            buffer.write(chunk, 0, read)
+        }
+        return buffer.toByteArray()
+    }
+
+    private fun isTextual(contentType: String?): Boolean {
+        val value = contentType?.lowercase().orEmpty()
+        if (value.isEmpty()) return true
+        return value.startsWith("text/") ||
+            value.contains("json") ||
+            value.contains("xml") ||
+            value.contains("javascript") ||
+            value.contains("form-urlencoded")
+    }
+
+    private fun failure(message: String) = PluginWebFetchResult(ok = false, error = message)
+
+    private fun firstGroup(regex: Regex, input: String): String? {
+        val match = regex.find(input) ?: return null
+        return match.groupValues.drop(1).firstOrNull { it.isNotBlank() }
+    }
+
+    internal companion object {
+        const val WEB_ENTRY = "web/index.html"
+        const val MAX_PAGE_BYTES = 1_536 * 1024L
+        const val MAX_BODY_BYTES = 1024 * 1024L
+        const val DEFAULT_TIMEOUT_MS = 15_000L
+        const val MIN_TIMEOUT_MS = 1_000L
+        const val MAX_TIMEOUT_MS = 60_000L
+
+        val FORBIDDEN_HEADERS = setOf("host", "cookie", "content-length", "connection")
+
+        val LINK_TAG = Regex("""<link\b[^>]*>""", RegexOption.IGNORE_CASE)
+        val SCRIPT_TAG = Regex(
+            """<script\b[^>]*\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)')[^>]*>\s*</script>""",
+            RegexOption.IGNORE_CASE,
+        )
+        val IMG_TAG = Regex("""<img\b[^>]*>""", RegexOption.IGNORE_CASE)
+        val ATTR_HREF = Regex("""\bhref\s*=\s*(?:"([^"]+)"|'([^']+)')""", RegexOption.IGNORE_CASE)
+        val ATTR_SRC = Regex("""\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)')""", RegexOption.IGNORE_CASE)
+        val ATTR_REL = Regex("""\brel\s*=\s*(?:"([^"]+)"|'([^']+)')""", RegexOption.IGNORE_CASE)
+
+        /**
+         * 域名白名单匹配。
+         *
+         * `example.com` 精确匹配；`*.example.com` 匹配其子域（不含裸域本身）。
+         */
+        internal fun isHostAllowed(host: String, allowlist: List<String>): Boolean {
+            val target = host.lowercase()
+            return allowlist.any { entry ->
+                val rule = entry.trim().lowercase()
+                when {
+                    rule.startsWith("*.") -> {
+                        val suffix = rule.removePrefix("*")
+                        target.endsWith(suffix) && target.length > suffix.length
+                    }
+                    rule.isEmpty() -> false
+                    else -> target == rule
+                }
+            }
+        }
+
+        fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .readTimeout(DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .build()
+    }
+}

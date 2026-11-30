@@ -74,6 +74,14 @@ data class JsPluginManifest(
      * 名称精确匹配，如 `runtime.lifecycle`、`contract.loginIntent`、`ctx.files.write`。
      */
     val requires: List<String> = emptyList(),
+    /**
+     * iframe 网页（M7）可以通过宿主 `http.fetch` 访问的域名白名单。
+     *
+     * 空表示**禁止联网**：新能力默认收紧，作者显式声明后才放行。
+     * 条目是主机名（`example.com`）或以 `*.` 开头的子域通配（`*.example.com`），
+     * 不接受协议、端口或路径——那些会让「这个域名能不能访问」变得含糊。
+     */
+    val httpAllowlist: List<String> = emptyList(),
 ) {
 
     /**
@@ -109,6 +117,25 @@ data class JsPluginManifest(
          * 中间人伪造的证书算不出这个指纹。
          */
         const val PINNED_CA_RUNTIME = "runtime"
+
+        /**
+         * 规范化一条白名单条目；非法返回 null。
+         *
+         * manifest 解析与「插件详情页覆盖白名单」共用这一份规则：
+         * 只接受主机名或以 `*.` 开头的子域通配，不接受协议、端口、路径。
+         */
+        fun normalizeAllowlistEntry(raw: String): String? {
+            val value = raw.trim()
+            if (value.isEmpty()) return null
+            val normalized = value.lowercase()
+            if (normalized.contains('/') || normalized.contains(':') ||
+                normalized.contains(' ') || normalized.contains('?')
+            ) {
+                return null
+            }
+            if (normalized.startsWith("*.") && normalized.length <= 2) return null
+            return normalized
+        }
 
         /**
          * 解析 manifest。
@@ -162,6 +189,22 @@ data class JsPluginManifest(
 
             // 指纹只接受规范格式：写错必须让包加载失败，
             // 而不是静默退化成「信任系统证书」——那会让插件以为连上了自签服务
+            val allowlist = mutableListOf<String>()
+            val allowlistArray = o.optJSONArray("httpAllowlist")
+            if (allowlistArray != null) {
+                for (index in 0 until allowlistArray.length()) {
+                    val raw = allowlistArray.optStringOrNull(index)?.trim().orEmpty()
+                    if (raw.isEmpty()) {
+                        return ParseResult.Failure("httpAllowlist 第 ${index + 1} 项为空")
+                    }
+                    val normalized = normalizeAllowlistEntry(raw)
+                        ?: return ParseResult.Failure(
+                            "httpAllowlist 只接受域名或 *.域名，当前为 \"$raw\""
+                        )
+                    if (normalized !in allowlist) allowlist += normalized
+                }
+            }
+
             val pinnedCa = o.optString("pinnedCaSha256").ifBlank { null }?.let { raw ->
                 if (raw.equals(PINNED_CA_RUNTIME, ignoreCase = true)) {
                     PINNED_CA_RUNTIME
@@ -199,6 +242,7 @@ data class JsPluginManifest(
                             }.distinct()
                         }
                         .orEmpty(),
+                    httpAllowlist = allowlist,
                 )
             )
         }

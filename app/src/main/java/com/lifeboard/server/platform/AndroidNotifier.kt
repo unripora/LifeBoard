@@ -10,9 +10,11 @@ import android.os.Build
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import com.lifeboard.app.ActiveShell
 import com.lifeboard.shared.platform.DeliveryLevel
 import com.lifeboard.shared.platform.NotificationRequest
 import com.lifeboard.shared.platform.Notifier
+import com.lifeboard.shared.platform.UiShellPreference
 
 /**
  * [Notifier] 的 Android 实现。
@@ -153,9 +155,24 @@ class AndroidNotifier(private val context: Context) : Notifier {
      *
      * `FLAG_IMMUTABLE` 是 Android 12+ 的强制要求（不写会抛异常），
      * 这里没有可变需求——payload 在创建时就定了。
+     *
+     * ## 目标 Activity 随壳切换（M9）
+     *
+     * Web 壳启用时 `MainActivity` 只做一次转跳就 `finish()`，extra 在转跳
+     * 处会丢，通知点击直达插件详情就完全失效。所以直接指向真正承载界面的
+     * 那个 Activity，两条路径各自在 `onCreate` / `onNewIntent` 读同一份 extra。
      */
     private fun contentIntentOf(request: NotificationRequest): PendingIntent {
-        val intent = Intent(appContext, com.lifeboard.app.MainActivity::class.java).apply {
+        // 运行时标记优先：用户改过偏好但还没重启时，偏好指向的壳并不是
+        // 当前真正在跑的那个（M10）。进程重建时标记为空，回落偏好即正确
+        val runningShell = ActiveShell.kind
+            ?: UiShellPreference.read(AndroidSettingsStore(appContext))
+        val target = if (runningShell == ActiveShell.WEB) {
+            com.lifeboard.app.WebShellActivity::class.java
+        } else {
+            com.lifeboard.app.MainActivity::class.java
+        }
+        val intent = Intent(appContext, target).apply {
             // 让重复点击复用同一个 Activity 实例，而不是叠一摞新窗口
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_PAYLOAD, request.payload)

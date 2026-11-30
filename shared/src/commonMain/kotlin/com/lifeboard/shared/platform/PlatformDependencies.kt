@@ -1,10 +1,8 @@
 package com.lifeboard.shared.platform
 
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.staticCompositionLocalOf
 import com.lifeboard.shared.panel.PanelScope
 import com.lifeboard.shared.repository.DashboardStore
+import com.lifeboard.shared.repository.RuleStore
 
 /**
  * 全部宿主能力的组装容器（M3-3.3）。
@@ -26,6 +24,12 @@ import com.lifeboard.shared.repository.DashboardStore
  * 全局单例的隐患是「测试之间共享了状态」。这个容器是**只读的持有者**——
  * 装进去的实现本身有没有状态是它们自己的事，容器不做二次缓存，
  * 所以为测试构造一份假的依赖不会污染别处。
+ *
+ * ## 与 Compose 的关系（M-pre）
+ *
+ * 这个文件是**纯数据容器**，不再 import 任何 `androidx.compose.*`。
+ * 旧 Compose 壳通过 `PlatformCompose.kt` 里的 `LocalPlatform` / `platform` /
+ * `PlatformProvider` 薄适配层取用，Web 壳则直接持有本对象。
  *
  * @param settings 键值配置。日志、外观、页签选中态等都在这里
  * @param appInfo 只读的运行环境信息，用于日志导出头部
@@ -88,53 +92,24 @@ data class PlatformDependencies(
     val logStore: com.lifeboard.shared.repository.LogStore,
     val appCatalog: AppCatalog,
     /**
+     * 规则与自建源的读写（S3）。
+     *
+     * Web 壳的规则页要列规则、改启用、删规则，写入后还要让采集端重新订阅，
+     * 这些动作都落在同一份 [RuleStore] 上；与 [rules] 配套使用。
+     */
+    val ruleStore: RuleStore,
+    /**
      * 插件卡片：列出可添加的 widget、在主界面渲染插件卡片。
      *
      * 默认 `null` 表示这一端没有装配该能力（或测试环境），
      * 界面据此隐藏「插件卡片」入口，而不是画一个点不动的按钮。
      */
     val pluginWidgets: PluginWidgetsBackend? = null,
+    /**
+     * 系统级能力自检（M9）：通知、无障碍、LSPosed 等。
+     *
+     * 桌面端用 [NativeStatusBackend.Unavailable]，设置页据此显示「当前平台
+     * 没有这些能力」，而不是画一组永远开不起来的开关。
+     */
+    val nativeStatus: NativeStatusBackend = NativeStatusBackend.Unavailable,
 )
-
-/**
- * 依赖下发的通道。
- *
- * ## 为什么是 static 而不是 dynamic
- *
- * `staticCompositionLocalOf` 在值变化时**整棵子树重组**，`compositionLocalOf` 只重组
- * 读到它的地方。这里的值在进程生命周期内不会变（装配一次，之后一直是同一个对象），
- * 用 static 版本更省：不需要为它维护订阅记录。
- *
- * 反过来说，**将来若要支持「运行时热替换实现」（比如测试里想中途换掉 FilePicker），
- * 必须改成 `compositionLocalOf`**，否则改了也不生效。
- *
- * ## 没有默认值，是故意的
- *
- * 给一个「看起来能用」的默认实现，会让「桌面端忘了装配」表现成
- * 「通知永远发不出去但不报错」这种极难排查的故障。
- * 这里直接抛异常，问题在第一次调用时就暴露，且堆栈直接指向缺装配的页面。
- */
-val LocalPlatform = staticCompositionLocalOf<PlatformDependencies> {
-    error(
-        "PlatformDependencies 未注入：请在入口用 PlatformProvider { ... } 包裹整棵界面树。" +
-            "Android 端见 MainActivity，桌面端见 desktop 的 Main。",
-    )
-}
-
-/**
- * 把 [deps] 下发到子树。
- *
- * 入口只该有一处调用（Android 是 `setContent` 里的第一层，
- * 桌面是 `application { Window { ... } }` 里的第一层）。
- */
-@Composable
-fun PlatformProvider(
-    deps: PlatformDependencies,
-    content: @Composable () -> Unit,
-) {
-    CompositionLocalProvider(LocalPlatform provides deps, content = content)
-}
-
-/** 取当前依赖。等价于 `LocalPlatform.current`，提供这个别名是为了让调用处读起来更短 */
-val platform: PlatformDependencies
-    @Composable get() = LocalPlatform.current

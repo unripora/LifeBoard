@@ -73,7 +73,30 @@ import kotlinx.coroutines.launch
  */
 private val MIN_WINDOW_SIZE_AWT = java.awt.Dimension(960, 640)
 
-fun main() = application {
+/**
+ * 进程入口：按偏好选择壳（M10）。
+ *
+ * - 默认 Web 壳（`ui_shell` 偏好，默认 web）
+ * - 设置页改成 Compose 后，下次启动进入 Compose 壳（回滚路径）
+ * - `-Dlifeboard.ui=web|compose` / `LIFEBOARD_UI` 可临时覆盖偏好，仅用于调试
+ *
+ * Web 壳初始化失败会自动回落到 Compose 壳：切换期最重要的是「别打不开」，
+ * 而不是「一定要用新壳」。回落原因打印到 stderr，不会被静默吞掉。
+ */
+fun main() {
+    val flag = System.getProperty("lifeboard.ui") ?: System.getenv("LIFEBOARD_UI")
+    val wantsWeb = when (flag) {
+        "web" -> true
+        "compose" -> false
+        // 没显式指定时看持久化偏好；偏好默认 web
+        else -> DesktopPlatformDependencies.readShellPreference() ==
+            com.lifeboard.shared.platform.UiShellPreference.WEB
+    }
+    if (wantsWeb && com.lifeboard.desktop.web.WebShell.launch()) return
+    runComposeShell()
+}
+
+private fun runComposeShell() = application {
     // 装配只在入口做一次：之后所有界面通过 LocalPlatform 取能力，不再各自 new。
     val deps = DesktopPlatformDependencies.create()
 
@@ -223,7 +246,7 @@ private val cachedWindowIcon: java.awt.Image? by lazy {
     }.getOrNull()
 }
 
-private fun windowIcon(): java.awt.Image? = cachedWindowIcon
+internal fun windowIcon(): java.awt.Image? = cachedWindowIcon
 
 /**
  * 启动初始化的幂等入口。
@@ -234,7 +257,7 @@ private fun windowIcon(): java.awt.Image? = cachedWindowIcon
  * （先 `cancelAll` 再重排），但重复起协程会让「启动初始化」变成「每次重绘都初始化」，
  * 那就把成本花在了不该花的地方。
  */
-private object DesktopStartup {
+internal object DesktopStartup {
 
     @Volatile
     private var started = false

@@ -37,6 +37,10 @@ class SystemNoticeReceiver : BroadcastReceiver() {
         val text = intent.getStringExtra(EXTRA_TEXT) ?: ""
         if (title.isBlank() && text.isBlank()) return
 
+        // 能收到这条广播，就说明模块的 hook 确实在 system_server 里跑过（M9）。
+        // 记下来供「系统能力」页展示 LSPosed 激活证据
+        runCatching { XposedHookStatus.recordReport(context) }
+
         val content = buildString {
             if (title.isNotBlank()) append(title)
             if (text.isNotBlank()) {

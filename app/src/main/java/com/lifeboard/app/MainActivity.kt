@@ -73,6 +73,8 @@ import com.lifeboard.shared.ui.plugin.detail.PluginDetailViewModel
 import com.lifeboard.app.ui.remind.RemindTestScreen
 import com.lifeboard.shared.settings.AppearanceState
 import com.lifeboard.shared.settings.SettingsScreen
+import com.lifeboard.shared.settings.modeState
+import com.lifeboard.shared.settings.paletteState
 import com.lifeboard.shared.task.TaskIndicatorButton
 import com.lifeboard.shared.task.TaskListDialog
 import com.lifeboard.shared.ui.theme.GlassBackground
@@ -86,6 +88,8 @@ import com.lifeboard.shared.dashboard.TabKind
 import com.lifeboard.server.platform.AndroidDashboardBackend
 import com.lifeboard.server.platform.AndroidNotifier
 import com.lifeboard.server.platform.AndroidPlatformDependencies
+import com.lifeboard.server.platform.AndroidSettingsStore
+import com.lifeboard.shared.platform.UiShellPreference
 import com.lifeboard.server.remind.RemindScheduler
 import com.lifeboard.server.db.DatabaseProviders
 import com.lifeboard.shared.navigation.MissingPageNotice
@@ -143,6 +147,19 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // M10：整端切换。默认走 Web 壳，偏好里选回 Compose 时下次启动生效；
+        // Compose 界面完全不装配（不 setContent = 不构建 Composition），
+        // 两条路径互不干扰，回滚只需改偏好
+        val shell = UiShellPreference.read(AndroidSettingsStore(this))
+        if (shell == UiShellPreference.WEB) {
+            ActiveShell.kind = ActiveShell.WEB
+            startActivity(Intent(this, WebShellActivity::class.java))
+            finish()
+            return
+        }
+        ActiveShell.kind = ActiveShell.COMPOSE
+
         enableEdgeToEdge()
         // Android 13+ 通知必须运行时申请，只在清单里声明是不够的：
         // 不申请的话所有提醒都发不出去，而界面上看起来一切正常
@@ -177,7 +194,7 @@ class MainActivity : ComponentActivity() {
             // 存储走注入的 SettingsStore（键名仍是 theme_mode / color_palette），
             // 老用户的既有偏好照常读得到
             val appearance = remember { AppearanceState(deps.settings) }
-            LifeBoardTheme(palette = appearance.palette, mode = appearance.mode) {
+            LifeBoardTheme(palette = appearance.paletteState(), mode = appearance.modeState()) {
                 PlatformProvider(deps) {
                     MainScaffold(
                         appearance = appearance,

@@ -1,10 +1,9 @@
 package com.lifeboard.desktop.apps
 
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.toComposeImageBitmap
 import com.lifeboard.shared.platform.AppCatalog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.TimeUnit
 import javax.swing.Icon
@@ -64,7 +63,7 @@ class DesktopAppCatalog : AppCatalog {
             .sortedBy { it.label }
     }
 
-    override suspend fun icon(key: String): ImageBitmap? = withContext(Dispatchers.IO) {
+    override suspend fun icon(key: String): ByteArray? = withContext(Dispatchers.IO) {
         synchronized(iconCache) {
             if (iconCache.containsKey(key)) return@withContext iconCache[key]
             val bitmap = runCatching { shellIcon(key) }.getOrNull()
@@ -131,10 +130,11 @@ class DesktopAppCatalog : AppCatalog {
      * 取 exe 的图标。
      *
      * `FileSystemView` 给的是 16×16 的系统小图标，放大到 44dp 会糊，
-     * 所以按 3 倍尺寸重绘一次再转成 Compose 位图；代价是细节略软，
+     * 所以按 3 倍尺寸重绘一次再编码为 PNG 字节（契约层不依赖 Compose，
+     * 由界面侧 `decodePng` 解码）；代价是细节略软，
      * 但比为每个图标去解析 PE 资源段省事得多。
      */
-    private fun shellIcon(path: String): ImageBitmap? {
+    private fun shellIcon(path: String): ByteArray? {
         val icon: Icon = FileSystemView.getFileSystemView().getSystemIcon(File(path)) ?: return null
         val image = (icon as? javax.swing.ImageIcon)?.image ?: return null
         val size = ICON_PIXELS
@@ -149,10 +149,13 @@ class DesktopAppCatalog : AppCatalog {
         } finally {
             g.dispose()
         }
-        return bmp.toComposeImageBitmap()
+        return ByteArrayOutputStream().use { out ->
+            if (!javax.imageio.ImageIO.write(bmp, "png", out)) return null
+            out.toByteArray()
+        }
     }
 
-    private val iconCache = mutableMapOf<String, ImageBitmap?>()
+    private val iconCache = mutableMapOf<String, ByteArray?>()
 
     private companion object {
         /** 解快捷方式最多等 20 秒，超时按「一个都没解出来」处理，避免界面卡死 */

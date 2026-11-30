@@ -114,11 +114,15 @@ object AndroidPlatformDependencies {
             logStore = logStore,
             // 规则编辑页要「选应用」（M4-4.6）：Android 侧查已安装 App 的包名与图标
             appCatalog = com.lifeboard.app.platform.AndroidAppCatalog(app),
+            // 规则页（S3）：与面板、采集共用同一个库连接
+            ruleStore = DatabaseProviders.ruleStore(app),
             // 插件卡片：详情页里带 widget 标记的卡片可添加到页签
             pluginWidgets = com.lifeboard.shared.ui.plugin.widget.SharedPluginWidgetsBackend(
                 pluginInvoker,
                 pluginHost,
             ),
+            // 系统能力自检（M9）：通知、通知使用权、无障碍、LSPosed 证据
+            nativeStatus = AndroidNativeStatusBackend(app),
         )
     }
 }

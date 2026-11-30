@@ -41,6 +41,7 @@
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:supportsRtl="true"
         android:theme="@style/Theme.LifeBoard">
 
@@ -70,6 +71,14 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- M10：Web 壳是默认界面，由 `ui_shell` 偏好决定 MainActivity 是否跳转过来；
+             屏幕旋转等配置变化不重建 Activity，避免 WebView 整页重载丢状态 -->
+        <activity
+            android:name="com.lifeboard.app.WebShellActivity"
+            android:exported="false"
+            android:label="@string/app_name"
+            android:configChanges="orientation|screenSize|keyboardHidden|uiMode" />
 
         <!-- 日志导出：把 cache/logs 下的 .log 以 content:// 交给分享目标。
              只暴露这一个子目录，避免整个缓存目录被任意读取 -->

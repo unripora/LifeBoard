@@ -60,10 +60,8 @@ class AndroidPluginFileSystem(
                     continue
                 }
 
-                // 只保留脚本与 manifest：其它资源不进内存，也不落盘
-                val isJs = name.endsWith(".js")
-                val isManifest = name == MANIFEST_NAME
-                if (!isJs && !isManifest) continue
+                // manifest、包根脚本与 web/** 静态资源；其余一概不读
+                if (!PluginFileSystem.isPackagedEntry(name)) continue
 
                 val bytes = zip.getInputStream(entry).use { it.readBytes() }
                 total += bytes.size

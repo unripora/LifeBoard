@@ -4,11 +4,10 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.drawable.Drawable
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import com.lifeboard.shared.platform.AppCatalog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 
 /**
  * Android 侧的「已安装应用」查询（M4-4.6）。
@@ -21,6 +20,11 @@ import kotlinx.coroutines.withContext
  * `getApplicationIcon` 对每个包都要解析资源，几百个应用一次性解码会让列表打开时明显卡顿。
  * 所以 [list] 只返回名称与包名，图标等滚动到哪再通过 [icon] 解码，
  * 并用 [iconCache] 保证同一包名只解一次。
+ *
+ * ## 为什么图标是 PNG 字节（M-pre）
+ *
+ * 契约层去掉了 Compose 依赖，返回 `ImageBitmap` 会让 `shared` 的纯数据接口
+ * 反过来绑死 Compose。界面侧用 `decodePng` 解码，成本与直接给位图相当。
  */
 class AndroidAppCatalog(context: Context) : AppCatalog {
 
@@ -42,14 +46,14 @@ class AndroidAppCatalog(context: Context) : AppCatalog {
         }.getOrDefault(emptyList())
     }
 
-    override suspend fun icon(key: String): ImageBitmap? = withContext(Dispatchers.IO) {
+    override suspend fun icon(key: String): ByteArray? = withContext(Dispatchers.IO) {
         synchronized(iconCache) {
             if (iconCache.containsKey(key)) return@withContext iconCache[key]
-            val bitmap = runCatching {
-                appContext.packageManager.getApplicationIcon(key).toImageBitmap(ICON_SIZE)
+            val bytes = runCatching {
+                appContext.packageManager.getApplicationIcon(key).toPng(ICON_SIZE)
             }.getOrNull()
-            iconCache[key] = bitmap
-            bitmap
+            iconCache[key] = bytes
+            bytes
         }
     }
 
@@ -60,15 +64,18 @@ class AndroidAppCatalog(context: Context) : AppCatalog {
         }.getOrDefault(key)
     }
 
-    private fun Drawable.toImageBitmap(size: Int): ImageBitmap {
+    private fun Drawable.toPng(size: Int): ByteArray? {
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = android.graphics.Canvas(bmp)
         setBounds(0, 0, size, size)
         draw(canvas)
-        return bmp.asImageBitmap()
+        return ByteArrayOutputStream().use { out ->
+            if (!bmp.compress(Bitmap.CompressFormat.PNG, 100, out)) return null
+            out.toByteArray()
+        }
     }
 
-    private val iconCache = mutableMapOf<String, ImageBitmap?>()
+    private val iconCache = mutableMapOf<String, ByteArray?>()
 
     private companion object {
         /** 列表里图标最大显示 44dp，按 96px 解码足够清晰且省内存 */

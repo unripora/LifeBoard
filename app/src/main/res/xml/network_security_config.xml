@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  targetSdk 28+ 默认禁止明文流量。插件本地代理端口（M7b）走 http://127.0.0.1，
+  是唯一需要放行的场景；其余域名保持禁止，避免把「仅本机」放宽成全局明文。
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
+</network-security-config>

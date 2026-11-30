@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import com.lifeboard.shared.log.LogScreen
 import com.lifeboard.shared.log.LogViewModel
 import com.lifeboard.shared.platform.RefreshInterval
+import com.lifeboard.shared.platform.UiShellPreference
 import com.lifeboard.shared.platform.platform
 import com.lifeboard.shared.ui.theme.ColorPalette
 import com.lifeboard.shared.ui.theme.GlassCard
@@ -134,6 +135,8 @@ private fun RootSettings(
     onOpenAbout: () -> Unit,
 ) {
     val deps = platform
+    val currentMode = appearance.modeState()
+    val currentPalette = appearance.paletteState()
 
     LazyColumn(
         modifier = modifier.fillMaxSize().padding(16.dp),
@@ -171,6 +174,34 @@ private fun RootSettings(
 
         item {
             GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Text("界面版本", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "切换后下次启动生效，当前窗口不会热切换。Compose 界面保留一个版本用于回滚。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                var shell by remember { mutableStateOf(UiShellPreference.read(deps.settings)) }
+                OptionRow(
+                    title = "Web 界面（推荐）",
+                    selected = shell == UiShellPreference.WEB,
+                    onClick = {
+                        UiShellPreference.write(deps.settings, UiShellPreference.WEB)
+                        shell = UiShellPreference.WEB
+                    },
+                )
+                OptionRow(
+                    title = "Compose 界面（回滚）",
+                    selected = shell == UiShellPreference.COMPOSE,
+                    onClick = {
+                        UiShellPreference.write(deps.settings, UiShellPreference.COMPOSE)
+                        shell = UiShellPreference.COMPOSE
+                    },
+                )
+            }
+        }
+
+        item {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
                 Text("明暗模式", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 Text(
                     "不跟随系统也没问题：应用自带完整的深色配色，" +
@@ -181,7 +212,7 @@ private fun RootSettings(
                 ThemeMode.entries.forEach { mode ->
                     OptionRow(
                         title = mode.label,
-                        selected = appearance.mode == mode,
+                        selected = currentMode == mode,
                         onClick = { appearance.applyMode(mode) },
                     )
                 }
@@ -199,7 +230,7 @@ private fun RootSettings(
                 ColorPalette.entries.forEach { palette ->
                     PaletteRow(
                         palette = palette,
-                        selected = appearance.palette == palette,
+                        selected = currentPalette == palette,
                         onClick = { appearance.applyPalette(palette) },
                     )
                 }

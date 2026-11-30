@@ -2,6 +2,8 @@ package com.lifeboard.shared.platform
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import com.lifeboard.plugin.api.ActionResult
+import com.lifeboard.plugin.api.PluginNode
 import com.lifeboard.plugin.api.WidgetSize
 
 /**
@@ -39,6 +41,33 @@ interface PluginWidgetsBackend {
      * 某个插件卡住不能让「添加卡片」弹窗一直转圈。
      */
     suspend fun listWidgets(): List<PluginWidgetEntry>
+
+    /**
+     * 取某张卡片当前的节点子树。
+     *
+     * 与 [Render] 取的是同一份数据：调用插件的 `detailUi`，再按 `widgetId` 找回
+     * 声明为 widget 的那个节点。Web 壳没有 Compose 渲染器，只能消费这棵树的 JSON，
+     * 所以把「找子树」单独抽成可挂起方法，避免两端各写一遍查找逻辑。
+     *
+     * @return 插件缺失、未信任或已移除该 widget 时返回 null，由调用方显示降级文案
+     */
+    suspend fun tree(pluginId: String, widgetId: String): PluginNode?
+
+    /**
+     * 执行卡片里的一个交互。
+     *
+     * 与详情页走同一条 [com.lifeboard.shared.platform.PluginInvoker.onAction] 通道，
+     * 不另开入口：动作的判定（触发器同步、刷新界面）在插件侧只应有一套语义。
+     */
+    suspend fun action(pluginId: String, actionId: String, value: String?): ActionResult
+
+    /**
+     * 把用户输入投给插件的会话源（M6，chat composer）。
+     *
+     * 与 [action] 的区别：动作是「一次插件调用」，会话输入投给常驻连接，插件在
+     * 下一次推送里体现这条消息。未连接或源不支持写入时返回 `false`。
+     */
+    suspend fun submitSession(pluginId: String, key: String, text: String): Boolean = false
 
     /**
      * 在页签里渲染一张插件卡片。

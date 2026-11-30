@@ -1,9 +1,9 @@
 package com.lifeboard.shared.settings
 
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import com.lifeboard.shared.platform.SettingsStore
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import com.lifeboard.shared.ui.theme.ColorPalette
 import com.lifeboard.shared.ui.theme.ThemeMode
 
@@ -47,27 +47,33 @@ object AppearancePrefs {
 }
 
 /**
- * 可被 Compose 直接观察的外观状态。
+ * 可被任意界面层观察的外观状态（M-pre）。
  *
- * 用 `mutableStateOf` 持有当前值：设置页改动后主界面立刻重组换色，
- * 不需要重启界面，也不需要把状态从设置页一路传回根节点。
+ * ## 为什么用 StateFlow 而不是 `mutableStateOf`
+ *
+ * 外观状态原本是 Compose 状态，Web 壳既读不到、也收不到变更。改成
+ * [StateFlow] 后：Compose 壳用 `collectAsState()` 适配（见
+ * `AppearanceStateCompose.kt`），Web 壳把它序列化后下发即可。
+ *
+ * 设置页改动后主界面立刻换色，不需要重启界面，也不需要把状态从
+ * 设置页一路传回根节点。
  */
 class AppearanceState(private val settings: SettingsStore) {
 
-    var mode: ThemeMode by mutableStateOf(AppearancePrefs.readMode(settings))
-        private set
+    private val _mode = MutableStateFlow(AppearancePrefs.readMode(settings))
+    val mode: StateFlow<ThemeMode> = _mode.asStateFlow()
 
-    var palette: ColorPalette by mutableStateOf(AppearancePrefs.readPalette(settings))
-        private set
+    private val _palette = MutableStateFlow(AppearancePrefs.readPalette(settings))
+    val palette: StateFlow<ColorPalette> = _palette.asStateFlow()
 
-    /** 命名为 apply* 而不是 set*：`var mode` 已自动生成 setMode，同名会撞 JVM 签名 */
+    /** 命名为 apply* 而不是 set*：与旧的 `var mode` 写入方法保持同一套语义 */
     fun applyMode(value: ThemeMode) {
-        mode = value
+        _mode.value = value
         AppearancePrefs.writeMode(settings, value)
     }
 
     fun applyPalette(value: ColorPalette) {
-        palette = value
+        _palette.value = value
         AppearancePrefs.writePalette(settings, value)
     }
 }

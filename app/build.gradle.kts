@@ -32,6 +32,8 @@ android {
         // 原 :server 的 androidTest 已并入本模块（M3-3.6）。
         // CredentialVault 依赖 Android Keystore / GCM，JVM 单测覆盖不到，只能真机跑。
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // M10：界面壳改为运行时偏好（`ui_shell`，设置页可切，下次启动生效），
+        // 不再有编译期开关——整端切换要能做到「回滚不用重装」
     }
 
     // 内测分发用的签名：复用 AGP 自带的 debug 证书，这样 release 包也能直接安装，
@@ -80,6 +82,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {
@@ -131,6 +134,27 @@ configurations.configureEach {
             because("高于 1.9 的 compose AAR 要求 compileSdk 37，AGP 8.12.3 不支持")
         }
     }
+}
+
+// ───────── M3：前端产物进 APK assets ─────────
+
+/**
+ * 把 `web/dist` 拷进 `assets/web/`，供 [com.lifeboard.app.WebShellActivity] 拦截加载。
+ *
+ * 前置：先在 `web/` 里 `npm run build`。缺产物不会让构建失败——
+ * 壳会显示一页「前端资源缺失」的指引，比构建期报错更容易让使用者明白怎么做。
+ */
+val copyWebDistToAssets = tasks.register<Copy>("copyWebDistToAssets") {
+    from(rootProject.layout.projectDirectory.dir("web/dist"))
+    into(layout.buildDirectory.dir("generated/web-assets/web"))
+}
+
+android.sourceSets.getByName("main").assets.srcDir(
+    layout.buildDirectory.dir("generated/web-assets"),
+)
+
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach {
+    dependsOn(copyWebDistToAssets)
 }
 
 dependencies {
@@ -186,6 +210,9 @@ dependencies {
     debugImplementation(compose.uiTooling)
 
     implementation(libs.kotlinx.coroutines.android)
+    // M3：Web 壳的 JS 接口要拼 `__lifeboardResolve` 的 JSON 字面量，
+    // 用与桥/DTO 同一套 kotlinx.serialization（shared 里是 implementation，不外溢）
+    implementation(libs.kotlinx.serialization.json)
 
     // 图表引擎。雷达图官方不支持（本任务不做），饼图属实验性 API，
     // 因此图表适配层必须隔离，避免其破坏性变更扩散到卡片代码。

@@ -24,12 +24,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lifeboard.shared.platform.AppCatalog.AppEntry
 import com.lifeboard.shared.platform.LocalPlatform
+import com.lifeboard.shared.ui.common.decodePng
 import com.lifeboard.shared.ui.theme.GlassCard
 import com.lifeboard.shared.ui.theme.GlassPill
 
@@ -43,7 +43,7 @@ import com.lifeboard.shared.ui.theme.GlassPill
 @Composable
 fun AppRow(
     entry: AppEntry,
-    icon: ImageBitmap?,
+    icon: ByteArray?,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
@@ -91,13 +91,15 @@ fun AppRow(
  * Windows 上取图标要读 PE 资源，几百个程序一次性解码会让弹窗明显卡住。
  */
 @Composable
-fun AppIcon(key: String, preloaded: ImageBitmap? = null, size: Int = 44) {
+fun AppIcon(key: String, preloaded: ByteArray? = null, size: Int = 44) {
     val catalog = LocalPlatform.current.appCatalog
     var icon by remember(key, preloaded) { mutableStateOf(preloaded) }
 
     LaunchedEffect(key, preloaded) {
         if (icon == null && key.isNotBlank()) icon = catalog.icon(key)
     }
+    // 平台契约给的是 PNG 字节（M-pre 去掉 Compose 依赖），这里解码成可绘制位图
+    val bitmap = remember(icon) { icon?.let { decodePng(it) } }
 
     Box(
         modifier = Modifier
@@ -106,7 +108,6 @@ fun AppIcon(key: String, preloaded: ImageBitmap? = null, size: Int = 44) {
             .background(MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center,
     ) {
-        val bitmap = icon
         if (bitmap != null) {
             Image(
                 bitmap = bitmap,

@@ -21,8 +21,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
-/** 每个数据源一期的可用分桶，避免用户选出采集不到的组合 */
-private val SOURCE_BUCKETS: Map<SourceType, List<MetricBucket>> = mapOf(
+/** 每个数据源一期的可用分桶，避免用户选出采集不到的组合。任务编辑服务共用同一份口径 */
+internal val SOURCE_BUCKETS: Map<SourceType, List<MetricBucket>> = mapOf(
     SourceType.SCREEN_TIME to listOf(MetricBucket.DURATION_MINUTES),
     SourceType.MANUAL to listOf(MetricBucket.FLAG),
 )

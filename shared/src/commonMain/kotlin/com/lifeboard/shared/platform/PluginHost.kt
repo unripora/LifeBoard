@@ -1,6 +1,7 @@
 package com.lifeboard.shared.platform
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.serialization.Serializable
 
 /**
  * 插件安装结果。
@@ -26,6 +27,7 @@ sealed interface PluginInstallResult {
 }
 
 /** 已装插件在界面上要展示的一行 */
+@Serializable
 data class PluginSummary(
     val pluginId: String,
     val displayName: String,
@@ -40,6 +42,7 @@ data class PluginSummary(
 )
 
 /** 尚未信任 / 加载失败的包 */
+@Serializable
 data class PendingPlugin(
     val archiveName: String,
     val packageName: String,
@@ -56,6 +59,7 @@ data class PendingPlugin(
  * 分开取会出现「已装列表已经是新版、待信任列表还是旧版」的中间态，
  * 用户看到的是「同一个包同时出现在两栏里」。
  */
+@Serializable
 data class PluginList(
     val installed: List<PluginSummary> = emptyList(),
     val pending: List<PendingPlugin> = emptyList(),

@@ -17,6 +17,8 @@ import com.lifeboard.shared.navigation.Shortcut
 import com.lifeboard.shared.navigation.TabActions
 import com.lifeboard.shared.navigation.TabLayout
 import com.lifeboard.shared.settings.AppearanceState
+import com.lifeboard.shared.settings.modeState
+import com.lifeboard.shared.settings.paletteState
 import com.lifeboard.shared.ui.theme.ColorPalette
 import com.lifeboard.shared.ui.theme.GlassBackground
 import com.lifeboard.shared.ui.theme.LifeBoardTheme
@@ -75,8 +77,8 @@ fun App(
     // 外观：读端传入的 AppearanceState。取不到时退回默认值，
     // 而不是在这里再建一个——自建的实例与设置页用的不是同一个对象，
     // 改了不会互相看见，等于把「点了没反应」换个地方复现
-    val palette = appearance?.palette ?: ColorPalette.WATER_LILIES
-    val mode = appearance?.mode ?: ThemeMode.SYSTEM
+    val palette = if (appearance != null) appearance.paletteState() else ColorPalette.WATER_LILIES
+    val mode = if (appearance != null) appearance.modeState() else ThemeMode.SYSTEM
     LifeBoardTheme(palette = palette, mode = mode) {
         // 快捷键在根节点用 onPreviewKeyEvent 拦（M4-4.7）：preview 阶段
         // 先于子节点收到事件，输入框里按 Ctrl+Tab 也能切页签。

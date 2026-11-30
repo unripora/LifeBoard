@@ -1112,7 +1112,8 @@ class JsPluginLoader(
 
         // 只把 .js 文件作为模块注册；manifest 已在上面消费掉
         val sources = files
-            .filterKeys { it.endsWith(".js") }
+            // 只把包根脚本当模块；web/** 下的 JS 是网页资源，不进 QuickJS 模块图
+            .filterKeys { it.endsWith(".js") && !it.startsWith(PluginFileSystem.WEB_DIR) }
             .mapValues { it.value.toString(Charsets.UTF_8) }
 
         // 桥接需要访问「本次调用的 PluginContext」，由适配器在调用时注入，
