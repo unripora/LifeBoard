@@ -1,0 +1,502 @@
+import { useEffect, useState } from 'react'
+import { Link, useNavigate, useParams } from 'react-router-dom'
+import { PageTitle } from '../components/Card'
+import { DragHandle, SortableList } from '../components/SortableList'
+import { PluginNetworkBlock } from '../components/settings/PluginNetworkBlock'
+import { NodeView } from '../plugin-node/NodeView'
+import { PluginFrame } from '../plugin-iframe/PluginFrame'
+import { bridge } from '../bridge'
+import { usePluginDetail, type RawRangeKey } from '../store/pluginDetail'
+import { usePluginWeb } from '../store/pluginWeb'
+
+const RANGE_LABELS: { key: RawRangeKey; label: string }[] = [
+  { key: 'TODAY', label: '今天' },
+  { key: 'YESTERDAY', label: '昨天' },
+  { key: 'LAST7', label: '近 7 天' },
+  { key: 'LAST30', label: '近 30 天' },
+  { key: 'ALL', label: '全部' },
+  { key: 'CUSTOM', label: '自定义' },
+]
+
+const PREVIEW_COUNT = 3
+
+/** 详情页四块：顺序设置（S2）只作用于这一串 */
+const BLOCKS = ['info', 'allData', 'plugin', 'actions'] as const
+type BlockId = (typeof BLOCKS)[number]
+
+const BLOCK_LABELS: Record<BlockId, string> = {
+  info: '插件信息',
+  allData: '全部数据',
+  plugin: '插件自定义',
+  actions: '操作',
+}
+
+/**
+ * 把保存的顺序规整成完整的四块：
+ * 去掉未知与重复项，缺的块按默认顺序补在后面。
+ * 插件升级新增块时不会因为旧偏好而整块消失。
+ */
+function normalizeOrder(saved: string[]): BlockId[] {
+  const valid = saved.filter((id): id is BlockId =>
+    (BLOCKS as readonly string[]).includes(id),
+  )
+  const result = [...new Set(valid)]
+  for (const block of BLOCKS) {
+    if (!result.includes(block)) result.push(block)
+  }
+  return result
+}
+
+/**
+ * 插件详情页（M5c-2，S2 补区块顺序）。
+ *
+ * 四块与 Compose 版同序：插件信息（默认折叠）、全部数据（默认折叠）、
+ * 插件自定义、操作。信息与全部数据默认收起，是因为它们主要是排障时才看；
+ * 用户日常打开详情页想看的是插件自己画的卡片。
+ *
+ * 右上角「⚙ 顺序」可切换默认 / 自定义；自定义时用 ↑↓ 调整四块先后，
+ * 偏好按插件存到宿主设置里，重启后保持。
+ */
+export function PluginDetailPage() {
+  const { pluginId = '' } = useParams<{ pluginId: string }>()
+  const navigate = useNavigate()
+
+  const info = usePluginDetail((s) => s.info)
+  const root = usePluginDetail((s) => s.root)
+  const raw = usePluginDetail((s) => s.raw)
+  const loading = usePluginDetail((s) => s.loading)
+  const rawLoading = usePluginDetail((s) => s.rawLoading)
+  const busy = usePluginDetail((s) => s.busy)
+  const missing = usePluginDetail((s) => s.missing)
+  const message = usePluginDetail((s) => s.message)
+  const range = usePluginDetail((s) => s.range)
+  const customFrom = usePluginDetail((s) => s.customFrom)
+  const customTo = usePluginDetail((s) => s.customTo)
+
+  // M7：详情页的「插件自定义」同样优先用插件自己的网页
+  const page = usePluginWeb((s) => s.pages[pluginId])
+  const loadPage = usePluginWeb((s) => s.load)
+  useEffect(() => {
+    void loadPage(pluginId)
+  }, [pluginId, loadPage])
+
+  const load = usePluginDetail((s) => s.load)
+  const selectRange = usePluginDetail((s) => s.selectRange)
+  const runAction = usePluginDetail((s) => s.runAction)
+  const runSessionSubmit = usePluginDetail((s) => s.runSessionSubmit)
+  const revoke = usePluginDetail((s) => s.revoke)
+  const clearData = usePluginDetail((s) => s.clearData)
+  const uninstall = usePluginDetail((s) => s.uninstall)
+  const consumeMessage = usePluginDetail((s) => s.consumeMessage)
+
+  const [confirmUninstall, setConfirmUninstall] = useState(false)
+  const [confirmClear, setConfirmClear] = useState(false)
+  const [orderOpen, setOrderOpen] = useState(false)
+  const [orderMode, setOrderMode] = useState<'default' | 'custom'>('default')
+  const [order, setOrder] = useState<BlockId[]>([...BLOCKS])
+  const [orderDragging, setOrderDragging] = useState(false)
+
+  useEffect(() => {
+    if (pluginId) void load(pluginId)
+  }, [pluginId, load])
+
+  // 区块顺序偏好（S2）：读不到就用默认顺序，不影响详情页其余内容
+  useEffect(() => {
+    if (!pluginId) return
+    let cancelled = false
+    void bridge
+      .call('plugin.detail.order.get', { pluginId })
+      .then((res) => {
+        if (cancelled) return
+        setOrderMode(res.mode === 'custom' ? 'custom' : 'default')
+        setOrder(normalizeOrder(res.order))
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [pluginId])
+
+  useEffect(() => {
+    if (!message) return
+    const timer = window.setTimeout(consumeMessage, 4000)
+    return () => window.clearTimeout(timer)
+  }, [message, consumeMessage])
+
+  /** 保存顺序：先改本地让按钮立刻响应，写库失败也不至于卡住点击 */
+  async function saveOrder(mode: 'default' | 'custom', next: BlockId[]) {
+    setOrderMode(mode)
+    setOrder(next)
+    try {
+      await bridge.call('plugin.detail.order.set', {
+        pluginId,
+        mode,
+        order: next.join(','),
+      })
+    } catch {
+      // 写失败不回滚：下次进入会读到已保存的顺序，界面自然回到真实状态
+    }
+  }
+
+  /** 拖拽结束：按目标下标重排并保存，写库失败不回滚（下次进入读真实顺序） */
+  function moveBlockTo(from: number, to: number) {
+    if (from === to) return
+    const next = [...order]
+    const [item] = next.splice(from, 1)
+    next.splice(to, 0, item)
+    void saveOrder('custom', next)
+  }
+
+  if (loading) return <div className="lb-hint">正在读取插件详情…</div>
+
+  if (missing || !info) {
+    return (
+      <div>
+        <PageTitle>插件详情</PageTitle>
+        <div className="lb-hint">这个插件已不在插件列表里，可能已被卸载。</div>
+        <Link className="lb-btn" to="/plugins">
+          返回插件列表
+        </Link>
+      </div>
+    )
+  }
+
+  return (
+    <div>
+      <div className="lb-detail-head">
+        <Link className="lb-btn lb-btn-ghost" to="/plugins">
+          ← 返回
+        </Link>
+        <PageTitle>{info.displayName}</PageTitle>
+        <button
+          className="lb-btn lb-btn-ghost"
+          onClick={() => setOrderOpen((open) => !open)}
+          aria-expanded={orderOpen}
+        >
+          ⚙ 顺序
+        </button>
+      </div>
+
+      {message && (
+        <div className="lb-toast" role="status">
+          <span>{message}</span>
+          <button className="lb-btn lb-btn-ghost" onClick={consumeMessage}>
+            知道了
+          </button>
+        </div>
+      )}
+
+      {orderOpen && (
+        <div className="lb-block">
+          <div className="lb-block-title">区块顺序</div>
+          <div className="lb-hint">
+            默认按插件的自然顺序；自定义可调整插件信息、全部数据、插件自定义与操作的先后。
+          </div>
+          <div className="lb-range-chips" style={{ marginTop: 8 }}>
+            <button
+              className={`lb-chip${orderMode === 'default' ? ' lb-chip-active' : ''}`}
+              onClick={() => void saveOrder('default', [...BLOCKS])}
+            >
+              默认
+            </button>
+            <button
+              className={`lb-chip${orderMode === 'custom' ? ' lb-chip-active' : ''}`}
+              onClick={() => void saveOrder('custom', order)}
+            >
+              自定义
+            </button>
+          </div>
+          {orderMode === 'custom' && (
+            <div style={{ marginTop: 8 }}>
+              <SortableList
+                items={order.map((block) => ({ id: block, block }))}
+                onMove={moveBlockTo}
+                onDraggingChange={setOrderDragging}
+                renderItem={({ block }, handle) => (
+                  <div className="lb-order-row">
+                    <DragHandle {...handle} label={`拖动「${BLOCK_LABELS[block]}」`} />
+                    <span>{BLOCK_LABELS[block]}</span>
+                  </div>
+                )}
+              />
+              {orderDragging && <div className="lb-card-muted">松手即保存新顺序</div>}
+            </div>
+          )}
+        </div>
+      )}
+
+      {order.map((block) => {
+        if (block === 'info') {
+          return (
+            <details className="lb-block" key="info">
+              <summary>插件信息</summary>
+              <div className="lb-kv">
+                <div>
+                  <span>状态</span>
+                  <span>{info.trusted ? '已启用' : '已停止使用'}</span>
+                </div>
+                <div>
+                  <span>健康度</span>
+                  <span>
+                    {info.healthy === true
+                      ? '正常'
+                      : info.healthy === false
+                        ? info.healthMessage || '异常'
+                        : '尚未采集'}
+                  </span>
+                </div>
+                <div>
+                  <span>包名</span>
+                  <span className="lb-mono">{info.packageName}</span>
+                </div>
+                <div>
+                  <span>版本</span>
+                  <span>v{info.versionName}</span>
+                </div>
+                <div>
+                  <span>指标数</span>
+                  <span>{info.metricCount}</span>
+                </div>
+                {info.needsLogin && (
+                  <div>
+                    <span>登录态</span>
+                    <span>{info.loginText || (info.authStateUnknown ? '待确认' : '未登录')}</span>
+                  </div>
+                )}
+                <div>
+                  <span>签名</span>
+                  <span className="lb-mono lb-signature">
+                    {info.signatureHashes.join(' ') || '无签名'}
+                  </span>
+                </div>
+              </div>
+            </details>
+          )
+        }
+
+        if (block === 'allData') {
+          return (
+            <details className="lb-block" key="allData">
+              <summary>全部数据</summary>
+              <div className="lb-range-chips">
+                {RANGE_LABELS.map((item) => (
+                  <button
+                    key={item.key}
+                    className={`lb-chip${range === item.key ? ' lb-chip-active' : ''}`}
+                    onClick={() => void selectRange(item.key)}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+
+              {range === 'CUSTOM' && (
+                <div className="lb-range-custom">
+                  <label>
+                    <span>从</span>
+                    <input
+                      type="date"
+                      value={customFrom}
+                      onChange={(event) =>
+                        void selectRange('CUSTOM', event.target.value, customTo)
+                      }
+                    />
+                  </label>
+                  <label>
+                    <span>到</span>
+                    <input
+                      type="date"
+                      value={customTo}
+                      onChange={(event) =>
+                        void selectRange('CUSTOM', customFrom, event.target.value)
+                      }
+                    />
+                  </label>
+                </div>
+              )}
+
+              {rawLoading ? (
+                <div className="lb-hint">正在读取原始数据…</div>
+              ) : !raw || raw.groups.length === 0 ? (
+                <div className="lb-hint">这个时间段没有数据。</div>
+              ) : (
+                raw.groups.map((group) => (
+                  <RawGroupView
+                    key={group.metricKey}
+                    displayName={group.displayName}
+                    unit={group.unit}
+                    records={group.records}
+                  />
+                ))
+              )}
+            </details>
+          )
+        }
+
+        if (block === 'plugin') {
+          return (
+            <div className="lb-block lb-detail-plugin" key="plugin">
+              <div className="lb-block-title">插件自定义</div>
+              {info.trusted ? (
+                page?.available && page.html ? (
+                  <PluginFrame
+                    pluginId={pluginId}
+                    html={page.html}
+                    title={page.entry ?? undefined}
+                  />
+                ) : root ? (
+                  <NodeView
+                    node={root}
+                    busy={busy}
+                    onAction={(actionId, value) => void runAction(actionId, value)}
+                    onSessionSubmit={(key, text) => void runSessionSubmit(key, text)}
+                  />
+                ) : (
+                  <div className="lb-hint">插件还没有声明任何展示内容。</div>
+                )
+              ) : (
+                <div className="lb-hint">插件已停止使用，重新启用后才会加载它的内容。</div>
+              )}
+            </div>
+          )
+        }
+
+        // 网络与代理（M7b）跟随「操作」块：它属于排障信息，不单独参与排序
+        return (
+          <div key="actions">
+            <PluginNetworkBlock pluginId={pluginId} />
+            <div className="lb-block">
+              <div className="lb-block-title">操作</div>
+              <div className="lb-detail-actions">
+                <button className="lb-btn" disabled={!info.trusted} onClick={() => void revoke()}>
+                  停止使用
+                </button>
+                <button className="lb-btn" onClick={() => setConfirmClear(true)}>
+                  清除数据
+                </button>
+                <button className="lb-btn lb-btn-danger" onClick={() => setConfirmUninstall(true)}>
+                  卸载
+                </button>
+              </div>
+            </div>
+          </div>
+        )
+      })}
+
+      {confirmClear && (
+        <div
+          className="lb-modal"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setConfirmClear(false)}
+        >
+          <div className="lb-modal-card" onClick={(event) => event.stopPropagation()}>
+            <div className="lb-modal-head">
+              <strong>清除 {info.displayName} 的数据</strong>
+            </div>
+            <div className="lb-hint">
+              采集数据、私有目录与登录凭据都会删除，插件包与信任关系保留。此操作不可撤销。
+            </div>
+            <div className="lb-modal-actions">
+              <button className="lb-btn" onClick={() => setConfirmClear(false)}>
+                取消
+              </button>
+              <button
+                className="lb-btn lb-btn-danger"
+                onClick={() => {
+                  setConfirmClear(false)
+                  void clearData()
+                }}
+              >
+                清除数据
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {confirmUninstall && (
+        <div
+          className="lb-modal"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setConfirmUninstall(false)}
+        >
+          <div className="lb-modal-card" onClick={(event) => event.stopPropagation()}>
+            <div className="lb-modal-head">
+              <strong>卸载 {info.displayName}</strong>
+            </div>
+            <div className="lb-hint">
+              「仅卸载」会保留插件数据与登录凭据，重新安装后可继续使用；
+              「卸载并清除数据」会一并删除这些记录。
+            </div>
+            <div className="lb-modal-actions">
+              <button className="lb-btn" onClick={() => setConfirmUninstall(false)}>
+                取消
+              </button>
+              <button
+                className="lb-btn"
+                onClick={() => {
+                  setConfirmUninstall(false)
+                  void uninstall(false).then((ok) => {
+                    if (ok) navigate('/plugins')
+                  })
+                }}
+              >
+                仅卸载
+              </button>
+              <button
+                className="lb-btn lb-btn-danger"
+                onClick={() => {
+                  setConfirmUninstall(false)
+                  void uninstall(true).then((ok) => {
+                    if (ok) navigate('/plugins')
+                  })
+                }}
+              >
+                卸载并清除数据
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** 一个指标组：默认只露最近 3 条，展开后给全部 */
+function RawGroupView({
+  displayName,
+  unit,
+  records,
+}: {
+  displayName: string
+  unit: string
+  records: { timestamp: number; value: number; detail: string }[]
+}) {
+  const [expanded, setExpanded] = useState(false)
+  const shown = expanded ? records : records.slice(0, PREVIEW_COUNT)
+  return (
+    <div className="lb-raw-group">
+      <div className="lb-raw-head">
+        <strong>{displayName}</strong>
+        <span className="lb-pill">{records.length} 条</span>
+      </div>
+      {shown.map((record) => (
+        <div className="lb-raw-row" key={`${record.timestamp}-${record.value}`}>
+          <span>{new Date(record.timestamp).toLocaleString()}</span>
+          <span className="lb-mono">
+            {record.value}
+            {unit}
+          </span>
+          <span className="lb-hint">{record.detail}</span>
+        </div>
+      ))}
+      {records.length > PREVIEW_COUNT && (
+        <button className="lb-btn lb-btn-ghost" onClick={() => setExpanded((current) => !current)}>
+          {expanded ? '收起' : `展开全部 ${records.length} 条`}
+        </button>
+      )}
+    </div>
+  )
+}

@@ -1,0 +1,253 @@
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
+} from 'react'
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
+import { bridge } from '../bridge'
+import { enabledTabs, tabPath, usePanels } from '../store/panels'
+import { TabManagerDialog } from './TabManagerDialog'
+import { TaskIndicator } from './TaskIndicator'
+
+/** 侧栏宽度偏好（U5）：存字符串到 settings，与其它设置项同一落库点 */
+const NAV_WIDTH_KEY = 'web.nav.width'
+const NAV_COLLAPSED_KEY = 'web.nav.collapsed'
+const NAV_DEFAULT = 168
+const NAV_MIN = 140
+const NAV_MAX = 320
+
+/**
+ * 页签壳（M4）。
+ *
+ * 导航完全由 `panel.list` 驱动：库里启用了哪些页签，就显示哪些入口。
+ * 宽屏（≥840px）用左侧竖栏，窄屏用底部横栏——与 Compose 版
+ * `DashboardHost` 的断点一致，避免两端行为分叉。
+ *
+ * 页签增删改走 `panel.tab.*` 桥方法（M5a），入口在导航末尾的「＋ 页签」。
+ */
+export function Shell() {
+  const data = usePanels((s) => s.data)
+  const ready = usePanels((s) => s.ready)
+  const error = usePanels((s) => s.error)
+  const load = usePanels((s) => s.load)
+  const [managerOpen, setManagerOpen] = useState(false)
+  const [navWidth, setNavWidth] = useState(NAV_DEFAULT)
+  const [navCollapsed, setNavCollapsed] = useState(false)
+  const navResize = useRef<{ startX: number; base: number } | null>(null)
+  const navigate = useNavigate()
+  const location = useLocation()
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  // 侧栏偏好（U5）：读不到就用默认值，不影响其它入口
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      try {
+        const [width, collapsed] = await Promise.all([
+          bridge.call('settings.get', { key: NAV_WIDTH_KEY }),
+          bridge.call('settings.get', { key: NAV_COLLAPSED_KEY }),
+        ])
+        if (cancelled) return
+        const parsed = Number(width)
+        if (width && Number.isFinite(parsed)) {
+          setNavWidth(Math.min(NAV_MAX, Math.max(NAV_MIN, parsed)))
+        }
+        setNavCollapsed(collapsed === 'true')
+      } catch {
+        // 设置读失败不阻塞壳启动
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  function startNavResize(event: ReactPointerEvent<HTMLDivElement>) {
+    if (navCollapsed) return
+    event.preventDefault()
+    event.currentTarget.setPointerCapture(event.pointerId)
+    navResize.current = { startX: event.clientX, base: navWidth }
+  }
+
+  function moveNavResize(event: ReactPointerEvent<HTMLDivElement>) {
+    const info = navResize.current
+    if (!info) return
+    const next = Math.min(NAV_MAX, Math.max(NAV_MIN, info.base + event.clientX - info.startX))
+    setNavWidth(next)
+  }
+
+  function endNavResize(event: ReactPointerEvent<HTMLDivElement>) {
+    if (!navResize.current) return
+    navResize.current = null
+    const handle = event.currentTarget
+    if (handle.hasPointerCapture(event.pointerId)) {
+      handle.releasePointerCapture(event.pointerId)
+    }
+    // 松手才写库：拖动过程每帧落库既慢又没必要
+    void bridge
+      .call('settings.set', { key: NAV_WIDTH_KEY, value: String(navWidth) })
+      .catch(() => undefined)
+  }
+
+  function toggleNavCollapsed() {
+    const next = !navCollapsed
+    setNavCollapsed(next)
+    void bridge
+      .call('settings.set', { key: NAV_COLLAPSED_KEY, value: next ? 'true' : 'false' })
+      .catch(() => undefined)
+  }
+
+  // 页签快捷键（S7）：Ctrl+Tab / Ctrl+Shift+Tab 前后切换，Ctrl+1..9 直达。
+  // 与 Compose 桌面壳的键位一致；输入框里也生效，因为 Ctrl+数字不是文本编辑操作
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if (!event.ctrlKey || event.altKey || event.metaKey) return
+      const tabs = enabledTabs(usePanels.getState().data)
+      if (tabs.length === 0) return
+
+      if (event.key === 'Tab') {
+        event.preventDefault()
+        const current = tabs.findIndex((tab) => tabPath(tab) === location.pathname)
+        const base = current < 0 ? 0 : current
+        const step = event.shiftKey ? -1 : 1
+        const next = (base + step + tabs.length) % tabs.length
+        navigate(tabPath(tabs[next]))
+        return
+      }
+
+      if (/^[1-9]$/.test(event.key)) {
+        const target = tabs[Number(event.key) - 1]
+        if (!target) return
+        event.preventDefault()
+        navigate(tabPath(target))
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [location.pathname, navigate])
+
+  // 宿主要求跳转（M9）：通知点击直达插件详情。壳负责把事件落到路由上
+  useEffect(() => {
+    return bridge.on('app.navigate', (payload) => {
+      const route = (payload as { route?: unknown } | null)?.route
+      if (typeof route === 'string' && route.startsWith('/')) navigate(route)
+    })
+  }, [navigate])
+
+  const tabs = enabledTabs(data)
+  // 数据到齐但没有可用页签时，给三个必备入口，避免壳里一片空白
+  const fallback = ready && !error && tabs.length === 0
+
+  return (
+    <div
+      className="lb-shell"
+      data-nav-collapsed={navCollapsed ? 'true' : 'false'}
+      style={{ '--nav-width': `${navWidth}px` } as CSSProperties}
+    >
+      <nav className="lb-nav" aria-label="页签">
+        <div className="lb-brand" title="LifeBoard">
+          <span className="lb-brand-full">LifeBoard</span>
+          <span className="lb-brand-short">LB</span>
+        </div>
+
+        <div className="lb-navlist">
+          {tabs.map((tab) => (
+            <NavItem key={tab.tabId} to={tabPath(tab)} label={tab.name} />
+          ))}
+
+          {!ready && (
+            <>
+              <span className="lb-navitem lb-navitem-muted">面板</span>
+              <span className="lb-navitem lb-navitem-muted">插件</span>
+              <span className="lb-navitem lb-navitem-muted">设置</span>
+            </>
+          )}
+
+          {fallback && (
+            <>
+              <NavItem to="/panel/builtin_panel" label="面板" />
+              <NavItem to="/plugins" label="插件" />
+              <NavItem to="/settings" label="设置" />
+            </>
+          )}
+
+          {error && (
+            <button
+              className="lb-navitem lb-navitem-error"
+              onClick={() => void load()}
+              title={error}
+            >
+              读取页签失败，点击重试
+            </button>
+          )}
+
+          {ready && !error && (
+            <button
+              className="lb-navitem lb-navitem-action"
+              onClick={() => setManagerOpen(true)}
+              title="新建、改名、排序或隐藏页签"
+            >
+              ＋ 页签
+            </button>
+          )}
+        </div>
+
+        {/* 任务指示环（S1）：位置与 Compose 桌面壳一致，放在页签行右端 */}
+        <div className="lb-navactions">
+          <TaskIndicator />
+        </div>
+
+        <button
+          className="lb-nav-toggle"
+          onClick={toggleNavCollapsed}
+          title={navCollapsed ? '展开侧栏' : '收起侧栏'}
+          aria-label={navCollapsed ? '展开侧栏' : '收起侧栏'}
+        >
+          {navCollapsed ? '»' : '«'}
+        </button>
+
+        {!bridge.isNative() && <span className="lb-badge">浏览器调试模式</span>}
+
+        {/* 拖拽条只用于宽屏竖栏，窄屏由 CSS 隐藏 */}
+        <div
+          className="lb-nav-resizer"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="拖动调整侧栏宽度"
+          onPointerDown={startNavResize}
+          onPointerMove={moveNavResize}
+          onPointerUp={endNavResize}
+          onPointerCancel={endNavResize}
+        />
+      </nav>
+
+      <main className="lb-content">
+        <Outlet />
+      </main>
+
+      {managerOpen && <TabManagerDialog onClose={() => setManagerOpen(false)} />}
+    </div>
+  )
+}
+
+function NavItem({ to, label }: { to: string; label: string }) {
+  return (
+    <NavLink
+      to={to}
+      end
+      title={label}
+      className={({ isActive }) => (isActive ? 'lb-navitem lb-navitem-active' : 'lb-navitem')}
+    >
+      <span className="lb-nav-label">{label}</span>
+      <span className="lb-nav-initial" aria-hidden="true">
+        {label.slice(0, 1)}
+      </span>
+    </NavLink>
+  )
+}

@@ -1,0 +1,1086 @@
+/**
+ * 桥接协议的数据类型（与 Kotlin 侧 `ApplicationServices` 的 DTO 逐项对齐）。
+ *
+ * 时间一律是字符串：JSON 数值承载 `Long` 会在 JS 侧丢精度，
+ * 时区也会漂移，所以 Kotlin 侧统一格式化成字符串再给前端。
+ */
+
+export type ThemeMode = 'SYSTEM' | 'LIGHT' | 'DARK'
+export type ColorPaletteName = 'STARRY_NIGHT' | 'WATER_LILIES' | 'SUNRISE'
+
+export interface AppInfoDto {
+  packageId: string
+  versionName: string
+  appLabel: string
+  buildNumber: number
+  osDescription: string
+  deviceDescription: string
+  minPlatform: string
+  targetPlatform: string
+  updatedAt: string
+}
+
+export interface PanelTabDto {
+  tabId: string
+  name: string
+  order: number
+  isBuiltin: boolean
+  enabled: boolean
+  route: string | null
+}
+
+export interface PanelCardDto {
+  cardId: string
+  type: string
+  tabId: string
+  order: number
+  sourceKey: string | null
+  metricKey: string | null
+  configJson: string | null
+  enabled: boolean
+}
+
+export interface PanelListDto {
+  tabs: PanelTabDto[]
+  cardsByTab: Record<string, PanelCardDto[]>
+}
+
+export interface WeekScoreDto {
+  date: string
+  label: string
+  value: number
+}
+
+export interface SourceHealthDto {
+  displayName: string
+  message: string
+  state: string
+  actionKey: string | null
+}
+
+export interface PanelTaskRowDto {
+  taskId: number
+  title: string
+  enabled: boolean
+  completed: boolean
+  value: number
+  threshold: number
+  weight: number
+  unit: string
+  windowStartMinute: number
+  windowEndMinute: number
+  currentStreak: number
+  bestStreak: number
+  progress: number
+  ruleSummary: string
+  remindLevel: string
+}
+
+/** 指标卡读数：VALUE / NO_DATA / SOURCE_UNAVAILABLE */
+export interface MetricReadingDto {
+  state: string
+  title: string
+  valueText: string
+  unit: string
+  date: string | null
+  fallback: boolean
+}
+
+export interface PanelOverviewDto {
+  date: string
+  available: boolean
+  weightedScore: number
+  totalWeight: number
+  completedCount: number
+  activeCount: number
+  bestCurrentStreak: number
+  weekScores: WeekScoreDto[]
+  brokenSources: SourceHealthDto[]
+  rows: PanelTaskRowDto[]
+  metrics: Record<string, MetricReadingDto>
+}
+
+export interface MetricOptionDto {
+  sourceKey: string
+  metricKey: string | null
+  label: string
+  unit: string
+}
+
+export interface MetricSourceDto {
+  sourceKey: string
+  displayName: string
+  groupName: string
+  metrics: MetricOptionDto[]
+}
+
+/** `panel.card.add` 的结果；失败时 message 可直接展示 */
+export interface CardAddResultDto {
+  ok: boolean
+  message: string | null
+}
+
+/** 任务编辑页数据契约（M5b-C）。枚举一律用 Kotlin 侧的名字 */
+export interface WindowDto {
+  startMinute: number
+  endMinute: number
+}
+
+export interface ScheduleDto {
+  windows: WindowDto[]
+  startDate: string
+  endDate: string
+  /** DAILY / WEEKLY / MONTHLY / YEARLY / WORKDAY / CUSTOM_WEEKDAYS */
+  repeatType: string
+  /** 1=周一 … 7=周日 */
+  weekdays: number[]
+  anchorDay: number
+  anchorMonth: number
+}
+
+export interface TaskDto {
+  id: number
+  title: string
+  sourceKey: string
+  /** MetricBucket 枚举名 */
+  bucket: string
+  threshold: number
+  weight: number
+  /** NONE / WEAK / STRONG */
+  remindLevel: string
+  doneRemindLevel: string
+  doneToastEnabled: boolean
+  windowOffsetMinutes: number
+  ruleId: number
+  /** FOLLOW_RULE / INDEPENDENT */
+  timeSource: string
+  enabled: boolean
+  schedule: ScheduleDto
+}
+
+export interface BucketDto {
+  name: string
+  unit: string
+  label: string
+}
+
+export interface TaskSourceDto {
+  sourceKey: string
+  displayName: string
+  groupName: string
+  buckets: BucketDto[]
+}
+
+export interface RuleDto {
+  id: number
+  sourceName: string
+  bucketName: string
+  summary: string
+  keywords: string
+}
+
+export interface RuleGroupDto {
+  packageName: string
+  appLabel: string
+  rules: RuleDto[]
+}
+
+export interface TaskSaveResultDto {
+  ok: boolean
+  taskId: number | null
+  message: string | null
+}
+
+export interface TaskMarkResultDto {
+  ok: boolean
+  message: string | null
+}
+
+export interface TaskReevaluateResultDto {
+  count: number
+}
+
+/** 图表卡读数（M5b-D）。state：OK / CONFIG_ERROR / NO_DATA / SOURCE_UNAVAILABLE */
+export interface ChartPointDto {
+  date: string
+  value: number
+}
+
+export interface ChartSeriesDto {
+  label: string
+  unit: string
+  /** LEFT / RIGHT */
+  axis: string
+  points: ChartPointDto[]
+}
+
+export interface ChartModelDto {
+  /** 从第一个有数据的日期到最后一个，逐日铺满；缺口处没有点 */
+  xLabels: string[]
+  series: ChartSeriesDto[]
+  leftUnit: string | null
+  rightUnit: string | null
+  warnings: string[]
+  showLegend: boolean
+}
+
+export interface CategoryDto {
+  label: string
+  value: number
+}
+
+export interface ChartCardDataDto {
+  cardId: string
+  state: string
+  /** ChartType 枚举名 */
+  chartType: string
+  title: string
+  /** COMFORTABLE / COMPACT */
+  density: string
+  configError: boolean
+  model: ChartModelDto | null
+  categories: CategoryDto[] | null
+  ringTarget: number | null
+  message: string | null
+}
+
+/** 可画序列；taskId 只对需要任务的业务序列有值 */
+export interface ChartSourceDto {
+  sourceKey: string
+  /** 选择器分组名（插件展示名 / 原生 / 自定义 / 内置） */
+  displayName: string
+  metricKey: string
+  label: string
+  unit: string
+  taskId: number | null
+}
+
+/** 一张可添加的插件卡片（M5b-E）。size 取 SMALL / LARGE */
+export interface PluginWidgetDto {
+  pluginId: string
+  pluginName: string
+  widgetId: string
+  title: string
+  size: string
+}
+
+/** `plugin.action` 的结果；message 只在插件希望提示用户时有值 */
+export interface ActionResultDto {
+  ok: boolean
+  message: string | null
+}
+
+export interface PluginTableColumnDto {
+  title: string
+  weight: number
+  /** START / CENTER / END */
+  align: string
+}
+
+export interface PluginKeyValueDto {
+  key: string
+  value: string
+  tone: string
+}
+
+export interface PluginSelectOptionDto {
+  value: string
+  label: string
+  payload: string | null
+}
+
+export interface PluginChartPointDto {
+  label: string
+  value: number
+}
+
+export interface PluginChartSeriesDto {
+  name: string
+  points: PluginChartPointDto[]
+}
+
+/** 插件内置图表（line / bar / ring） */
+export interface PluginChartSpecDto {
+  kind: string
+  unit?: string
+  points?: PluginChartPointDto[]
+  series?: PluginChartSeriesDto[]
+  highlightIndex?: number
+  bars?: PluginChartPointDto[]
+  fraction?: number
+  centerText?: string
+  subtitle?: string | null
+}
+
+/** chat 节点的一条消息（M6） */
+export interface PluginChatMessageDto {
+  /** USER / ASSISTANT / SYSTEM */
+  role: string
+  text: string
+  id: string
+  turnId: string
+  timeLabel: string | null
+  pending: boolean
+  detail: string
+}
+
+/** picker 节点的一个候选（M6） */
+export interface PluginPickerCandidateDto {
+  id: string
+  label: string
+  detail: string
+  tone: string
+  disabled: boolean
+}
+
+/** question 节点的一个选项（M6） */
+export interface PluginQuestionOptionDto {
+  label: string
+  description: string
+}
+
+/** question 节点的一道题（M6） */
+export interface PluginQuestionItemDto {
+  id: string
+  question: string
+  detail: string
+  header: string
+  multiSelect: boolean
+  allowCustom: boolean
+  options: PluginQuestionOptionDto[]
+}
+
+/**
+ * 插件节点树（M5b-E）。
+ *
+ * 宿主手工序列化，字段按 `type` 取舍；所有字段都可选，前端按类型分支读取。
+ * 交互节点的 `actionId` 为 null 时渲染成禁用态。
+ */
+export interface PluginNodeDto {
+  type: string
+  id?: string | null
+  locked?: boolean
+  /** 容器子节点 */
+  children?: PluginNodeDto[]
+  /** when 条件为假时的子树 */
+  fallback?: PluginNodeDto[]
+
+  spacing?: string
+  card?: boolean
+  title?: string
+  wrap?: boolean
+  size?: string
+  summary?: string
+  collapsed?: boolean
+  triggerLabel?: string
+  triggerDetail?: string
+  condition?: boolean
+  bound?: boolean
+  /** grid 的列数；table 的列定义 */
+  columns?: number | PluginTableColumnDto[]
+  body?: string
+  tone?: string
+  emphasis?: string
+  label?: string
+  value?: string
+  detail?: string
+  spec?: PluginChartSpecDto
+  dataUri?: string
+  aspectRatio?: number
+  contentDescription?: string
+  fraction?: number
+  valueText?: string
+  code?: string
+  items?: PluginNodeDto[][]
+  itemsBound?: boolean
+  dense?: boolean
+  separator?: boolean
+  maxHeightDp?: number
+  emptyHint?: string
+  itemActionId?: string | null
+  itemPayloads?: string[]
+  rows?: string[][]
+  entries?: PluginKeyValueDto[]
+  actionId?: string | null
+  primary?: boolean
+  enabled?: boolean
+  payload?: string | null
+  placeholder?: string
+  submitLabel?: string
+  multiline?: boolean
+  enabledBound?: boolean
+  options?: PluginSelectOptionDto[]
+  multiple?: boolean
+  selectedValues?: string[]
+  checked?: boolean
+  min?: number
+  max?: number
+  step?: number
+  unit?: string
+  source?: string
+  subtitle?: string
+  durationSeconds?: number
+  posterDataUri?: string
+  autoplay?: boolean
+  /** chat（M6） */
+  selfName?: string
+  peerName?: string
+  showTime?: boolean
+  /** INLINE / SHEET */
+  detailPresentation?: string
+  messages?: PluginChatMessageDto[]
+  /** picker（M6） */
+  /** MODAL / INLINE */
+  mode?: string
+  selectedIds?: string[]
+  candidates?: PluginPickerCandidateDto[]
+  /** question（M6） */
+  callId?: string
+  questions?: PluginQuestionItemDto[]
+  /** input（M6）：非空表示输入投给会话源而非 onAction */
+  submitTo?: string | null
+}
+
+export interface PluginSummaryDto {
+  pluginId: string
+  displayName: string
+  packageName: string
+  versionName: string
+  archiveName: string
+  metricCount: number
+  trusted: boolean
+  signatureHashes: string[]
+  needsLogin: boolean
+}
+
+export interface PendingPluginDto {
+  archiveName: string
+  packageName: string
+  versionName: string
+  unsigned: boolean
+  reason: string
+  signatureHashes: string[]
+}
+
+export interface PluginListDto {
+  installed: PluginSummaryDto[]
+  pending: PendingPluginDto[]
+  broken: PendingPluginDto[]
+  ready: boolean
+}
+
+/** 列表页一行：已装插件 + 健康度与登录态（M5c-1） */
+export interface PluginRowDto {
+  pluginId: string
+  displayName: string
+  packageName: string
+  versionName: string
+  archiveName: string
+  metricCount: number
+  trusted: boolean
+  /** null = 还没采集过，不是正常也不是异常 */
+  healthy: boolean | null
+  healthMessage: string
+  signatureHashes: string[]
+  needsLogin: boolean
+  loginText: string
+  needsLoginAction: boolean
+  authStateUnknown: boolean
+}
+
+export interface PluginPageDto {
+  engineUnavailable: boolean
+  installed: PluginRowDto[]
+  pending: PendingPluginDto[]
+  broken: PendingPluginDto[]
+}
+
+/** kind：INSTALLED / CONFLICT / FAILED / CANCELLED */
+export interface PluginInstallResultDto {
+  kind: string
+  packageName: string | null
+  versionName: string | null
+  existingVersionName: string | null
+  message: string | null
+}
+
+export interface LoginFieldDto {
+  name: string
+  displayName: string
+  secret: boolean
+  hint: string
+}
+
+/** state：NEED_INPUT / SUCCESS / FAILED / CLOSED */
+export interface LoginUiDto {
+  pluginId: string
+  displayName: string
+  state: string
+  prompt: string
+  fields: LoginFieldDto[]
+  captchaImage: string | null
+  error: string | null
+  canRestart: boolean
+  message: string | null
+}
+
+/** plugin.detail：插件已不在盘上时 info 与 root 都为 null */
+export interface PluginDetailDto {
+  info: PluginRowDto | null
+  root: PluginNodeDto | null
+}
+
+export interface RawRecordDto {
+  timestamp: number
+  value: number
+  detail: string
+}
+
+export interface PluginRawGroupDto {
+  metricKey: string
+  displayName: string
+  unit: string
+  records: RawRecordDto[]
+}
+
+/** plugin.detail.raw：available 为空表示这个插件从没上报过数据 */
+export interface PluginRawDto {
+  groups: PluginRawGroupDto[]
+  availableFrom: string | null
+  availableTo: string | null
+}
+
+/** 一个自动刷新周期选项（M5d）。标签由 Kotlin 侧给出，前端不维护对照表 */
+export interface RefreshOptionDto {
+  name: string
+  label: string
+}
+
+export interface CollectionSettingsDto {
+  /** RefreshInterval 枚举名 */
+  interval: string
+  supportsAutoRefresh: boolean
+  options: RefreshOptionDto[]
+}
+
+export interface CaptureSettingsDto {
+  available: boolean
+  pauseOnScreenOff: boolean
+}
+
+/** 一项系统能力自检结果（M9） */
+export interface NativeStatusItemDto {
+  /** 稳定键（exact_alarm / notification / accessibility / lsposed 等） */
+  key: string
+  title: string
+  description: string
+  granted: boolean
+  /** 缺了会彻底失效的项在界面上优先提示 */
+  required: boolean
+  /** 附加说明，如 LSPosed 最近一次上报时间 */
+  detail: string | null
+}
+
+/** `app.native.status` 的返回结构（M9）；available=false 时 items 为空 */
+export interface NativeStatusDto {
+  available: boolean
+  items: NativeStatusItemDto[]
+}
+
+/** 一条运行日志（M5d）。time 为 epoch 毫秒，前端按本地时区格式化 */
+export interface LogRecordDto {
+  id: number
+  level: string
+  tag: string
+  location: string
+  message: string
+  time: number
+}
+
+export interface LogPageDto {
+  records: LogRecordDto[]
+  /** 库内总量（不随筛选变化），与 Compose 口径一致 */
+  total: number
+  hasMore: boolean
+  exportAvailable: boolean
+}
+
+/**
+ * 插件网页入口（M7）。
+ *
+ * `available=false` 不是错误：说明插件没有 `web/index.html`，前端回落到
+ * M6 的节点协议渲染。`message` 给出人类可读的原因（未安装、页面过大等）。
+ */
+export interface PluginWebPageDto {
+  available: boolean
+  entry: string | null
+  html: string | null
+  message: string | null
+}
+
+/** 宿主代理网络请求的结果（M7）；非 2xx 仍是 ok=true，HTTP 状态是业务信息 */
+export interface HttpFetchResultDto {
+  ok: boolean
+  status: number
+  headers: Record<string, string>
+  body: string
+  bodyBase64: string | null
+  error: string | null
+}
+
+/** 本地代理端口状态（M7b） */
+export interface PluginProxyStatusDto {
+  available: boolean
+  enabled: boolean
+  running: boolean
+  host: string
+  /** 配置端口；0 表示随机 */
+  port: number
+  /** 实际监听端口；未运行为 0 */
+  actualPort: number
+  /** 供插件拼接 `/fetch` 的基地址；未运行为 null */
+  baseUrl: string | null
+  remote: boolean
+  remoteConfirmed: boolean
+  requiresConfirmation: boolean
+  ipAllowlist: string[]
+  message: string | null
+}
+
+/** 单个插件的代理令牌（M7b） */
+export interface PluginProxyTokenDto {
+  pluginId: string
+  token: string
+}
+
+/** 一条出站请求审计（M7b）；time 为 epoch 毫秒 */
+export interface PluginProxyAuditEntryDto {
+  time: number
+  pluginId: string
+  method: string
+  url: string
+  status: number
+  ok: boolean
+  error: string | null
+}
+
+/** 插件白名单：manifest 原值 / 覆盖值 / 生效值（M7b） */
+export interface PluginProxyAllowlistDto {
+  pluginId: string
+  manifest: string[]
+  override: string[] | null
+  effective: string[]
+  overridden: boolean
+}
+
+/** 一条后台任务（`app.tasks`，S1） */
+export interface BackgroundTaskDto {
+  id: number
+  title: string
+  detail: string
+  startedAt: number
+  finishedAt: number | null
+  running: boolean
+  error: string | null
+}
+
+/** `app.tasks` 的返回结构 */
+export interface BackgroundTasksDto {
+  tasks: BackgroundTaskDto[]
+}
+
+/** 可被规则引用的数据源（S3） */
+export interface RuleSourceOptionDto {
+  key: string
+  displayName: string
+  /** MetricBucket 枚举名 */
+  bucket: string
+  unit: string
+  isCustom: boolean
+  isPlugin: boolean
+}
+
+/** 规则列表中的一行（S3） */
+export interface RuleRowDto {
+  id: number
+  sourceKey: string
+  sourceName: string
+  bucket: string
+  conditionSummary: string
+  scheduleSummary: string
+  todayCount: number | null
+  enabled: boolean
+}
+
+export interface RuleAppGroupDto {
+  packageName: string
+  appLabel: string
+  todayTotal: number
+  rules: RuleRowDto[]
+}
+
+/** `rules.page` 的返回结构 */
+export interface RulesPageDto {
+  listenerEnabled: boolean
+  captureEnabled: boolean
+  ruleCount: number
+  enabledCount: number
+  sources: RuleSourceOptionDto[]
+  groups: RuleAppGroupDto[]
+}
+
+/** 规则编辑页「选择应用」的候选 */
+export interface RuleAppDto {
+  key: string
+  label: string
+  detail: string
+}
+
+/** `rules.edit` 的返回：编辑页初值 */
+export interface RuleEditDto {
+  id: number
+  packageName: string
+  appLabel: string
+  sourceKey: string
+  bucket: string
+  includeKeywords: string
+  excludeKeywords: string
+  timeRegex: string
+  windows: WindowDto[]
+  startDate: string
+  endDate: string
+  repeatType: string
+  weekdays: number[]
+  anchorDay: number
+  anchorMonth: number
+  dailyOnce: boolean
+  enabled: boolean
+  sources: RuleSourceOptionDto[]
+  apps: RuleAppDto[]
+  warning: string | null
+}
+
+/** `rules.save` 的入参 */
+export interface RuleSaveRequestDto {
+  id: number
+  packageName: string
+  sourceKey: string
+  bucket: string
+  includeKeywords: string
+  excludeKeywords: string
+  timeRegex: string
+  windows: WindowDto[]
+  startDate: string
+  endDate: string
+  repeatType: string
+  weekdays: number[]
+  anchorDay: number
+  anchorMonth: number
+  dailyOnce: boolean
+  enabled: boolean
+}
+
+export interface RuleSaveResultDto {
+  ok: boolean
+  ruleId: number | null
+  message: string | null
+}
+
+export interface RuleSourceCreateResultDto {
+  ok: boolean
+  message: string | null
+}
+
+export interface RulePermissionsDto {
+  listenerEnabled: boolean
+  captureEnabled: boolean
+  channelReady: boolean
+}
+
+/** 趋势页（S4）：某天的得分与完成率 */
+export interface TrendDayDto {
+  date: string
+  score: number
+  completion: number
+}
+
+export interface TrendSummaryDto {
+  totalScore: number
+  averageScore: number
+  averageCompletion: number
+  perfectDays: number
+}
+
+/** 单个任务在区间内的达成率与连击 */
+export interface TrendTaskDto {
+  id: number
+  title: string
+  enabled: boolean
+  completedDays: number
+  totalDays: number
+  rate: number
+  currentStreak: number
+  bestStreak: number
+}
+
+export interface ScreenTimeDayDto {
+  date: string
+  minutes: number
+}
+
+export interface ScreenTimeAppDto {
+  packageName: string
+  label: string
+  minutes: number
+}
+
+/** `trend.page` 的屏幕时长块；null 表示当前平台没有该能力 */
+export interface TrendScreenTimeDto {
+  hasPermission: boolean
+  todayMinutes: number
+  weekMinutes: number
+  weekDaily: ScreenTimeDayDto[]
+  appUsage: ScreenTimeAppDto[]
+}
+
+export interface TrendPageDto {
+  range: string
+  summary: TrendSummaryDto
+  daily: TrendDayDto[]
+  tasks: TrendTaskDto[]
+  screenTime: TrendScreenTimeDto | null
+}
+
+/** 指标页（S5）：一行指标的当天读数 */
+export interface MetricItemDto {
+  sourceKey: string
+  metricKey: string | null
+  displayName: string
+  metricLabel: string
+  unit: string
+  valueText: string
+  hasData: boolean
+}
+
+export interface MetricsGroupDto {
+  name: string
+  items: MetricItemDto[]
+}
+
+export interface MetricsPageDto {
+  today: string
+  summary: string
+  groups: MetricsGroupDto[]
+}
+
+/** 提醒自检页（S5）：权限与任务 */
+export interface RemindPermissionDto {
+  key: string
+  title: string
+  description: string
+  granted: boolean
+  required: boolean
+}
+
+export interface RemindTaskDto {
+  id: number
+  title: string
+  level: string
+  threshold: number
+}
+
+export interface RemindStatusDto {
+  permissions: RemindPermissionDto[]
+  tasks: RemindTaskDto[]
+}
+
+export interface RemindActionResultDto {
+  ok: boolean
+  message: string
+}
+
+/** 方法名 → 参数 / 返回值。新增桥方法时先改这里，再改 Kotlin 侧。 */
+export interface BridgeMethods {
+  'app.info': { params: undefined; result: AppInfoDto }
+  /** 后台任务快照（S1）：任务指示环与任务列表 */
+  'app.tasks': { params: undefined; result: BackgroundTasksDto }
+  'settings.get': { params: { key: string }; result: string | null }
+  'settings.set': { params: { key: string; value: string }; result: void }
+  'panel.list': { params: undefined; result: PanelListDto }
+  'panel.tab.create': { params: { name: string }; result: { tabId: string } }
+  'panel.tab.rename': { params: { tabId: string; name: string }; result: boolean }
+  'panel.tab.delete': { params: { tabId: string }; result: boolean }
+  'panel.tab.move': { params: { tabId: string; to: number }; result: boolean }
+  'panel.tab.enabled': { params: { tabId: string; enabled: boolean }; result: boolean }
+  'panel.overview': { params: { tabId: string }; result: PanelOverviewDto }
+  'panel.metric.sources': { params: undefined; result: MetricSourceDto[] }
+  'panel.card.add': {
+    params: {
+      tabId: string
+      type: string
+      sourceKey?: string
+      metricKey?: string
+      configJson?: string
+    }
+    result: CardAddResultDto
+  }
+  'panel.card.delete': { params: { tabId: string; cardId: string }; result: boolean }
+  'panel.card.enabled': { params: { cardId: string; enabled: boolean }; result: boolean }
+  'panel.card.move': { params: { tabId: string; cardId: string; to: number }; result: boolean }
+  'panel.card.moveTab': {
+    params: { cardId: string; fromTabId: string; toTabId: string }
+    result: boolean
+  }
+  'panel.card.config': {
+    params: { tabId: string; cardId: string; configJson: string }
+    result: boolean
+  }
+  /** 指标卡换源（S2）：保留卡片位置，只改绑定 */
+  'panel.card.rebind': {
+    params: { tabId: string; cardId: string; sourceKey: string; metricKey?: string | null }
+    result: boolean
+  }
+  /** 页签删空或全隐藏时恢复默认（S2） */
+  'panel.tab.restore': { params: undefined; result: boolean }
+  'panel.task.get': { params: { taskId: number }; result: TaskDto }
+  'panel.task.save': { params: { task: TaskDto }; result: { taskId: number } }
+  'panel.task.delete': { params: { taskId: number }; result: boolean }
+  'panel.task.enabled': { params: { taskId: number; enabled: boolean }; result: boolean }
+  'panel.task.markDone': { params: { taskId: number }; result: TaskMarkResultDto }
+  'panel.task.reevaluate': { params: undefined; result: TaskReevaluateResultDto }
+  'panel.task.sources': { params: undefined; result: TaskSourceDto[] }
+  'panel.rule.list': { params: undefined; result: RuleGroupDto[] }
+  'panel.chart.data': { params: { tabId: string }; result: Record<string, ChartCardDataDto> }
+  'panel.chart.sources': { params: undefined; result: ChartSourceDto[] }
+  'panel.widget.list': { params: undefined; result: PluginWidgetDto[] }
+  'panel.widget.tree': {
+    params: { pluginId: string; widgetId: string }
+    result: { root: PluginNodeDto | null }
+  }
+  'plugin.action': {
+    params: { pluginId: string; actionId: string; value?: string }
+    result: ActionResultDto
+  }
+  /** 把输入投给插件的会话源（chat composer，M6） */
+  'plugin.session.submit': {
+    params: { pluginId: string; key: string; text: string }
+    result: ActionResultDto
+  }
+  /** 插件网页入口（M7）；没有入口时 available=false，前端回落节点协议 */
+  'plugin.web.page': { params: { pluginId: string }; result: PluginWebPageDto }
+  /** 代 iframe 发请求（M7）；pluginId 由宿主前端强制填写 */
+  'http.fetch': {
+    params: {
+      pluginId: string
+      url: string
+      method?: string
+      headers?: Record<string, string>
+      body?: string
+      timeoutMs?: number
+    }
+    result: HttpFetchResultDto
+  }
+  /** 本地代理端口（M7b） */
+  'plugin.proxy.status': { params: undefined; result: PluginProxyStatusDto }
+  'plugin.proxy.configure': {
+    params: {
+      enabled: boolean
+      host?: string
+      port?: number
+      remoteConfirmed?: boolean
+      ipAllowlist?: string[]
+    }
+    result: PluginProxyStatusDto
+  }
+  'plugin.proxy.token': {
+    params: { pluginId: string; rotate?: boolean }
+    result: PluginProxyTokenDto
+  }
+  'plugin.proxy.audit': {
+    params: { limit?: number }
+    result: PluginProxyAuditEntryDto[]
+  }
+  'plugin.proxy.allowlist': {
+    params: { pluginId: string }
+    result: PluginProxyAllowlistDto
+  }
+  'plugin.proxy.allowlist.set': {
+    params: { pluginId: string; entries?: string[]; reset?: boolean }
+    result: PluginProxyAllowlistDto
+  }
+  'plugin.list': { params: undefined; result: PluginListDto }
+  'plugin.page': { params: undefined; result: PluginPageDto }
+  'plugin.install': { params: undefined; result: PluginInstallResultDto }
+  'plugin.overwrite': { params: { confirm: boolean }; result: boolean }
+  'plugin.trust': { params: { archiveName: string }; result: boolean }
+  'plugin.deletePending': { params: { archiveName: string }; result: boolean }
+  'plugin.enabled': { params: { pluginId: string; enabled: boolean }; result: boolean }
+  'plugin.uninstall': { params: { pluginId: string; clearData: boolean }; result: boolean }
+  'plugin.clearData': { params: { pluginId: string }; result: boolean }
+  'plugin.sync': { params: { pluginId: string }; result: ActionResultDto }
+  'plugin.auth': {
+    params: { pluginId: string; intent: string; values?: Record<string, string> }
+    result: LoginUiDto
+  }
+  'plugin.detail': { params: { pluginId: string }; result: PluginDetailDto }
+  'plugin.detail.raw': {
+    params: { pluginId: string; from?: string | null; to: string }
+    result: PluginRawDto
+  }
+  /** 插件详情区块顺序（S2）：默认 / 自定义 */
+  'plugin.detail.order.get': {
+    params: { pluginId: string }
+    result: { mode: string; order: string[] }
+  }
+  'plugin.detail.order.set': {
+    params: { pluginId: string; mode: string; order?: string }
+    result: boolean
+  }
+  'settings.collection': { params: undefined; result: CollectionSettingsDto }
+  'settings.collection.set': { params: { interval: string }; result: boolean }
+  'settings.capture': { params: undefined; result: CaptureSettingsDto }
+  'settings.capture.set': { params: { pauseOnScreenOff: boolean }; result: boolean }
+  'app.icon': { params: undefined; result: { dataUri: string | null } }
+  /** 系统能力自检（M9）：通知、通知使用权、无障碍、LSPosed 等 */
+  'app.native.status': { params: undefined; result: NativeStatusDto }
+  /** 跳某项对应的系统设置页；不支持跳转的项返回 false */
+  'app.native.open': { params: { key: string }; result: boolean }
+  /** 数据源状态卡「去授权」（M9） */
+  'panel.sourceHealth.open': { params: { actionKey: string }; result: boolean }
+  'log.page': {
+    params: { level?: string | null; query?: string | null; limit: number; offset: number }
+    result: LogPageDto
+  }
+  'log.export': {
+    params: { level?: string | null; query?: string | null }
+    result: ActionResultDto
+  }
+  'log.clear': { params: undefined; result: ActionResultDto }
+  /** 规则页（S3）：列表、应用候选、启停、删除、清空今日、授权重检 */
+  'rules.page': { params: undefined; result: RulesPageDto }
+  'rules.apps': { params: undefined; result: RuleAppDto[] }
+  'rules.toggle': { params: { id: number; enabled: boolean }; result: boolean }
+  'rules.delete': { params: { id: number }; result: boolean }
+  'rules.clearToday': { params: undefined; result: boolean }
+  'rules.permissions.refresh': { params: undefined; result: RulePermissionsDto }
+  /** 规则编辑页（S3）：初值与保存、新建自建数据源 */
+  'rules.edit': { params: { ruleId: number; packageName?: string }; result: RuleEditDto }
+  'rules.save': { params: { rule: RuleSaveRequestDto }; result: RuleSaveResultDto }
+  'rules.source.create': {
+    params: { name: string; bucket?: string }
+    result: RuleSourceCreateResultDto
+  }
+  /** 趋势页（S4）：区间报表与屏幕时长 */
+  'trend.page': { params: { range?: string }; result: TrendPageDto }
+  /** 指标页（S5） */
+  'metrics.page': { params: undefined; result: MetricsPageDto }
+  'metrics.create': { params: { name: string; bucket?: string }; result: boolean }
+  /** 提醒自检页（S5）：权限状态与测试动作 */
+  'remind.status': { params: undefined; result: RemindStatusDto }
+  'remind.test': {
+    params: { action: string; level?: string; taskId?: number }
+    result: RemindActionResultDto
+  }
+}
+
+export type BridgeMethod = keyof BridgeMethods
