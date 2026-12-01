@@ -40,6 +40,7 @@ import type {
 import {
     ACCOUNT,
     IDENTITY,
+    PASSPORT_UA,
     SID,
     decryptBody,
     identityUa,
@@ -89,6 +90,21 @@ const DAYS = 7;
 /** 回补历史的天数，与 Kotlin 版 BACKFILL_DAYS 一致 */
 const BACKFILL_DAYS = 30;
 
+/**
+ * 单次点击最多回补的天数。
+ *
+ * 30 天一次性串行跑完要 8~20 分钟，而插件运行时是「每插件单线程串行」：
+ * 这期间详情页、登录态等所有调用都排在后面，用户看到的就是「整个插件卡死」。
+ * 拆成小批后，单次最长约 1~2 分钟，且进度可以跨运行持久化。
+ */
+const BACKFILL_BATCH_DAYS = 5;
+
+/** 同一天内并发发起的请求上限。再高容易触发小米侧风控 */
+const BACKFILL_CONCURRENCY = 4;
+
+/** 回补游标：记录下一次从「几天前」开始补，避免每批都从今天重补 */
+const BACKFILL_CURSOR_FILE = 'backfill_cursor.json';
+
 /** 详情页按钮标识 */
 const ACTION_SYNC = 'sync_now';
 const ACTION_BACKFILL = 'backfill';
@@ -109,6 +125,11 @@ const SLEEP_EFFICIENCY_KEY = 'SLEEP_EFFICIENCY';
 const SLEEP_AWAKE_COUNT_KEY = 'SLEEP_AWAKE_COUNT';
 const SLEEP_BEDTIME_KEY = 'SLEEP_BEDTIME';
 const SLEEP_REGULARITY_KEY = 'SLEEP_REGULARITY';
+// 睡眠分期时长（分钟）：详情页的构成条直接读这四个值
+const SLEEP_DEEP_MINUTES_KEY = 'SLEEP_DEEP_MINUTES';
+const SLEEP_LIGHT_MINUTES_KEY = 'SLEEP_LIGHT_MINUTES';
+const SLEEP_REM_MINUTES_KEY = 'SLEEP_REM_MINUTES';
+const SLEEP_AWAKE_MINUTES_KEY = 'SLEEP_AWAKE_MINUTES';
 
 const OBS_HEART_RATE = 'OBS_HEART_RATE';
 const OBS_RESTING_HR = 'OBS_RESTING_HEART_RATE';
@@ -156,6 +177,8 @@ const OBS_MENSTRUATION = 'OBS_MENSTRUATION';
 
 // 每日目标达成（aggregated fitness · daily_fitness/goal 的 field 映射）
 const GOAL_STEPS = 'GOAL_STEPS';
+/** 步数目标值（target_value），详情页用「今日步数 / 目标」画进度环 */
+const GOAL_STEPS_TARGET = 'GOAL_STEPS_TARGET';
 const GOAL_CALORIES = 'GOAL_CALORIES';
 const GOAL_ACTIVE_MINUTES = 'GOAL_ACTIVE_MINUTES';
 const GOAL_STAND_HOURS = 'GOAL_STAND_HOURS';
@@ -551,6 +574,31 @@ function deviceId(): string {
     return cachedDeviceId;
 }
 
+/**
+ * 换一个新的设备号并落盘（只在密码登录开始时调用）。
+ *
+ * 为什么不能一直复用同一个：小米风控会把「设备 + 账号」一起打分，
+ * 旧设备号一旦被标记，之后用同一账号登录会稳定返回 350008，
+ * 而文案是「用户已经被封禁」——看起来像账号被封，实际换台设备就能登。
+ * 参考实现 external/mihealth-api/login.py 的 `_device_id()` 也是每次新建会话就随机一个。
+ * 数据接口的 UA 继续读这个新值，保证登录后同一身份不变。
+ */
+function rotateDeviceId(): string {
+    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+    let out = '';
+    for (let i = 0; i < 16; i++) {
+        out += chars.charAt(Math.floor(Math.random() * chars.length));
+    }
+    cachedDeviceId = out;
+    try {
+        ctx.files.write(DEVICE_ID_FILE, out);
+    } catch (e) {
+        log('w', '保存 deviceId 失败：' + describeError(e));
+    }
+    log('i', '登录使用新设备号');
+    return out;
+}
+
 /** 当前会话的凭据（内存缓存，落盘在 ctx.credentials） */
 let currentCreds: Creds | null = null;
 
@@ -811,6 +859,7 @@ async function refreshWithPassToken(
 
     const res = await session.send('GET', ACCOUNT + '/pass/serviceLogin?sid=' + SID + '&_json=true', {
         headers: { Referer: ACCOUNT + '/' },
+        userAgent: PASSPORT_UA,
     });
     const j = parseMiapi(res.body);
     if (!j || !j.ssecurity) {
@@ -846,6 +895,54 @@ function clientFor(creds: Creds): CollectClient {
     const session = createSession(deviceId(), 'collect', { adoptAsDefault: false });
     let current = creds;
 
+    /**
+     * 续期单飞：并发请求同时收到 401 时只续一次。
+     *
+     * 天内回补已经改成并发，若每个 401 各续一次，会同时发出多轮
+     * serviceLogin + STS 请求，既浪费又可能触发风控；更糟的是多份
+     * 新凭据互相覆盖，部分请求拿着已作废的 token 重试。
+     */
+    let refreshing: Promise<Creds | null> | null = null;
+    /**
+     * 续期失败负缓存：一次失败后本轮采集不再重试。
+     *
+     * passToken 真失效时，每个 401 都去换一次票只会发几十个必然失败的请求，
+     * 既拖慢整轮又把日志淹没。下一轮采集会新建 client，届时重新尝试。
+     */
+    let refreshFailed = false;
+
+    function refreshOnce(): Promise<Creds | null> {
+        if (refreshFailed) return Promise.resolve(null);
+        if (refreshing) return refreshing;
+        const token = current.passToken;
+        const cUserId = current.cUserId;
+        const userId = current.userId || '';
+        const account = current.account;
+        const refreshEpoch = captureEpoch();
+        // 不用 Promise.finally：保持在 ES2020 以内，减少引擎差异
+        refreshing = refreshWithPassToken(token, cUserId, userId, account).then(
+            (fresh) => {
+                refreshing = null;
+                if (!fresh) {
+                    refreshFailed = true;
+                    return null;
+                }
+                current = fresh;
+                // 续期期间用户可能已登出：不把旧凭据写回去
+                if (refreshEpoch === sessionEpoch) {
+                    saveCredentials(fresh);
+                }
+                return fresh;
+            },
+            (e) => {
+                refreshing = null;
+                refreshFailed = true;
+                throw e;
+            },
+        );
+        return refreshing;
+    }
+
     async function callWithRetry(
         method: string,
         path: string,
@@ -858,19 +955,8 @@ function clientFor(creds: Creds): CollectClient {
             // 用 isAuthError 而不是匹配 message 字符串：文案会改，类型不会。
             if (!isAuthError(error) || !current.passToken) throw error;
             log('i', '数据接口返回 401，按参考实现用 passToken 续期后重试一次');
-            const refreshEpoch = captureEpoch();
-            const fresh = await refreshWithPassToken(
-                current.passToken,
-                current.cUserId,
-                current.userId || '',
-                current.account,
-            );
+            const fresh = await refreshOnce();
             if (!fresh) throw error;
-            current = fresh;
-            // 续期期间用户可能已登出：不把旧凭据写回去。
-            if (refreshEpoch === sessionEpoch) {
-                saveCredentials(fresh);
-            }
             return await callApi(session, current, method, path, params);
         }
     }
@@ -1279,6 +1365,10 @@ async function collectSleep(
         SLEEP_AWAKE_COUNT_KEY,
         SLEEP_BEDTIME_KEY,
         SLEEP_REGULARITY_KEY,
+        SLEEP_DEEP_MINUTES_KEY,
+        SLEEP_LIGHT_MINUTES_KEY,
+        SLEEP_REM_MINUTES_KEY,
+        SLEEP_AWAKE_MINUTES_KEY,
     ];
     keys.forEach((k) => reportQueried(k, date));
 
@@ -1349,11 +1439,24 @@ async function collectSleep(
 
     const total = nightly.reduce((a, s) => a + s.duration, 0);
     const deep = nightly.reduce((a, s) => a + s.deep, 0);
+    const light = nightly.reduce((a, s) => a + s.light, 0);
+    const rem = nightly.reduce((a, s) => a + s.rem, 0);
+    const awakeMinutes = nightly.reduce((a, s) => a + s.awakeDuration, 0);
     const inBed = nightly.reduce((a, s) => a + (s.endMs - s.startMs) / 60000, 0);
     const awakeCount = nightly.reduce((a, s) => a + s.awakeCount, 0);
     const bedtime = bedtimeMinute(nightly[0].startMs);
 
     const metrics: PluginMetric[] = [{ metricKey: SLEEP_KEY, value: total }];
+    // 只有真的带回分期明细才上报四个时长：手环汇总版会给出全 0，
+    // 画出来会变成「睡了 X 小时但全是清醒」的假象
+    if (deep + light + rem > 0) {
+        metrics.push({ metricKey: SLEEP_DEEP_MINUTES_KEY, value: Math.round(deep) });
+        metrics.push({ metricKey: SLEEP_LIGHT_MINUTES_KEY, value: Math.round(light) });
+        metrics.push({ metricKey: SLEEP_REM_MINUTES_KEY, value: Math.round(rem) });
+        if (awakeMinutes > 0) {
+            metrics.push({ metricKey: SLEEP_AWAKE_MINUTES_KEY, value: Math.round(awakeMinutes) });
+        }
+    }
     if (deep > 0 && total > 0) {
         metrics.push({ metricKey: SLEEP_DEEP_RATIO_KEY, value: Math.round((deep / total) * 1000) / 10 });
     }
@@ -1501,12 +1604,16 @@ async function collectDailyGoals(
     const latest = items[items.length - 1];
     const payload = payloadOf(latest);
     const goals: Record<number, number> = {};
+    const targets: Record<number, number> = {};
 
     const goalItems = (payload.goal_items as any[]) || [];
     goalItems.forEach((g: any) => {
         const field = Number(g && g.field);
         const achieved = Number(g && g.achieved_value);
         if (isFinite(field) && isFinite(achieved)) goals[field] = achieved;
+        // 目标值是另一个读数的分母（进度环要用），不是「达成量」
+        const target = Number(g && g.target_value);
+        if (isFinite(field) && isFinite(target) && target > 0) targets[field] = target;
     });
     const stand = payload.stand_goal as any;
     if (stand && isFinite(Number(stand.field))) {
@@ -1526,6 +1633,13 @@ async function collectDailyGoals(
         reportRaw(key, [{ timestamp: start, value: v }], date);
         out.push({ metricKey: key, value: v });
     });
+
+    // 步数目标单独存一份：GOAL_STEPS 是「已达成的步数」，不能当分母用
+    const stepsTarget = targets[1];
+    if (stepsTarget !== undefined) {
+        reportRaw(GOAL_STEPS_TARGET, [{ timestamp: start, value: stepsTarget }], date);
+        out.push({ metricKey: GOAL_STEPS_TARGET, value: stepsTarget });
+    }
     log('i', '每日目标（' + date + '）解析到 ' + out.length + ' 项');
     return out;
 }
@@ -1545,7 +1659,10 @@ export async function login(
     options?: LoginOptions,
 ): Promise<LoginResult> {
     const form = inputs || {};
-    const intent = options && options.intent;
+    // 宿主传的是协议里的大写意图（OPEN / SUBMIT / RESTART / ABANDON / LOGOUT），
+    // 早期这里按小写字面量比较，导致三条意图分支永远走不到、只能靠「空表单」兜底。
+    // 统一转小写再比较，别让大小写断掉契约。
+    const intent = options && options.intent ? String(options.intent).toLowerCase() : undefined;
     const epoch = captureEpoch();
     try {
         // ---------- 意图优先 ----------
@@ -1652,7 +1769,8 @@ function needPassword(account: string): LoginResult {
 /** 第一轮：拿账号密码去小米 passport 换结果 */
 async function startLogin(account: string, password: string): Promise<LoginResult> {
     const epoch = captureEpoch();
-    const session = createSession(deviceId(), 'login');
+    // 每次密码登录都用全新设备号：旧号被风控标记后会稳定 350008（见 rotateDeviceId）
+    const session = createSession(rotateDeviceId(), 'login');
     log('i', '登录开始，account=' + maskAccount(account));
 
     // ① 握手。服务端响应带 &&&START&&& 前缀，只能用插件自己的 parseMiapi 解析
@@ -1740,6 +1858,42 @@ export async function authState(): Promise<AuthState> {
 
 // ---------- 契约：拉数 ----------
 
+/** 单日采集的并发上限：与天回补一致，再高容易触发风控 */
+const FETCH_CONCURRENCY = 4;
+
+/**
+ * 把一天里的采集拆成互不依赖的任务并发执行。
+ *
+ * 插件运行时是单线程，但网络等待可以交错：单日约 50 次请求从「逐个等」
+ * 压到 1/4 左右。单个任务失败只交给 [onError] 记账，不中断其它指标。
+ */
+async function runFetchTasks<T>(
+    tasks: Array<{ name: string; run: () => Promise<T[]> }>,
+    limit: number,
+    onError: (name: string, error: unknown) => void,
+): Promise<T[][]> {
+    const results: T[][] = new Array(tasks.length);
+    let next = 0;
+    const worker = async (): Promise<void> => {
+        while (true) {
+            const index = next++;
+            if (index >= tasks.length) return;
+            const task = tasks[index];
+            try {
+                results[index] = await task.run();
+            } catch (e) {
+                onError(task.name, e);
+                results[index] = [];
+            }
+        }
+    };
+    const workers: Promise<void>[] = [];
+    const total = Math.max(1, Math.min(limit, tasks.length));
+    for (let i = 0; i < total; i++) workers.push(worker());
+    await Promise.all(workers);
+    return results;
+}
+
 export async function fetch(date: string): Promise<FetchResult> {
     const out: PluginMetric[] = [];
     try {
@@ -1768,50 +1922,42 @@ export async function fetch(date: string): Promise<FetchResult> {
             if (isAuthError(e)) authFailure = describeError(e);
         };
 
-        // 两个量纲各自独立：一个失败不该让另一个也丢
-        //
-        // 注意 reportQueried 的登记位置：必须放在「请求成功返回之后」。
-        // 它的语义是「这一天确实查过、结果就是没有数据」，详情页据此显示「暂无」。
-        // 若在请求前就登记，网络失败或未登录时也会显示「暂无」，
-        // 用户会误判为「这天真的没走步」，而不是「采集失败」。
-        try {
-            // 步数、距离、热量同源：一次 steps 请求就能全拿到
-            const stepMetrics = await collectSteps(client, start, end, date);
-            [STEPS_KEY, OBS_DISTANCE, OBS_CALORIES].forEach((k) => reportQueried(k, date));
-            stepMetrics.forEach((m) => out.push(m));
-        } catch (e) {
-            noteAuthFailure(e);
-            log('w', '步数采集失败（' + date + '）：' + describeError(e));
-        }
-
-        try {
-            const sleep = await collectSleep(client, date);
-            sleep.metrics.forEach((m) => out.push(m));
-        } catch (e) {
-            noteAuthFailure(e);
-            log('w', '睡眠采集失败（' + date + '）：' + describeError(e));
-        }
-
+        // 当天的采集拆成互不依赖的任务并发执行。顺序只影响日志，
+        // 落库按 metricKey 各自成组，与串行版本语义一致。
+        const tasks: Array<{ name: string; run: () => Promise<PluginMetric[]> }> = [];
+        tasks.push({
+            name: 'steps',
+            run: async () => {
+                // 步数、距离、热量同源：一次 steps 请求就能全拿到
+                const metrics = await collectSteps(client, start, end, date);
+                [STEPS_KEY, OBS_DISTANCE, OBS_CALORIES].forEach((k) => reportQueried(k, date));
+                return metrics;
+            },
+        });
+        tasks.push({
+            name: 'sleep',
+            run: async () => (await collectSleep(client, date)).metrics,
+        });
         // 按 cloudKey 分组复用网络请求：血压的收缩压/舒张压来自同一份数据
-        const groups = groupBy(SAMPLED, (s) => s.cloudKey);
-        for (let i = 0; i < groups.length; i++) {
-            const g = groups[i];
-            try {
-                const metrics = await collectSampled(client, g.key, g.items, start, end, date);
-                metrics.forEach((m) => out.push(m));
-            } catch (e) {
-                noteAuthFailure(e);
-                log('w', g.key + ' 采集失败（' + date + '）：' + describeError(e));
-            }
-        }
-
+        groupBy(SAMPLED, (s) => s.cloudKey).forEach((g) => {
+            tasks.push({
+                name: g.key,
+                run: async () => collectSampled(client, g.key, g.items, start, end, date),
+            });
+        });
         // 每日目标达成（四个环）：走聚合端点，失败只记日志不影响其它指标
-        try {
-            const goals = await collectDailyGoals(client, date);
-            goals.forEach((m) => out.push(m));
-        } catch (e) {
+        tasks.push({
+            name: 'daily_fitness/goal',
+            run: async () => collectDailyGoals(client, date),
+        });
+
+        const batches = await runFetchTasks(tasks, FETCH_CONCURRENCY, (name, e) => {
             noteAuthFailure(e);
-            log('w', '每日目标采集失败（' + date + '）：' + describeError(e));
+            log('w', name + ' 采集失败（' + date + '）：' + describeError(e));
+        });
+        for (let i = 0; i < batches.length; i++) {
+            const list = batches[i];
+            for (let j = 0; j < list.length; j++) out.push(list[j]);
         }
 
         // 只要有一个通道报凭据失效，就整轮按 authRequired 上报。
@@ -1861,6 +2007,12 @@ export async function health(): Promise<PluginHealth> {
         const creds = loadCredentials();
         if (!isValidCreds(creds)) {
             return { status: 'broken', message: '未登录小米账号' };
+        }
+
+        // 上次采集已被服务端判为 401 且续期失败：结论已经明确，
+        // 再发一次探活只会让插件页/详情页每开一次都卡十几秒。直接返回失效。
+        if (isCredsRejected()) {
+            return { status: 'broken', message: '登录已失效，请重新登录小米账号' };
         }
 
         // 用最近一天的数据探一次，能拿到就算健康
@@ -1926,6 +2078,25 @@ export async function detailUi(): Promise<UiNode[]> {
 
         const recentSteps = recentValues(STEPS_KEY);
         const recentSleep = recentValues(SLEEP_KEY);
+        const recentHeart = recentValues(OBS_HEART_RATE);
+
+        // 目标环：今日步数 / 步数目标。目标缺失（旧数据）时不出环，
+        // 否则只能拿 GOAL_STEPS（已达成步数）当分母，画出来永远是 100%
+        const stepsTarget = latestValue(GOAL_STEPS_TARGET);
+        const todaySteps = recentSteps.length > 0 ? recentSteps[recentSteps.length - 1] : null;
+        if (todaySteps && stepsTarget && stepsTarget.value > 0) {
+            blocks.push({
+                type: 'chart',
+                title: '今日步数目标',
+                widget: { id: 'steps-goal', title: '步数目标', size: 'small' },
+                chart: {
+                    kind: 'progressRing',
+                    fraction: todaySteps.value / stepsTarget.value,
+                    centerText: Math.round(todaySteps.value) + ' 步',
+                    subtitle: '目标 ' + Math.round(stepsTarget.value) + ' 步',
+                },
+            });
+        }
 
         if (recentSteps.length > 0) {
             const last = recentSteps[recentSteps.length - 1];
@@ -1957,6 +2128,22 @@ export async function detailUi(): Promise<UiNode[]> {
             });
         }
 
+        if (recentHeart.length > 0) {
+            blocks.push({
+                type: 'chart',
+                title: '近 ' + recentHeart.length + ' 日心率',
+                widget: { id: 'heart-chart', title: '心率趋势', size: 'large' },
+                chart: {
+                    kind: 'line',
+                    points: recentHeart.map((r) => ({
+                        label: r.date.slice(-5),
+                        value: Math.round(r.value),
+                    })),
+                    unit: ' bpm',
+                },
+            });
+        }
+
         if (recentSleep.length > 0) {
             const last = recentSleep[recentSleep.length - 1];
             blocks.push({
@@ -1966,17 +2153,23 @@ export async function detailUi(): Promise<UiNode[]> {
                 tone: 'neutral',
                 detail: last.date,
             });
-            blocks.push({
-                type: 'chart',
-                title: '近 ' + recentSleep.length + ' 日睡眠',
-                widget: { id: 'sleep-chart', title: '睡眠趋势', size: 'large' },
-                chart: {
-                    kind: 'line',
-                    // 库里存的是分钟，图上换成小时才符合日常表达
-                    points: recentSleep.map((r) => ({ label: r.date.slice(-5), value: r.value / 60 })),
-                    unit: ' 小时',
-                },
-            });
+
+            // 分期构成：只画「加起来等于整夜」的时长，逐段时序接口没给
+            const stages = sleepStages();
+            if (stages.length > 0) {
+                const stageTotal = stages.reduce((sum, item) => sum + item.minutes, 0);
+                blocks.push({
+                    type: 'chart',
+                    title: '睡眠分期构成',
+                    widget: { id: 'sleep-stage', title: '睡眠分期', size: 'large' },
+                    chart: {
+                        kind: 'stage',
+                        stages: stages.map((item) => ({ label: item.label, minutes: item.minutes })),
+                        totalText: '总计 ' + formatDuration(stageTotal) + ' · ' + stages[0].date,
+                    },
+                });
+            }
+
             blocks.push({
                 type: 'text',
                 title: '统计口径',
@@ -2027,6 +2220,19 @@ export async function detailUi(): Promise<UiNode[]> {
         }
 
         const loggedIn = auth.state === 'loggedIn';
+        // 回补说明：宿主支持时逐日采集并进任务环；旧宿主按本地批次推进
+        if (loggedIn) {
+            const backfill = loadBackfillCursor();
+            blocks.push({
+                type: 'text',
+                title: '回补说明',
+                body: backfill.nextOffset > 0
+                    ? '本机不支持宿主回补时按每次 ' + BACKFILL_BATCH_DAYS + ' 天分批，当前已补近 ' +
+                      backfill.nextOffset + ' / ' + BACKFILL_DAYS + ' 天。'
+                    : '回补在后台执行：新版本宿主会逐日采集，进度见右下角任务环；' +
+                      '旧宿主按每次 ' + BACKFILL_BATCH_DAYS + ' 天分批。',
+            });
+        }
         // 一排按钮：不套卡片（row 本来就不套），与旧 buttonRow 的视觉一致
         blocks.push({
             type: 'row',
@@ -2070,6 +2276,42 @@ function recentValues(metricKey: string): Array<{ date: string; value: number }>
     }
 }
 
+/** 最近一条已落库指标；没有时返回 null */
+function latestValue(metricKey: string): { date: string; value: number } | null {
+    const rows = recentValues(metricKey);
+    return rows.length > 0 ? rows[rows.length - 1] : null;
+}
+
+/**
+ * 最近一夜的分期时长（分钟）。
+ *
+ * 四个指标取同一天；缺的段补 0，最终只返回真的有时长的段。
+ * 手环只给汇总、没给分期时，这四个指标不会落库，返回空数组，
+ * 详情页就不画构成条，而不是画成「整夜清醒」。
+ */
+function sleepStages(): Array<{ label: string; minutes: number; date: string }> {
+    const deep = latestValue(SLEEP_DEEP_MINUTES_KEY);
+    const light = latestValue(SLEEP_LIGHT_MINUTES_KEY);
+    const rem = latestValue(SLEEP_REM_MINUTES_KEY);
+    const awake = latestValue(SLEEP_AWAKE_MINUTES_KEY);
+    const date = (deep || light || rem || awake)?.date;
+    if (!date) return [];
+    return [
+        { label: '深睡', minutes: deep ? deep.value : 0, date },
+        { label: '浅睡', minutes: light ? light.value : 0, date },
+        { label: 'REM', minutes: rem ? rem.value : 0, date },
+        { label: '清醒', minutes: awake ? awake.value : 0, date },
+    ].filter((item) => item.minutes > 0);
+}
+
+/** 分钟数格式化为「x 小时 y 分」，与前端展示口径一致 */
+function formatDuration(minutes: number): string {
+    const total = Math.round(minutes);
+    const hours = Math.floor(total / 60);
+    const mins = total % 60;
+    return hours > 0 ? hours + ' 小时 ' + mins + ' 分' : mins + ' 分钟';
+}
+
 // ---------- 契约：按钮动作 ----------
 
 export async function onAction(actionId: string): Promise<ActionResult> {
@@ -2079,13 +2321,140 @@ export async function onAction(actionId: string): Promise<ActionResult> {
             return { type: 'triggerSync' };
         }
         if (actionId === ACTION_BACKFILL) {
-            return await backfillHistory();
+            // 优先交给宿主：宿主逐日调 fetch，调用之间释放插件线程，
+            // 任务环有进度、可取消。旧宿主没有这个能力，会抛错 → 回退本地分批。
+            try {
+                const taskId = ctx.backfill(BACKFILL_DAYS);
+                log('i', '已交给宿主回补 ' + BACKFILL_DAYS + ' 天，任务 id=' + taskId);
+                return {
+                    type: 'showMessage',
+                    text: '已在后台回补最近 ' + BACKFILL_DAYS + ' 天，进度见右下角任务环',
+                };
+            } catch (e) {
+                log('i', '宿主不支持 ctx.backfill，回退到插件分批：' + describeError(e));
+                return startBackfillInBackground();
+            }
         }
         return { type: 'noop' };
     } catch (e) {
         log('e', 'onAction(' + actionId + ') failed: ' + describeError(e));
         return { type: 'showMessage', text: '操作失败：' + describeError(e) };
     }
+}
+
+/** 回补游标：下一次从「几天前」开始补 */
+interface BackfillCursor {
+    nextOffset: number;
+    savedAt: number;
+}
+
+function loadBackfillCursor(): BackfillCursor {
+    try {
+        const raw = ctx.files.read(BACKFILL_CURSOR_FILE);
+        if (raw) {
+            const parsed = JSON.parse(raw);
+            const offset = Number(parsed && parsed.nextOffset);
+            // 越界说明文件被外部改过或口径变了，按「从最近日期开始」处理
+            if (isFinite(offset) && offset >= 0 && offset < BACKFILL_DAYS) {
+                return { nextOffset: Math.floor(offset), savedAt: Number(parsed.savedAt) || 0 };
+            }
+        }
+    } catch (e) {
+        log('w', '读取回补进度失败，本次从最近日期开始：' + describeError(e));
+    }
+    return { nextOffset: 0, savedAt: 0 };
+}
+
+function saveBackfillCursor(nextOffset: number): void {
+    try {
+        ctx.files.write(
+            BACKFILL_CURSOR_FILE,
+            JSON.stringify({ nextOffset: nextOffset, savedAt: Date.now() }),
+        );
+    } catch (e) {
+        // 存不下只影响「下次从哪继续」，本批已落库的数据不受影响
+        log('w', '保存回补进度失败：' + describeError(e));
+    }
+}
+
+/** 回补里的一天：拆成若干件互不依赖的请求 */
+interface BackfillTask {
+    name: string;
+    run: () => Promise<number>;
+}
+
+/**
+ * 限并发执行一批回补任务。
+ *
+ * 单个任务失败只记日志并计入 failed，不中断同一天其它指标——
+ * 与原来「某组采样失败不影响整天」的口径一致。
+ *
+ * 返回的 count 是各任务「有数据的条目数」之和，只用于区分
+ * 「这天补到了」与「这天本来就没数据」。
+ */
+async function runBackfillTasks(
+    tasks: BackfillTask[],
+    limit: number,
+): Promise<{ count: number; failed: number }> {
+    let count = 0;
+    let failed = 0;
+    let next = 0;
+    const worker = async (): Promise<void> => {
+        while (true) {
+            const index = next++;
+            if (index >= tasks.length) return;
+            const task = tasks[index];
+            try {
+                count += await task.run();
+            } catch (e) {
+                failed++;
+                log('w', '回补任务 ' + task.name + ' 失败：' + describeError(e));
+            }
+        }
+    };
+    const workers: Promise<void>[] = [];
+    const total = Math.max(1, Math.min(limit, tasks.length));
+    for (let i = 0; i < total; i++) workers.push(worker());
+    await Promise.all(workers);
+    return { count, failed };
+}
+
+/** 后台回补是否在跑。JS 单线程，一个布尔量足够防重入 */
+let backfillRunning = false;
+
+/**
+ * 启动一批后台回补并**立即返回**。
+ *
+ * 插件运行时是「每插件单线程串行」：如果在 onAction 里 await 整批跑完，
+ * 这期间详情页、登录态等调用都会排队，用户看到的就是「插件卡死」。
+ * 宿主在调用返回后会继续推进插件自己的后台 Promise（空闲泵），
+ * 所以这里 fire-and-forget 是安全的；单批控制在 5 天，远小于
+ * 按需回收的空闲阈值，不会被中途回收。
+ */
+function startBackfillInBackground(): ActionResult {
+    const creds = loadCredentials();
+    if (!isValidCreds(creds)) {
+        return { type: 'showMessage', text: '未登录小米账号，请先在插件页登录' };
+    }
+    if (backfillRunning) {
+        return { type: 'showMessage', text: '回补已在进行中，完成后可在「回补进度」里看到结果' };
+    }
+    backfillRunning = true;
+    // 不 await：把控制权立刻还给宿主，让详情页等调用能排进来
+    (async () => {
+        try {
+            const result = await backfillHistory();
+            log('i', '回补完成：' + JSON.stringify(result));
+        } catch (e) {
+            log('e', '回补失败：' + describeError(e));
+        } finally {
+            backfillRunning = false;
+        }
+    })();
+    return {
+        type: 'showMessage',
+        text: '已在后台回补 ' + BACKFILL_BATCH_DAYS + ' 天，可以正常打开详情页；进度见「回补进度」',
+    };
 }
 
 /**
@@ -2095,8 +2464,12 @@ export async function onAction(actionId: string): Promise<ActionResult> {
  * 只补 raw 不补 metric：metric 是判定与计分用的聚合值，
  * 补历史会改动已定稿的历史得分，那不是用户点这个按钮的本意。
  *
- * 按天逐段拉而不是一次拉个大窗口：窗口越宽游标越容易退化成遍历全部历史。
- * 失败的那一天跳过并继续，一天拉不到不该让整轮失败。
+ * ## 为什么分小批而不是一次跑完
+ *
+ * 插件运行时是「每插件单线程串行」：一次 onAction 跑 30 天会把
+ * 详情页、登录态等所有调用排在后面，用户看到的是整个插件卡死。
+ * 现在每批最多 [BACKFILL_BATCH_DAYS] 天，并持久化游标，
+ * 用户多点几次即可补完，期间详情页最多等这一批的时间。
  */
 async function backfillHistory(): Promise<ActionResult> {
     const creds = loadCredentials();
@@ -2105,71 +2478,78 @@ async function backfillHistory(): Promise<ActionResult> {
     }
 
     const client = clientFor(creds);
+    const cursor = loadBackfillCursor();
+    const startOffset = cursor.nextOffset;
+    const endOffset = Math.min(BACKFILL_DAYS, startOffset + BACKFILL_BATCH_DAYS);
+    const today = new Date();
+
     let filled = 0;
     let empty = 0;
     let failed = 0;
-    const today = new Date();
+    let firstDate = '';
+    let lastDate = '';
 
-    for (let offset = 0; offset < BACKFILL_DAYS; offset++) {
+    for (let offset = startOffset; offset < endOffset; offset++) {
         const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() - offset);
         const date = formatDate(d);
+        if (!firstDate) firstDate = date;
+        lastDate = date;
         const range = dayRange(date);
         if (!range) {
             failed++;
             continue;
         }
-        try {
-            const [start, end] = range;
-            // 返回值是「有数据」的列表，「没数据」是空。
-            // 不能用「没抛异常」当成功：服务端对没记录的日子正常返回空列表，
-            // 那样填出来的天数会把「真的补到了」和「这天本来就没数据」混在一起，
-            // 用户看到「已回补 30 天」但列表还是空的。
-            const steps = await collectSteps(client, start, end, date);
-            const sleep = await collectSleep(client, date);
-            // 其余采样类指标也一并回补：只补步数/睡眠会让详情页的
-            // 心率、静息心率、身体成分等指标在历史日期永远是空的
-            let other = 0;
-            const groups = groupBy(SAMPLED, (s) => s.cloudKey);
-            for (let i = 0; i < groups.length; i++) {
-                const g = groups[i];
-                try {
-                    other += (await collectSampled(client, g.key, g.items, start, end, date)).length;
-                } catch (e) {
-                    log('w', '回补 ' + g.key + '（' + date + '）失败：' + describeError(e));
-                }
-            }
-            // 每日目标达成也一并回补
-            let goalCount = 0;
-            try {
-                goalCount = (await collectDailyGoals(client, date)).length;
-            } catch (e) {
-                log('w', '回补每日目标（' + date + '）失败：' + describeError(e));
-            }
-            if (steps.length > 0 || sleep.hasData || other > 0 || goalCount > 0) {
-                filled++;
-            } else {
-                empty++;
-            }
-        } catch (e) {
-            log('w', '回补 ' + date + ' 失败：' + describeError(e));
+
+        const [start, end] = range;
+        const tasks: BackfillTask[] = [
+            {
+                name: 'steps(' + date + ')',
+                run: async () => (await collectSteps(client, start, end, date)).length,
+            },
+            {
+                // 睡眠的「有数据」不等于条目数：只有 total 的汇总记录也可能没有派生值
+                name: 'sleep(' + date + ')',
+                run: async () => ((await collectSleep(client, date)).hasData ? 1 : 0),
+            },
+        ];
+        // 其余采样类指标按 cloudKey 分组，同一份数据只请求一次
+        groupBy(SAMPLED, (s) => s.cloudKey).forEach((g) => {
+            tasks.push({
+                name: g.key + '(' + date + ')',
+                run: async () => (await collectSampled(client, g.key, g.items, start, end, date)).length,
+            });
+        });
+        // 每日目标达成也一并回补
+        tasks.push({
+            name: 'daily_fitness/goal(' + date + ')',
+            run: async () => (await collectDailyGoals(client, date)).length,
+        });
+
+        const stats = await runBackfillTasks(tasks, BACKFILL_CONCURRENCY);
+        if (stats.count > 0) {
+            filled++;
+        } else if (stats.failed > 0) {
             failed++;
+        } else {
+            empty++;
         }
     }
 
-    // 三种结果分开说：全成功 / 部分失败 / 一天都没取到。
-    // 「没数据」也要明确告知，否则用户会以为回补失败
-    if (failed === 0 && empty === 0) {
-        return { type: 'showMessage', text: '已回补最近 ' + filled + ' 天的原始数据' };
-    }
-    if (filled === 0 && failed === 0) {
-        return {
-            type: 'showMessage',
-            text: '最近 ' + BACKFILL_DAYS + ' 天都没有找到可回补的记录',
-        };
-    }
-    const parts = ['已回补 ' + filled + ' 天'];
+    // 补完一轮后归零，下次从最近日期重新开始；否则停在下一批的起点
+    const nextOffset = endOffset >= BACKFILL_DAYS ? 0 : endOffset;
+    saveBackfillCursor(nextOffset);
+
+    const parts: string[] = [];
+    parts.push('本次处理 ' + (endOffset - startOffset) + ' 天（' + lastDate + ' ~ ' + firstDate + '）');
+    if (filled > 0) parts.push(filled + ' 天有数据');
     if (empty > 0) parts.push(empty + ' 天无记录');
     if (failed > 0) parts.push(failed + ' 天取数失败');
+    if (nextOffset === 0) {
+        parts.push('已完成一轮 ' + BACKFILL_DAYS + ' 天，再点一次会从最近日期重新开始');
+    } else {
+        const remain = Math.min(BACKFILL_BATCH_DAYS, BACKFILL_DAYS - nextOffset);
+        parts.push('再点一次继续补更早的 ' + remain + ' 天');
+    }
     return { type: 'showMessage', text: parts.join('，') };
 }
 
@@ -2968,5 +3348,12 @@ function friendlyError(code: number, desc: string): string {
     if (code === 70002) return '账号或密码错误';
     if (code === 70003) return '账号不存在';
     if (code === 87001) return '验证码输入错误，请重新填写';
+    // 350008 是小米账号侧的状态，不是本插件的请求问题：
+    // 同一网络下换一个账号登录，插件拿到的是 70016 + 图片验证码而不是 350008。
+    if (code === 350008) {
+        return '小米账号已被封禁或临时冻结（350008）：这是小米服务端对该账号的限制，不是插件问题。' +
+            '请先不要再反复重试（重试可能延长冻结），等待约 1 小时后用官方「小米运动健康」App 或 i.mi.com 确认能否登录；' +
+            '若官方也登不上，请到小米账号帮助中心解封。恢复后可关掉代理或换家庭网络再试。';
+    }
     return '登录失败（' + code + '）：' + (desc || '未知错误');
 }

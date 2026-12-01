@@ -1,0 +1,138 @@
+﻿# 构建 Android 侧 Rust 核心产物（Phase 6.1）
+#
+# 做两件事：
+# 1. 交叉编译 `liblifeboard_core.so` 到 `build/rust-jni/<abi>/`（已忽略），供 Gradle 打进 APK；
+# 2. 用 uniffi-bindgen 生成 Kotlin 绑定到 `app/src/uniffi/java/`（随仓库提交，
+#    这样 Android 构建不依赖 Rust/NDK；绑定每次由本脚本重生成，禁止手改）。
+#
+# 前置：
+# - 已安装 Rust 工具链与目标（脚本检测缺失会提示 `rustup target add ...`）；
+# - 已安装 Android NDK（读 `ANDROID_NDK_HOME` / `ANDROID_NDK_ROOT` /
+#   `local.properties` 的 `ndk.dir` / SDK 目录下的 `ndk/<version>`）。
+#
+# 16KB page size：Android 15 起要求原生库按 16KB 对齐，链接参数固定
+# `-Wl,-z,max-page-size=16384`，不要删。
+#
+# 用法：
+#   powershell -File scripts/build-rust-android.ps1
+#   powershell -File scripts/build-rust-android.ps1 -Abis arm64-v8a -Profile debug
+
+param(
+    [string]$Abis = "arm64-v8a,armeabi-v7a",
+    [ValidateSet("debug", "release")]
+    [string]$Profile = "release",
+    [switch]$SkipBindings
+)
+
+$ErrorActionPreference = "Stop"
+$repo = Resolve-Path (Join-Path $PSScriptRoot "..")
+$crate = Join-Path $repo "rust/lifeboard-core"
+$targetDir = Join-Path $repo "build/tauri-target"
+$jniRoot = Join-Path $repo "build/rust-jni"
+$kotlinOut = Join-Path $repo "app/src/uniffi/java"
+$minApi = 29
+
+function Resolve-Ndk {
+    foreach ($name in @("ANDROID_NDK_HOME", "ANDROID_NDK_ROOT")) {
+        $value = [Environment]::GetEnvironmentVariable($name)
+        if ($value -and (Test-Path $value)) { return (Resolve-Path $value).Path }
+    }
+    $localProperties = Join-Path $repo "local.properties"
+    if (Test-Path $localProperties) {
+        $line = Select-String -Path $localProperties -Pattern '^ndk\.dir=(.+)$' | Select-Object -First 1
+        if ($line) {
+            $path = $line.Matches[0].Groups[1].Value.Trim()
+            if (Test-Path $path) { return (Resolve-Path $path).Path }
+        }
+    }
+    $sdkCandidates = @()
+    if ($env:ANDROID_HOME) { $sdkCandidates += $env:ANDROID_HOME }
+    if ($env:ANDROID_SDK_ROOT) { $sdkCandidates += $env:ANDROID_SDK_ROOT }
+    if ($env:LOCALAPPDATA) { $sdkCandidates += (Join-Path $env:LOCALAPPDATA "Android/Sdk") }
+    foreach ($sdk in $sdkCandidates) {
+        $ndkDir = Join-Path $sdk "ndk"
+        if (Test-Path $ndkDir) {
+            $latest = Get-ChildItem $ndkDir -Directory | Sort-Object Name -Descending | Select-Object -First 1
+            if ($latest) { return $latest.FullName }
+        }
+    }
+    throw "找不到 Android NDK：请设置 ANDROID_NDK_HOME，或在 local.properties 写 ndk.dir"
+}
+
+# ABI → Rust target + NDK clang 前缀
+$abiMap = @{
+    "arm64-v8a"   = @{ Triple = "aarch64-linux-android"; Clang = "aarch64-linux-android" }
+    "armeabi-v7a" = @{ Triple = "armv7-linux-androideabi"; Clang = "armv7a-linux-androideabi" }
+}
+
+$ndk = Resolve-Ndk
+$toolchain = Join-Path $ndk "toolchains/llvm/prebuilt/windows-x86_64/bin"
+$installedTargets = & rustup target list --installed 2>$null
+$requested = $Abis.Split(",") | ForEach-Object { $_.Trim() } | Where-Object { $_ }
+
+foreach ($abi in $requested) {
+    if (-not $abiMap.ContainsKey($abi)) {
+        throw "不支持的 ABI：$abi（可选：$($abiMap.Keys -join ', ')）"
+    }
+    $triple = $abiMap[$abi].Triple
+    if ($installedTargets -notcontains $triple) {
+        throw "缺少 Rust 目标 $triple，请先执行：rustup target add $triple"
+    }
+
+    $clang = Join-Path $toolchain ("{0}{1}-clang.cmd" -f $abiMap[$abi].Clang, $minApi)
+    if (-not (Test-Path $clang)) {
+        throw "找不到 NDK 链接器：$clang（检查 NDK 版本是否包含 API $minApi）"
+    }
+
+    $envVar = "CARGO_TARGET_" + ($triple.ToUpper() -replace "-", "_") + "_LINKER"
+    Set-Item -Path "Env:$envVar" -Value $clang
+    # rusqlite 的 bundled SQLite 由 cc crate 编译，必须同时给出目标编译器与归档器，
+    # 否则它会退回宿主 cl.exe，交叉编译在 C 阶段就失败。
+    Set-Item -Path "Env:CC_$triple" -Value $clang
+    Set-Item -Path "Env:AR_$triple" -Value (Join-Path $toolchain "llvm-ar.exe")
+    $env:RUSTFLAGS = "-C link-arg=-Wl,-z,max-page-size=16384"
+
+    Write-Host "[rust-android] 编译 $abi（$triple, $Profile）"
+    $profileFlag = if ($Profile -eq "release") { "--release" } else { "" }
+    $cargoArgs = @("build", "--manifest-path", (Join-Path $crate "Cargo.toml"), "--lib", "--target", $triple)
+    if ($profileFlag) { $cargoArgs += $profileFlag }
+    & cargo @cargoArgs
+    if ($LASTEXITCODE -ne 0) { throw "cargo build 失败：$abi" }
+
+    $compiled = Join-Path $targetDir "$triple/$Profile/liblifeboard_core.so"
+    if (-not (Test-Path $compiled)) { throw "未找到产物：$compiled" }
+
+    $destDir = Join-Path $jniRoot $abi
+    New-Item -ItemType Directory -Force -Path $destDir | Out-Null
+    Copy-Item $compiled (Join-Path $destDir "liblifeboard_core.so") -Force
+    Write-Host "[rust-android] 已输出 $destDir/liblifeboard_core.so"
+}
+
+if (-not $SkipBindings) {
+    # 交叉编译的 RUSTFLAGS/CC 不能带进宿主侧 bindgen 构建：
+    # MSVC link.exe 不认识 `-Wl,-z,max-page-size=16384`，会刷 LNK4044 警告。
+    Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue
+    foreach ($abi in $requested) {
+        $triple = $abiMap[$abi].Triple
+        Remove-Item "Env:CC_$triple" -ErrorAction SilentlyContinue
+        Remove-Item "Env:AR_$triple" -ErrorAction SilentlyContinue
+    }
+    $library = Join-Path $targetDir "aarch64-linux-android/$Profile/liblifeboard_core.so"
+    if (-not (Test-Path $library)) {
+        throw "生成绑定需要 arm64 产物：$library（请包含 arm64-v8a）"
+    }
+    New-Item -ItemType Directory -Force -Path $kotlinOut | Out-Null
+    Write-Host "[rust-android] 生成 Kotlin 绑定"
+    Push-Location $crate
+    try {
+        & cargo run --quiet --bin uniffi-bindgen -- generate `
+            --library $library --language kotlin --out-dir $kotlinOut --no-format
+        if ($LASTEXITCODE -ne 0) { throw "uniffi-bindgen 失败" }
+    }
+    finally {
+        Pop-Location
+    }
+    Write-Host "[rust-android] 绑定已输出 $kotlinOut"
+}
+
+Write-Host "[rust-android] 完成"

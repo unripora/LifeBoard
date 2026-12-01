@@ -17,6 +17,9 @@
   "bundle": {
     "active": true,
     "targets": ["msi"],
-    "icon": ["icons/icon.ico"]
+    "icon": ["icons/icon.ico"],
+    "resources": {
+      "../js-engine/src/desktopMain/resources/win32-x86-64/lifeboard-js.dll": "lifeboard-js.dll"
+    }
   }
 }

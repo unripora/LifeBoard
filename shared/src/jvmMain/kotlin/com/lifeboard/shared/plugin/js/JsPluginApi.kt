@@ -160,6 +160,8 @@ object JsPluginApi {
             "说明：ctx.live 由宿主托管断线重连与心跳；暂停期间只保留最新一条消息",
             "ctx.metricSeries",
             "说明：ctx.metricSeries 按 day/week/month 分桶聚合，空桶补零，周起点周一；日聚合数据不支持 hour 桶",
+            "ctx.backfill",
+            "说明：ctx.backfill(days) 由宿主逐日调 fetch 并登记后台任务（进度见任务环、可取消）；宿主不支持时抛错，插件应回退到自身逻辑",
         ),
     )
 

@@ -9,9 +9,12 @@ import type { BackgroundTaskDto } from '../bridge/types'
 export function TaskListDialog({
   tasks,
   onClose,
+  onCancel,
 }: {
   tasks: BackgroundTaskDto[]
   onClose: () => void
+  /** 运行中的任务可请求取消；任务在下一个检查点退出 */
+  onCancel?: (taskId: number) => void
 }) {
   const running = tasks.filter((task) => task.running)
   const finished = tasks.filter((task) => !task.running)
@@ -33,7 +36,7 @@ export function TaskListDialog({
         ) : (
           <div className="lb-bgtask-list">
             {running.map((task) => (
-              <TaskRow key={task.id} task={task} />
+              <TaskRow key={task.id} task={task} onCancel={onCancel} />
             ))}
             {running.length > 0 && finished.length > 0 && (
               <div className="lb-bgtask-divider">最近完成</div>
@@ -49,7 +52,13 @@ export function TaskListDialog({
 }
 
 /** 一行任务：状态点 + 标题 + 时间，失败时补一行原因 */
-function TaskRow({ task }: { task: BackgroundTaskDto }) {
+function TaskRow({
+  task,
+  onCancel,
+}: {
+  task: BackgroundTaskDto
+  onCancel?: (taskId: number) => void
+}) {
   const status = task.running ? 'running' : task.error ? 'error' : 'done'
   return (
     <div className="lb-bgtask">
@@ -60,6 +69,11 @@ function TaskRow({ task }: { task: BackgroundTaskDto }) {
         <div className="lb-hint">{timeText(task)}</div>
         {task.error && <div className="lb-form-error">{task.error}</div>}
       </div>
+      {task.running && onCancel && (
+        <button className="lb-btn lb-btn-ghost" onClick={() => onCancel(task.id)}>
+          取消
+        </button>
+      )}
       {task.running && <span className="lb-bgtask-spinner" aria-label="进行中" />}
     </div>
   )

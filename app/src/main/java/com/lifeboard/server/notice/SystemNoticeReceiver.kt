@@ -9,6 +9,7 @@ import com.lifeboard.core.util.Dates
 import com.lifeboard.plugin.api.MetricBucket
 import com.lifeboard.server.db.DatabaseProviders
 import com.lifeboard.shared.repository.model.RawNotificationRecord
+import com.lifeboard.shared.rules.CaptureRuleMatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob

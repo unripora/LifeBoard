@@ -26,10 +26,9 @@ dependencyResolutionManagement {
 
 include(":app")
 include(":core")
-// 桌面端支持：共享层（KMP：Android + Windows 共用业务与 Compose UI）与 Windows 外壳
+// 跨端共享层（Android + 桌面共用业务模型与契约）
 include(":shared")
-include(":desktop")
-// JS 插件运行时：内嵌 QuickJS，向 Android 侧（原 :server，已并入 :app）提供跨平台脚本执行能力
+// JS 插件运行时：内嵌 QuickJS，向 Android/桌面 Rust 核心提供脚本执行能力
 include(":js-engine")
 // 宿主与第三方插件共用的契约，必须保持零依赖
 include(":plugin-api")

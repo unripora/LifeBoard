@@ -1,0 +1,34 @@
+[package]
+name = "lifeboard-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.77"
+description = "LifeBoard Rust Core：DB、桥路由与平台能力抽象"
+
+[lib]
+# cdylib/staticlib 供 Android `.so` 与 iOS `.a`；lib 供桌面同进程与测试
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[dependencies]
+# bundled：Windows/移动端不依赖系统 SQLite，版本一致
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# cli：附带 uniffi-bindgen 可执行入口，用于生成 Kotlin/Swift 绑定
+uniffi = { version = "0.29", features = ["cli"] }
+# 插件 ctx.* 契约：与 Kotlin 宿主同一套摘要/编码/随机数语义
+md-5 = "0.10"
+sha1 = "0.10"
+sha2 = "0.10"
+base64 = "0.22"
+rand = "0.8"
+# 指标时间桶聚合需要本地时区与日期运算（与 Kotlin 宿主同一口径）
+chrono = "0.4"
+# .jsplugin 包读取（ZIP）；仅需要解压，不写包
+zip = { version = "2", default-features = false, features = ["deflate"] }
+# 采集规则的时间正则：与 Kotlin Regex 语义对齐，不自己写正则引擎
+regex = "1"
+
+[target.'cfg(windows)'.dependencies]
+# 桌面直接加载 js-engine 已构建的 quickjs-ng 桥（同一份 C 源码），不重复造引擎
+libloading = "0.8"

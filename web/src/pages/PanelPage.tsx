@@ -106,6 +106,8 @@ export function PanelPage() {
   if (tab.route === 'trend') return <Navigate to="/trend" replace />
   if (tab.route === 'metrics') return <Navigate to="/metrics" replace />
   if (tab.route === 'remind') return <Navigate to="/remind" replace />
+  if (tab.route === 'notice') return <Navigate to="/notice" replace />
+  if (tab.route === 'debug') return <Navigate to="/debug" replace />
 
   const cards = (data.cardsByTab[tab.tabId] ?? []).slice().sort((a, b) => a.order - b.order)
   const pendingPage = tab.route != null && tab.route !== 'panel'
@@ -691,23 +693,8 @@ function cardSpan(card: PanelCardDto): number {
   return 1
 }
 
-/** 该页签的 Web 实现还没接上（规则 / 趋势 / 指标等） */function PendingPageNotice({ tabName, route }: { tabName: string; route: string }) {
-  // 通知源与自检依赖系统的通知监听 / 无障碍，桌面与 Web 都没有这两项能力。
-  // 用「当前平台无此能力」而不是「尚未接入」：后者会让用户一直等一个不会来的版本
-  const platformMissing = route === 'notice' || route === 'debug'
-  if (platformMissing) {
-    return (
-      <div style={{ marginTop: 16 }}>
-        <Card>
-          <div style={{ fontWeight: 600, marginBottom: 6 }}>当前平台无此能力</div>
-          <Muted>
-            「{tabName}」需要系统的通知监听或无障碍能力，当前平台没有。页签仍然保留，
-            换到支持的设备上可以继续使用。
-          </Muted>
-        </Card>
-      </div>
-    )
-  }
+/** 该页签的 Web 实现还没接上（用户自建页签之外的未知内置路由） */
+function PendingPageNotice({ tabName, route }: { tabName: string; route: string }) {
   return (
     <div style={{ marginTop: 16 }}>
       <Card>

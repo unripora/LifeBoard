@@ -16,17 +16,30 @@ tauri-plugin-window-state = "2"
 notify-rust = "4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["process", "io-util", "sync", "time", "macros", "rt-multi-thread"] }
+# 桌面同进程核心（Phase 8.6 阶段 A）：与 Android/测试共用同一份 Rust 业务实现
+lifeboard-core = { path = "../rust/lifeboard-core" }
+# 阶段 B：桌面插件宿主（HTTP / 插件包 / 凭据 / 文件选择）
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "cookies", "gzip", "json", "blocking"] }
+cookie_store = "0.21"
+# 插件 ctx.ws / ctx.live：桌面宿主自建 WebSocket（wss 复用插件钉扎 CA）
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "net", "macros"] }
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
+# 只用 ring 后端：避免 aws-lc-sys 的 cmake/NASM 构建依赖
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = "1"
+webpki-roots = "0.26"
+futures-util = "0.3"
+zip = "2"
+base64 = "0.22"
+rfd = "0.15"
+chrono = "0.4"
+sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"
 windows-core = "0.62"
-windows = { version = "0.58", features = [
-    "Win32_Foundation",
-    "Win32_Security",
-    "Win32_System_JobObjects",
-    "Win32_System_Threading",
-] }
+# 读取/写入 java.util.prefs 同款注册表节点（设置与插件信任），也用于读系统代理
+winreg = "0.56"
 
 [profile.release]
 panic = "abort"

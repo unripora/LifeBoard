@@ -49,6 +49,9 @@ object JsHostFunctions {
         "ctx.notify",
         // 历史指标的时间桶聚合查询（宿主按本地时区分桶、补零）
         "ctx.metricSeries",
+        // 宿主侧历史回补任务（逐日采集、任务环进度、可取消）；
+        // Kotlin 回滚路径未实现时调用会报错，插件据此回退到自己的分批逻辑
+        "ctx.backfill",
         "ctx.log.d",
         "ctx.log.i",
         "ctx.log.w",

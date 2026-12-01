@@ -1,0 +1,46 @@
+package com.lifeboard.app.rust
+
+import android.content.Context
+import com.lifeboard.shared.platform.PluginHost
+import com.lifeboard.shared.plugin.fs.AndroidPluginFileSystem
+import com.lifeboard.shared.plugin.web.SharedPluginWebBackend
+import com.lifeboard.shared.proxy.PluginProxyStore
+import java.io.File
+
+/**
+ * 插件网页/受控网络的进程级单例（Phase 6.3）。
+ *
+ * 为什么必须共用一份：`SharedPluginWebBackend` 内部按插件缓存 CookieJar。
+ * Rust 核心的 `http.fetch`、壳里的 `PluginProxyServer` 如果各建一个实例，
+ * 同一个插件在这两条路径上会看到两份登录态——通过 `http.fetch` 登录后的 Cookie
+ * 不会被代理端口带上，反之亦然。
+ *
+ * 放在 Application 进程级而不是 Activity：核心可能由 Application 或 Worker
+ * 拉起（此时没有 Activity），网页能力不能依赖界面生命周期。
+ */
+object PluginWebRuntime {
+
+    @Volatile
+    private var backend: SharedPluginWebBackend? = null
+
+    @Volatile
+    private var proxyStore: PluginProxyStore? = null
+
+    /** 取（或首次创建）共享的网页后端；`plugins` 只在首次创建时使用。 */
+    fun backend(context: Context, plugins: PluginHost): SharedPluginWebBackend =
+        backend ?: synchronized(this) {
+            backend ?: SharedPluginWebBackend(
+                plugins = plugins,
+                fileSystem = AndroidPluginFileSystem(context.applicationContext.filesDir),
+                allowlistOverride = proxyStore(context)::allowlistOverride,
+            ).also { backend = it }
+        }
+
+    /** 代理配置与审计的持久化；与 [backend] 使用同一份生效白名单。 */
+    fun proxyStore(context: Context): PluginProxyStore =
+        proxyStore ?: synchronized(this) {
+            proxyStore ?: PluginProxyStore(
+                File(context.applicationContext.filesDir, "plugin-proxy.json"),
+            ).also { proxyStore = it }
+        }
+}

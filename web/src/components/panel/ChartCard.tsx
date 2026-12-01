@@ -1,7 +1,8 @@
-import { useEffect, useRef } from 'react'
-import * as echarts from 'echarts'
+import { useMemo } from 'react'
+import type { EChartsCoreOption } from 'echarts/core'
 import type { ChartCardDataDto, ChartModelDto, ChartSeriesDto } from '../../bridge/types'
 import { Card } from '../Card'
+import { EChart } from '../EChart'
 
 /** 卡片类型展示名，与 Kotlin `ChartType.displayName()` 一致 */
 const TYPE_LABELS: Record<string, string> = {
@@ -40,6 +41,8 @@ export function ChartCard({ data }: { data?: ChartCardDataDto }) {
   const title = data?.title?.trim() || TYPE_LABELS[data?.chartType ?? ''] || '自定义图表'
   const compact = data?.density === 'COMPACT'
   const timeSeries = data != null && TIME_SERIES.has(data.chartType)
+  // option 只在数据变化时重建；实例生命周期（可见才建、滚出释放）交给 EChart
+  const option = useMemo(() => (data ? buildOption(data, false) : null), [data])
 
   return (
     <Card>
@@ -56,9 +59,9 @@ export function ChartCard({ data }: { data?: ChartCardDataDto }) {
         <div className="lb-card-muted">{data.message ?? '所选时间窗内没有可显示的数据'}</div>
       ) : compact && timeSeries ? (
         <CompactChart data={data} />
-      ) : (
-        <EChart data={data} />
-      )}
+      ) : option ? (
+        <EChart option={option} className="lb-chart-box" />
+      ) : null}
 
       {data?.model?.warnings.map((warning, index) => (
         <div className="lb-chart-warning" key={`${warning}-${index}`}>
@@ -76,6 +79,7 @@ export function ChartCard({ data }: { data?: ChartCardDataDto }) {
 function CompactChart({ data }: { data: ChartCardDataDto }) {
   const first = data.model?.series[0]
   const latest = first?.points[first.points.length - 1]
+  const option = useMemo(() => buildOption(data, true), [data])
   return (
     <div className="lb-chart-compact">
       <div className="lb-chart-compact-number">
@@ -83,33 +87,10 @@ function CompactChart({ data }: { data: ChartCardDataDto }) {
         <div className="lb-chart-compact-unit">{first?.unit ?? ''}</div>
       </div>
       <div className="lb-chart-compact-trend">
-        <EChart data={data} mini />
+        <EChart option={option} className="lb-chart-mini" />
       </div>
     </div>
   )
-}
-
-function EChart({ data, mini = false }: { data: ChartCardDataDto; mini?: boolean }) {
-  const host = useRef<HTMLDivElement | null>(null)
-
-  useEffect(() => {
-    const element = host.current
-    if (!element) return
-    const chart = echarts.init(element)
-    chart.setOption(buildOption(data, mini))
-    const onResize = () => chart.resize()
-    window.addEventListener('resize', onResize)
-    // 卡片改宽、侧栏调宽都不会触发 window resize，用容器观察兜住这两种情况
-    const observer = new ResizeObserver(onResize)
-    observer.observe(element)
-    return () => {
-      observer.disconnect()
-      window.removeEventListener('resize', onResize)
-      chart.dispose()
-    }
-  }, [data, mini])
-
-  return <div ref={host} className={mini ? 'lb-chart-mini' : 'lb-chart-box'} />
 }
 
 /** 把序列点按日期对齐到逐日横轴；缺失日期留空洞，让断档在图上真的断开 */
@@ -121,7 +102,7 @@ function alignedValues(series: ChartSeriesDto, xLabels: string[]): (number | nul
   })
 }
 
-function buildOption(data: ChartCardDataDto, mini: boolean): echarts.EChartsOption {
+function buildOption(data: ChartCardDataDto, mini: boolean): EChartsCoreOption {
   const textColor = mini ? 'transparent' : cssVar('--on-surface-variant', '#888')
   const lineColor = cssVar('--outline-variant', '#ddd')
 
@@ -210,7 +191,7 @@ function buildOption(data: ChartCardDataDto, mini: boolean): echarts.EChartsOpti
   return cartesianOption(model, data.chartType, mini)
 }
 
-function emptyOption(message: string): echarts.EChartsOption {
+function emptyOption(message: string): EChartsCoreOption {
   return {
     title: {
       text: message,
@@ -225,12 +206,12 @@ function cartesianOption(
   model: ChartModelDto,
   chartType: string,
   mini: boolean,
-): echarts.EChartsOption {
+): EChartsCoreOption {
   const textColor = mini ? 'transparent' : cssVar('--on-surface-variant', '#888')
   const lineColor = cssVar('--outline-variant', '#ddd')
   const hasRight = model.series.some((series) => series.axis === 'RIGHT')
 
-  const series: echarts.SeriesOption[] = model.series.map((item, index) => {
+  const series = model.series.map((item, index) => {
     const data = alignedValues(item, model.xLabels)
     const color = PALETTE[index % PALETTE.length]
     const common = {

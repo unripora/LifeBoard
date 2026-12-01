@@ -299,7 +299,13 @@ export interface PluginChartSeriesDto {
   points: PluginChartPointDto[]
 }
 
-/** 插件内置图表（line / bar / ring） */
+/** 构成条的一段（睡眠分期这类「按类型拆时长」的数据） */
+export interface PluginChartStageDto {
+  label: string
+  minutes: number
+}
+
+/** 插件内置图表（line / bar / ring / stage） */
 export interface PluginChartSpecDto {
   kind: string
   unit?: string
@@ -310,6 +316,8 @@ export interface PluginChartSpecDto {
   fraction?: number
   centerText?: string
   subtitle?: string | null
+  stages?: PluginChartStageDto[]
+  totalText?: string | null
 }
 
 /** chat 节点的一条消息（M6） */
@@ -797,6 +805,37 @@ export interface RulePermissionsDto {
   channelReady: boolean
 }
 
+/** 一条原始流水（1.2，通知源调试）；matchedSources 为空表示未命中 */
+export interface NoticeRawDto {
+  packageName: string
+  title: string
+  text: string
+  matchedSources: string
+  /** epoch 毫秒，前端按本地时区格式化 */
+  postedAt: number
+}
+
+/** `notice.debug.page`：两条采集通道的授权状态 + 最近流水 */
+export interface NoticeDebugPageDto {
+  listenerEnabled: boolean
+  accessibilityEnabled: boolean
+  raws: NoticeRawDto[]
+}
+
+/** `notice.match.test` 的结果；message 可直接展示 */
+export interface NoticeMatchResultDto {
+  packageName: string
+  content: string
+  matchedSources: string[]
+  message: string
+}
+
+/** `app.ipc.debug`：available=false 时 lines 为空（当前平台没有 IPC 双通道） */
+export interface IpcDebugDto {
+  available: boolean
+  lines: string[]
+}
+
 /** 趋势页（S4）：某天的得分与完成率 */
 export interface TrendDayDto {
   date: string
@@ -904,6 +943,8 @@ export interface BridgeMethods {
   'app.info': { params: undefined; result: AppInfoDto }
   /** 后台任务快照（S1）：任务指示环与任务列表 */
   'app.tasks': { params: undefined; result: BackgroundTasksDto }
+  /** 取消一个后台任务：只置标志，任务在下一个检查点退出 */
+  'app.task.cancel': { params: { taskId: number }; result: { ok: boolean } }
   'settings.get': { params: { key: string }; result: string | null }
   'settings.set': { params: { key: string; value: string }; result: void }
   'panel.list': { params: undefined; result: PanelListDto }
@@ -1081,6 +1122,16 @@ export interface BridgeMethods {
     params: { action: string; level?: string; taskId?: number }
     result: RemindActionResultDto
   }
+  /** 通知源调试（1.2）：授权状态 + 最近原始流水 */
+  'notice.debug.page': { params: { limit?: number }; result: NoticeDebugPageDto }
+  'notice.raw.clear': { params: undefined; result: boolean }
+  /** 用给定文本跑该应用启用规则的匹配测试，不写库 */
+  'notice.match.test': {
+    params: { packageName: string; content: string }
+    result: NoticeMatchResultDto
+  }
+  /** IPC 双通道自检（1.2）：action 取 status / write / queue */
+  'app.ipc.debug': { params: { action?: string }; result: IpcDebugDto }
 }
 
 export type BridgeMethod = keyof BridgeMethods

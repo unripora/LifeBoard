@@ -1,8 +1,8 @@
 {
   "id": "com.lifeboard.plugin.mihealth",
   "name": "小米运动健康",
-  "version": "1.8.0",
-  "versionCode": 30,
+  "version": "1.9.3",
+  "versionCode": 34,
   "apiVersion": 5,
   "entry": "main.js",
   "lifecycle": "onDemand",
@@ -23,6 +23,10 @@
     { "metricKey": "SLEEP_AWAKE_COUNT", "bucket": "COUNT", "displayName": "清醒次数", "unit": "次", "aggregate": "sum" },
     { "metricKey": "SLEEP_BEDTIME", "bucket": "COUNT", "displayName": "入睡时间", "unit": "分钟", "aggregate": "latest" },
     { "metricKey": "SLEEP_REGULARITY", "bucket": "COUNT", "displayName": "入睡规律性", "unit": "分", "aggregate": "latest" },
+    { "metricKey": "SLEEP_DEEP_MINUTES", "bucket": "DURATION_MINUTES", "displayName": "深睡时长", "aggregate": "sum" },
+    { "metricKey": "SLEEP_LIGHT_MINUTES", "bucket": "DURATION_MINUTES", "displayName": "浅睡时长", "aggregate": "sum" },
+    { "metricKey": "SLEEP_REM_MINUTES", "bucket": "DURATION_MINUTES", "displayName": "REM 时长", "aggregate": "sum" },
+    { "metricKey": "SLEEP_AWAKE_MINUTES", "bucket": "DURATION_MINUTES", "displayName": "夜间清醒时长", "aggregate": "sum" },
 
     { "metricKey": "OBS_HEART_RATE", "bucket": "COUNT", "displayName": "心率", "unit": "bpm", "aggregate": "average" },
     { "metricKey": "OBS_RESTING_HEART_RATE", "bucket": "COUNT", "displayName": "静息心率", "unit": "bpm", "aggregate": "latest" },
@@ -62,6 +66,7 @@
     { "metricKey": "OBS_BLOOD_SUGAR", "bucket": "COUNT", "displayName": "血糖", "unit": "mmol/L", "aggregate": "latest" },
 
     { "metricKey": "GOAL_STEPS", "bucket": "STEPS", "displayName": "步数目标达成", "aggregate": "latest" },
+    { "metricKey": "GOAL_STEPS_TARGET", "bucket": "STEPS", "displayName": "步数目标", "unit": "步", "aggregate": "latest" },
     { "metricKey": "GOAL_CALORIES", "bucket": "COUNT", "displayName": "热量目标达成", "unit": "kcal", "aggregate": "latest" },
     { "metricKey": "GOAL_ACTIVE_MINUTES", "bucket": "DURATION_MINUTES", "displayName": "活动目标达成", "aggregate": "latest" },
     { "metricKey": "GOAL_STAND_HOURS", "bucket": "COUNT", "displayName": "站立目标达成", "unit": "小时", "aggregate": "latest" }

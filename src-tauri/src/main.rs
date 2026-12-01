@@ -2,17 +2,23 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
-mod core_process;
-mod host_requests;
-mod job;
+mod core_host;
+mod platform;
+mod plugins;
+mod proxy_host;
 
 use std::io::Write;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 
 /// 托盘是否创建成功。失败时关窗必须真正退出，否则窗口一藏就叫不回来。
 static TRAY_AVAILABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 供 `shell_capabilities` 如实上报托盘能力（D10）
+pub(crate) fn tray_available() -> bool {
+    TRAY_AVAILABLE.load(std::sync::atomic::Ordering::SeqCst)
+}
 
 /// 壳日志：写 `~/.lifeboard/shell.log`。
 ///
@@ -44,10 +50,11 @@ fn main() {
         }))
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .plugin(tauri_plugin_dialog::init())
-        .manage(core_process::CoreState::default())
+        .manage(core_host::HostState::default())
         .invoke_handler(tauri::generate_handler![
             commands::bridge_call,
             commands::shell_frontend_ready,
+            commands::shell_capabilities,
             commands::core_retry,
             commands::app_exit,
         ])
@@ -59,10 +66,23 @@ fn main() {
             }
             create_main_window(app);
             let handle = app.handle().clone();
+            // 同进程 Rust 核心：不启动任何子进程，直接本进程装配全部业务
             tauri::async_runtime::spawn(async move {
-                if let Err(error) = core_process::start(&handle).await {
-                    log_line(&format!("setup: 核心启动失败：{error}"));
-                    commands::emit_core_failed(&handle, &error);
+                match tauri::async_runtime::spawn_blocking(core_host::open).await {
+                    Ok(Ok(host)) => {
+                        handle.state::<core_host::HostState>().replace(host);
+                        log_line("core: rust 核心就绪（同进程）");
+                        emit_core_ready(&handle);
+                    }
+                    Ok(Err(error)) => {
+                        log_line(&format!("setup: Rust 核心装配失败：{error}"));
+                        commands::emit_core_failed(&handle, &error);
+                    }
+                    Err(error) => {
+                        let message = format!("Rust 核心装配任务失败：{error}");
+                        log_line(&format!("setup: {message}"));
+                        commands::emit_core_failed(&handle, &message);
+                    }
                 }
             });
             Ok(())
@@ -129,6 +149,15 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     TRAY_AVAILABLE.store(true, std::sync::atomic::Ordering::SeqCst);
     log_line("setup: tray ok");
     Ok(())
+}
+
+/// 同进程核心就绪通知：与 Kotlin 路径的 `core.ready` 语义对齐。
+pub(crate) fn emit_core_ready(app: &AppHandle) {
+    let payload = serde_json::json!({
+        "event": "core.ready",
+        "payload": { "coreVersion": lifeboard_core::CORE_VERSION },
+    });
+    let _ = app.emit_to("main", "lifeboard:bridge", payload);
 }
 
 pub fn show_main(app: &AppHandle) {

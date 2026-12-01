@@ -240,6 +240,8 @@ export function tabPath(tab: PanelTabDto): string {
   if (tab.route === 'trend') return '/trend'
   if (tab.route === 'metrics') return '/metrics'
   if (tab.route === 'remind') return '/remind'
+  if (tab.route === 'notice') return '/notice'
+  if (tab.route === 'debug') return '/debug'
   return `/panel/${tab.tabId}`
 }
 

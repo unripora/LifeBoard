@@ -2,8 +2,11 @@ package com.lifeboard.app
 
 import android.app.Application
 import android.content.Context
+import com.lifeboard.app.rust.RustCoreRuntime
 import com.lifeboard.server.collect.DailyAggregateWorker
 import com.lifeboard.server.log.AndroidAppLogger
+import com.lifeboard.server.platform.AndroidPlatformDependencies
+import com.lifeboard.server.platform.AndroidSettingsStore
 import com.lifeboard.shared.log.AppLogger
 import com.lifeboard.server.mihealth.MiHealthMigration
 import com.lifeboard.server.plugin.PluginManager
@@ -33,6 +36,22 @@ class LifeBoardApp : Application() {
         // 否则用户遇到的只有「打不开」，没有任何可查的线索
         AndroidAppLogger.init(this)
         AppLogger.info("应用启动，版本 ${versionText()}")
+
+        // Rust 核心（Phase 8.6）：由进程级入口拉起，默认启用。
+        // WorkManager 会在没有 Activity 的情况下单独拉起进程，若只在 Activity 启动核心，
+        // 后台任务与界面就会各用一套数据入口；放这里保证同一进程只有一个核心。
+        // 先读设置再装配依赖：显式 `ui_core=kotlin` 时不构造 Rust 核心。
+        val settings = runCatching { AndroidSettingsStore(this) }.getOrNull()
+        if (settings != null && UiCorePreference.isRust(settings)) {
+            appScope.launch {
+                runCatching {
+                    RustCoreRuntime.ensureStarted(
+                        this@LifeBoardApp,
+                        AndroidPlatformDependencies.forProcess(this@LifeBoardApp),
+                    )
+                }.onFailure { AppLogger.error("启动 Rust 核心失败", it) }
+            }
+        }
 
         // SupervisorJob：一个初始化失败不该把其余的也一起取消
         appScope.launch {

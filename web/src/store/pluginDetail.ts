@@ -61,6 +61,8 @@ interface PluginDetailStore {
   customTo: string
 
   load: (pluginId: string) => Promise<void>
+  /** 静默重拉详情节点（不闪 loading）：有绑定节点时页面按轮询调用 */
+  refresh: (pluginId: string) => Promise<void>
   selectRange: (range: RawRangeKey, from?: string, to?: string) => Promise<void>
   runAction: (actionId: string, value?: string) => Promise<void>
   runSessionSubmit: (key: string, text: string) => Promise<void>
@@ -126,6 +128,10 @@ export const usePluginDetail = create<PluginDetailStore>((set, get) => {
       set({ loading: true, pluginId, missing: false })
       await loadDetail(pluginId)
       await loadRaw()
+    },
+
+    async refresh(pluginId) {
+      await loadDetail(pluginId)
     },
 
     async selectRange(range, from, to) {

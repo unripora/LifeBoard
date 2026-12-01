@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { bridge } from '../bridge'
 import { taskPollInterval, useBackgroundTasks } from '../store/backgroundTasks'
 import { TaskListDialog } from './TaskListDialog'
 
@@ -15,6 +16,16 @@ export function TaskIndicator() {
   const refresh = useBackgroundTasks((state) => state.refresh)
   const [open, setOpen] = useState(false)
   const running = tasks.filter((task) => task.running).length
+
+  /** 请求取消：任务可能刚好结束，失败不需要弹错，刷新一次即可 */
+  const cancel = async (taskId: number) => {
+    try {
+      await bridge.call('app.task.cancel', { taskId })
+    } catch {
+      // 忽略：下次轮询会把最新状态拉回来
+    }
+    await refresh()
+  }
 
   // 运行中 1s、空闲 5s；页面隐藏时 store 内部会跳过刷新
   useEffect(() => {
@@ -45,7 +56,13 @@ export function TaskIndicator() {
         aria-label={running > 0 ? `正在执行 ${running} 项任务` : '任务记录'}
         title={running > 0 ? `正在执行 ${running} 项任务` : '任务记录'}
       />
-      {open && <TaskListDialog tasks={tasks} onClose={() => setOpen(false)} />}
+      {open && (
+        <TaskListDialog
+          tasks={tasks}
+          onClose={() => setOpen(false)}
+          onCancel={(taskId) => void cancel(taskId)}
+        />
+      )}
     </>
   )
 }

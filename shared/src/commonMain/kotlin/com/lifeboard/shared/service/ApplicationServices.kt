@@ -9,6 +9,7 @@ import com.lifeboard.shared.platform.AppInfo
 import com.lifeboard.shared.platform.CaptureBackend
 import com.lifeboard.shared.platform.CollectionBackend
 import com.lifeboard.shared.platform.FilePicker
+import com.lifeboard.shared.platform.IpcDebugBackend
 import com.lifeboard.shared.platform.NativeStatusBackend
 import com.lifeboard.shared.platform.NativeStatusDto
 import com.lifeboard.shared.platform.PluginDetailStore
@@ -113,6 +114,8 @@ class ApplicationServices(
     private val screenTime: ScreenTimeBackend? = null,
     /** 提醒自检能力（S5）；未装配时提醒页所有动作返回「当前平台没有」 */
     private val remind: RemindBackend? = null,
+    /** IPC 双通道自检（1.2）；未装配时自检页返回不可用 */
+    private val ipcDebug: IpcDebugBackend? = null,
 ) {
 
     /** 面板页签与卡片（从本类拆出） */
@@ -158,6 +161,11 @@ class ApplicationServices(
 
     /** 提醒自检页（S5） */
     private val remindService: RemindService by lazy { RemindService(remind) }
+
+    /** 诊断页（1.2）：通知源调试与 IPC 自检 */
+    private val diagnosticsService: DiagnosticsService by lazy {
+        DiagnosticsService(ruleStore, rulesBackend, ipcDebug)
+    }
 
     /** 插件列表页服务；把状态机从本文件移出去，避免继续膨胀 */
     private val pluginPageService: PluginPageService by lazy {
@@ -486,4 +494,19 @@ class ApplicationServices(
     /** 对应桥方法 `remind.test` */
     suspend fun remindTest(action: String, level: String?, taskId: Long?): RemindActionResultDto =
         remindService.test(action, level, taskId)
+
+    // ───────── 通知源调试与 IPC 自检（1.2） ─────────
+
+    /** 对应桥方法 `notice.debug.page` */
+    suspend fun noticeDebugPage(limit: Int): NoticeDebugPageDto = diagnosticsService.noticePage(limit)
+
+    /** 对应桥方法 `notice.raw.clear` */
+    suspend fun noticeClearRaws(): Boolean = diagnosticsService.noticeClearRaws()
+
+    /** 对应桥方法 `notice.match.test` */
+    suspend fun noticeMatchTest(packageName: String, content: String): NoticeMatchResultDto =
+        diagnosticsService.noticeTestMatch(packageName, content)
+
+    /** 对应桥方法 `app.ipc.debug`：`action` 取 `status` / `write` / `queue` */
+    suspend fun ipcDebug(action: String): IpcDebugDto = diagnosticsService.ipcDebug(action)
 }

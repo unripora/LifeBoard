@@ -41,6 +41,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,17 +61,24 @@ import com.lifeboard.app.platform.AndroidTextFileExporter
 import com.lifeboard.shared.dashboard.NewTabDialog
 import com.lifeboard.shared.dashboard.TabManagerDialog
 import com.lifeboard.shared.dashboard.TabRowUi
-import com.lifeboard.app.ui.debug.IpcDebugScreen
-import com.lifeboard.app.ui.rules.RulesScreen
 import com.lifeboard.shared.log.LogViewModel
-import com.lifeboard.app.ui.notice.NoticeDebugScreen
 import com.lifeboard.shared.panel.PanelScreen
-import com.lifeboard.app.ui.panel.TaskEditScreen
-import com.lifeboard.app.ui.panel.TrendScreen
-import com.lifeboard.app.ui.plugin.PluginScreen
+import com.lifeboard.shared.panel.PanelScope
+import com.lifeboard.shared.panel.TaskEditScreen
+import com.lifeboard.shared.platform.AppCatalog
+import com.lifeboard.shared.platform.UiShellPreference
+import com.lifeboard.shared.remind.RemindTestScreen
+import com.lifeboard.shared.rules.RuleEditScreen
+import com.lifeboard.shared.rules.RuleEditUiState
+import com.lifeboard.shared.rules.RulesController
+import com.lifeboard.shared.rules.RulesScreen
+import com.lifeboard.shared.rules.RulesUiState
+import com.lifeboard.shared.rules.buildNewRuleState
+import com.lifeboard.shared.rules.toRecord
+import com.lifeboard.shared.trend.TrendScreen
+import com.lifeboard.shared.ui.plugin.PluginScreen
 import com.lifeboard.shared.ui.plugin.detail.PluginDetailScreen
 import com.lifeboard.shared.ui.plugin.detail.PluginDetailViewModel
-import com.lifeboard.app.ui.remind.RemindTestScreen
 import com.lifeboard.shared.settings.AppearanceState
 import com.lifeboard.shared.settings.SettingsScreen
 import com.lifeboard.shared.settings.modeState
@@ -87,9 +95,11 @@ import com.lifeboard.shared.dashboard.BuiltinTabs
 import com.lifeboard.shared.dashboard.TabKind
 import com.lifeboard.server.platform.AndroidDashboardBackend
 import com.lifeboard.server.platform.AndroidNotifier
+import com.lifeboard.server.platform.AndroidPanelScope
 import com.lifeboard.server.platform.AndroidPlatformDependencies
 import com.lifeboard.server.platform.AndroidSettingsStore
-import com.lifeboard.shared.platform.UiShellPreference
+import com.lifeboard.server.collect.SettingsNavigator
+import com.lifeboard.server.remind.RemindPermissions
 import com.lifeboard.server.remind.RemindScheduler
 import com.lifeboard.server.db.DatabaseProviders
 import com.lifeboard.shared.navigation.MissingPageNotice
@@ -342,6 +352,31 @@ private fun MainScaffold(
         },
     )
 
+    // 规则页（1.4）：改用共享 `RulesController` + `RulesScreen`，与桌面端同一份实现，
+    // 不再维护 app 内的旧副本。scope 跟随 Composition，Compose 壳销毁时一起结束
+    val appContext = context.applicationContext
+    val panelScope = remember(appContext) { AndroidPanelScope(appContext) }
+    val rulesScope = rememberCoroutineScope()
+    var rulesState by remember { mutableStateOf(RulesUiState()) }
+    var rulesEditing by remember { mutableStateOf<RuleEditUiState?>(null) }
+    val rulesController = remember(deps, rulesScope) {
+        RulesController(
+            ruleStore = deps.ruleStore,
+            backend = deps.rules,
+            scope = rulesScope,
+            onState = { rulesState = it },
+        ).also { it.start() }
+    }
+    // 规则编辑页「选择应用」的候选：只在真正打开编辑页时拉一次。
+    // 放在启动时会一开 App 就触发系统的「获取已安装应用信息」授权弹窗，
+    // 而大多数启动根本不进规则编辑页
+    var ruleApps by remember(deps) { mutableStateOf<List<AppCatalog.AppEntry>>(emptyList()) }
+    LaunchedEffect(rulesEditing, deps) {
+        if (rulesEditing != null && ruleApps.isEmpty()) {
+            ruleApps = runCatching { deps.appCatalog.list() }.getOrDefault(emptyList())
+        }
+    }
+
     val dashVm: DashboardViewModel = viewModel(
         factory = viewModelFactory {
             initializer {
@@ -408,12 +443,28 @@ private fun MainScaffold(
     //
     // 每个页面都通过闭包捕获它需要的东西（外观、浮层开关、tabId），
     // 所以 PageRoute 的签名里不需要出现任何平台类型。
-    val catalog = remember(appearance, current.tabId, healthRefreshKey, logVm) {
+    val catalog = remember(
+        appearance,
+        current.tabId,
+        healthRefreshKey,
+        logVm,
+        panelScope,
+        rulesController,
+        rulesState,
+        rulesEditing,
+        ruleApps,
+    ) {
         buildAndroidPages(
             appearance = appearance,
             logViewModel = logVm,
             tabId = current.tabId,
             refreshKey = healthRefreshKey,
+            panelScope = panelScope,
+            rulesState = rulesState,
+            rulesEditing = rulesEditing,
+            rulesController = rulesController,
+            ruleApps = ruleApps,
+            onRulesEditingChange = { rulesEditing = it },
             onEditTask = {
                 editorSession++
                 editingTaskId = it
@@ -551,6 +602,7 @@ private fun MainScaffold(
                 GlassBackground {
                     TaskEditScreen(
                         taskId = editing,
+                        panelScope = panelScope,
                         onDone = { editingTaskId = null },
                     )
                 }
@@ -719,6 +771,12 @@ private fun buildAndroidPages(
     logViewModel: LogViewModel,
     tabId: String,
     refreshKey: Int,
+    panelScope: PanelScope,
+    rulesState: RulesUiState,
+    rulesEditing: RuleEditUiState?,
+    rulesController: RulesController,
+    ruleApps: List<AppCatalog.AppEntry>,
+    onRulesEditingChange: (RuleEditUiState?) -> Unit,
     onEditTask: (Long) -> Unit,
     onNewTask: () -> Unit,
     onOpenPluginDetail: (String) -> Unit,
@@ -731,23 +789,44 @@ private fun buildAndroidPages(
             refreshKey = refreshKey,
         )
     },
-    BuiltinTabs.ROUTE_RULES to PageRoute { RulesScreen() },
-    BuiltinTabs.ROUTE_TREND to PageRoute { TrendScreen() },
-    // 数据指标页（M13）：与「添加指标卡」共用同一份候选产出（原生/自定义/插件三组），
-    // 展开即显示当天值。scope 与 TaskEditViewModel 用的是同一个实现
-    BuiltinTabs.ROUTE_METRICS to PageRoute {
-        val context = LocalContext.current
-        val scope = remember(context) {
-            com.lifeboard.server.platform.AndroidPanelScope(context.applicationContext)
-        }
-        com.lifeboard.shared.metrics.MetricsScreen(scope = scope)
+    // 规则页（1.4）：与桌面端共用 `RulesScreen` / `RuleEditScreen` / `RulesController`
+    BuiltinTabs.ROUTE_RULES to PageRoute {
+        AndroidRulesPage(
+            state = rulesState,
+            editing = rulesEditing,
+            controller = rulesController,
+            apps = ruleApps,
+            onEditingChange = onRulesEditingChange,
+        )
     },
-    BuiltinTabs.ROUTE_REMIND to PageRoute { RemindTestScreen() },
-    // 这两页是 Android 专属：通知监听与无障碍都只有 Android 有
-    BuiltinTabs.ROUTE_NOTICE to PageRoute { NoticeDebugScreen() },
-    BuiltinTabs.ROUTE_DEBUG to PageRoute { IpcDebugScreen() },
+    // 趋势页（1.4）：统计口径与桌面端同一份实现
+    BuiltinTabs.ROUTE_TREND to PageRoute {
+        val context = LocalContext.current
+        TrendScreen(
+            panelScope = panelScope,
+            screenTime = LocalPlatform.current.screenTime,
+            onOpenScreenTimePermission = {
+                SettingsNavigator.openUsageAccess(context)
+            },
+        )
+    },
+    // 数据指标页（M13）：与「添加指标卡」共用同一份候选产出（原生/自定义/插件三组）
+    BuiltinTabs.ROUTE_METRICS to PageRoute {
+        com.lifeboard.shared.metrics.MetricsScreen(scope = panelScope)
+    },
+    // 提醒自检页（1.4）：共享界面 + Android 后端；授权项可直接跳系统设置
+    BuiltinTabs.ROUTE_REMIND to PageRoute {
+        val context = LocalContext.current
+        RemindTestScreen(
+            backend = LocalPlatform.current.remind,
+            onOpenPermission = { key -> RemindPermissions.open(context, key) },
+        )
+    },
+    // 通知源与 IPC 自检页已迁到 Web 壳（`/notice`、`/debug`）；
+    // Compose 回滚壳不再提供入口，缺失路由由 DashboardHost 画占位。
+    // 插件页（1.4）：与桌面端共用 `PluginScreen`，详情浮层由外层导航负责
     BuiltinTabs.ROUTE_PLUGIN to PageRoute {
-        PluginScreen(onOpenDetail = onOpenPluginDetail)
+        PluginScreen(deps = LocalPlatform.current, onOpenDetail = onOpenPluginDetail)
     },
     BuiltinTabs.ROUTE_SETTINGS to PageRoute {
         SettingsScreen(
@@ -756,4 +835,48 @@ private fun buildAndroidPages(
         )
     },
 )
+
+/**
+ * Android 规则页：列表与编辑两态（1.4）。
+ *
+ * 与桌面端 `DesktopRulesPage` 同一套接线，只是数据源换成 Android 依赖；
+ * 用同一个路由内部切换，编辑完返回列表时滚动位置不丢。
+ */
+@Composable
+private fun AndroidRulesPage(
+    state: RulesUiState,
+    editing: RuleEditUiState?,
+    controller: RulesController,
+    apps: List<AppCatalog.AppEntry>,
+    onEditingChange: (RuleEditUiState?) -> Unit,
+) {
+    val draft = editing
+    if (draft == null) {
+        RulesScreen(
+            state = state,
+            onEdit = { rule -> controller.loadEditState(rule) { onEditingChange(it) } },
+            onToggle = controller::toggleRule,
+            onDelete = controller::deleteRule,
+            onCreate = { packageName -> onEditingChange(buildNewRuleState(packageName)) },
+            onClearToday = controller::clearToday,
+            onRefreshPermissions = controller::refresh,
+        )
+    } else {
+        RuleEditScreen(
+            initial = draft,
+            sources = state.sources,
+            apps = apps,
+            onSave = { updated ->
+                controller.saveRule(updated.toRecord())
+                onEditingChange(null)
+            },
+            onCancel = { onEditingChange(null) },
+            onDelete = { id ->
+                controller.deleteRule(id)
+                onEditingChange(null)
+            },
+            onCreateSource = controller::createCustomSource,
+        )
+    }
+}
 

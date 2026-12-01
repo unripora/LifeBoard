@@ -118,6 +118,7 @@ function absoluteUrl(base, location) {
 var ACCOUNT = "https://account.xiaomi.com";
 var IDENTITY = "https://account.xiaomi.com/identity";
 var SID = "miothealth";
+var PASSPORT_UA = "XiaomiHealthApi-ABCDE APP/com.xiaomi.mihome APPV/10.5.201";
 var JSON_PREFIX = "&&&START&&&";
 function nonce() {
   const bytes = randomBytes(8);
@@ -451,7 +452,7 @@ async function fetchCaptcha(session) {
   const res = await session.send(
     "GET",
     ACCOUNT + "/pass/getCode?icodeType=login&" + Math.random(),
-    { headers: { Referer: ACCOUNT + "/" } }
+    { headers: { Referer: ACCOUNT + "/" }, userAgent: PASSPORT_UA }
   );
   const b64 = res.bodyBase64;
   if (!res.ok || !b64) return "";
@@ -468,7 +469,7 @@ async function serviceLogin(session, account) {
   const res = await session.send(
     "GET",
     ACCOUNT + "/pass/serviceLogin?sid=miothealth&_json=true",
-    { headers: { Referer: ACCOUNT + "/" } }
+    { headers: { Referer: ACCOUNT + "/" }, userAgent: PASSPORT_UA }
   );
   const json = parseMiapi(res.body);
   if (!json || !json._sign) {
@@ -481,7 +482,7 @@ async function serviceLoginRaw(session) {
   const res = await session.send(
     "GET",
     ACCOUNT + "/pass/serviceLogin?sid=miothealth&_json=true",
-    { headers: { Referer: ACCOUNT + "/" } }
+    { headers: { Referer: ACCOUNT + "/" }, userAgent: PASSPORT_UA }
   );
   const json = parseMiapi(res.body);
   if (!json) {
@@ -495,7 +496,6 @@ async function serviceLoginAuth2(session, account, passwordHash, handshake, capt
     user: account,
     hash: passwordHash,
     sid: "miothealth",
-    jsondata: "",
     _json: "true",
     _sign: handshake._sign,
     qs: handshake.qs || "",
@@ -515,6 +515,7 @@ async function serviceLoginAuth2(session, account, passwordHash, handshake, capt
         "Content-Type": "application/x-www-form-urlencoded"
       },
       contentType: "application/x-www-form-urlencoded",
+      userAgent: PASSPORT_UA,
       // 不能自动跟随：登录结果里的 location 是下一步要走的 STS 回调，
       // 跟着跳会让 serviceToken 下发在中间跳，插件再也拿不到
       followRedirects: false
@@ -562,6 +563,9 @@ var DAY_MILLIS = 24 * 60 * 60 * 1e3;
 var IDENTITY_TIMEOUT_MS = 12e3;
 var DAYS = 7;
 var BACKFILL_DAYS = 30;
+var BACKFILL_BATCH_DAYS = 5;
+var BACKFILL_CONCURRENCY = 4;
+var BACKFILL_CURSOR_FILE = "backfill_cursor.json";
 var ACTION_SYNC = "sync_now";
 var ACTION_BACKFILL = "backfill";
 var AGGREGATED_PATH = "/app/v1/data/get_aggregated_fitness_data_by_time";
@@ -572,6 +576,10 @@ var SLEEP_EFFICIENCY_KEY = "SLEEP_EFFICIENCY";
 var SLEEP_AWAKE_COUNT_KEY = "SLEEP_AWAKE_COUNT";
 var SLEEP_BEDTIME_KEY = "SLEEP_BEDTIME";
 var SLEEP_REGULARITY_KEY = "SLEEP_REGULARITY";
+var SLEEP_DEEP_MINUTES_KEY = "SLEEP_DEEP_MINUTES";
+var SLEEP_LIGHT_MINUTES_KEY = "SLEEP_LIGHT_MINUTES";
+var SLEEP_REM_MINUTES_KEY = "SLEEP_REM_MINUTES";
+var SLEEP_AWAKE_MINUTES_KEY = "SLEEP_AWAKE_MINUTES";
 var OBS_HEART_RATE = "OBS_HEART_RATE";
 var OBS_RESTING_HR = "OBS_RESTING_HEART_RATE";
 var OBS_SPO2 = "OBS_SPO2";
@@ -608,6 +616,7 @@ var OBS_ENERGY = "OBS_ENERGY";
 var OBS_HEADSET_NOISE = "OBS_HEADSET_NOISE";
 var OBS_MENSTRUATION = "OBS_MENSTRUATION";
 var GOAL_STEPS = "GOAL_STEPS";
+var GOAL_STEPS_TARGET = "GOAL_STEPS_TARGET";
 var GOAL_CALORIES = "GOAL_CALORIES";
 var GOAL_ACTIVE_MINUTES = "GOAL_ACTIVE_MINUTES";
 var GOAL_STAND_HOURS = "GOAL_STAND_HOURS";
@@ -799,6 +808,21 @@ function deviceId() {
   }
   return cachedDeviceId;
 }
+function rotateDeviceId() {
+  const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+  let out = "";
+  for (let i = 0; i < 16; i++) {
+    out += chars.charAt(Math.floor(Math.random() * chars.length));
+  }
+  cachedDeviceId = out;
+  try {
+    ctx.files.write(DEVICE_ID_FILE, out);
+  } catch (e) {
+    log2("w", "\u4FDD\u5B58 deviceId \u5931\u8D25\uFF1A" + describeError(e));
+  }
+  log2("i", "\u767B\u5F55\u4F7F\u7528\u65B0\u8BBE\u5907\u53F7");
+  return out;
+}
 var currentCreds = null;
 var sessionEpoch = 0;
 var credsRejectedByServer = false;
@@ -921,7 +945,8 @@ async function refreshWithPassToken(passToken, cUserId, userId, account) {
   if (cUserId) session.setCookie("cUserId", cUserId, "xiaomi.com");
   if (userId) session.setCookie("userId", userId, "xiaomi.com");
   const res = await session.send("GET", ACCOUNT + "/pass/serviceLogin?sid=" + SID + "&_json=true", {
-    headers: { Referer: ACCOUNT + "/" }
+    headers: { Referer: ACCOUNT + "/" },
+    userAgent: PASSPORT_UA
   });
   const j = parseMiapi(res.body);
   if (!j || !j.ssecurity) {
@@ -944,24 +969,45 @@ async function refreshWithPassToken(passToken, cUserId, userId, account) {
 function clientFor(creds) {
   const session = createSession(deviceId(), "collect", { adoptAsDefault: false });
   let current = creds;
+  let refreshing = null;
+  let refreshFailed = false;
+  function refreshOnce() {
+    if (refreshFailed) return Promise.resolve(null);
+    if (refreshing) return refreshing;
+    const token = current.passToken;
+    const cUserId = current.cUserId;
+    const userId = current.userId || "";
+    const account = current.account;
+    const refreshEpoch = captureEpoch();
+    refreshing = refreshWithPassToken(token, cUserId, userId, account).then(
+      (fresh) => {
+        refreshing = null;
+        if (!fresh) {
+          refreshFailed = true;
+          return null;
+        }
+        current = fresh;
+        if (refreshEpoch === sessionEpoch) {
+          saveCredentials(fresh);
+        }
+        return fresh;
+      },
+      (e) => {
+        refreshing = null;
+        refreshFailed = true;
+        throw e;
+      }
+    );
+    return refreshing;
+  }
   async function callWithRetry(method, path, params) {
     try {
       return await callApi(session, current, method, path, params);
     } catch (error) {
       if (!isAuthError(error) || !current.passToken) throw error;
       log2("i", "\u6570\u636E\u63A5\u53E3\u8FD4\u56DE 401\uFF0C\u6309\u53C2\u8003\u5B9E\u73B0\u7528 passToken \u7EED\u671F\u540E\u91CD\u8BD5\u4E00\u6B21");
-      const refreshEpoch = captureEpoch();
-      const fresh = await refreshWithPassToken(
-        current.passToken,
-        current.cUserId,
-        current.userId || "",
-        current.account
-      );
+      const fresh = await refreshOnce();
       if (!fresh) throw error;
-      current = fresh;
-      if (refreshEpoch === sessionEpoch) {
-        saveCredentials(fresh);
-      }
       return await callApi(session, current, method, path, params);
     }
   }
@@ -1196,7 +1242,11 @@ async function collectSleep(client, date) {
     SLEEP_EFFICIENCY_KEY,
     SLEEP_AWAKE_COUNT_KEY,
     SLEEP_BEDTIME_KEY,
-    SLEEP_REGULARITY_KEY
+    SLEEP_REGULARITY_KEY,
+    SLEEP_DEEP_MINUTES_KEY,
+    SLEEP_LIGHT_MINUTES_KEY,
+    SLEEP_REM_MINUTES_KEY,
+    SLEEP_AWAKE_MINUTES_KEY
   ];
   keys.forEach((k) => reportQueried(k, date));
   const start = dayStart(date);
@@ -1214,19 +1264,19 @@ async function collectSleep(client, date) {
     if (s === null || e === null || e <= s) return;
     const rawDuration = numberAt(p, ["duration"]);
     const deep2 = numberAt(p, ["sleep_deep_duration"]) || 0;
-    const light = numberAt(p, ["sleep_light_duration"]) || 0;
-    const rem = numberAt(p, ["sleep_rem_duration"]) || 0;
+    const light2 = numberAt(p, ["sleep_light_duration"]) || 0;
+    const rem2 = numberAt(p, ["sleep_rem_duration"]) || 0;
     const duration = rawDuration !== null && rawDuration > 0 ? rawDuration : (e - s) / 6e4;
     const session = {
       startMs: s,
       endMs: e,
       duration,
       deep: deep2,
-      light,
-      rem,
+      light: light2,
+      rem: rem2,
       awakeCount: numberAt(p, ["awake_count"]) || 0,
       awakeDuration: numberAt(p, ["sleep_awake_duration"]) || 0,
-      hasStages: deep2 + light + rem > 0
+      hasStages: deep2 + light2 + rem2 > 0
     };
     const idx = sessions.findIndex((k) => sameSleep(k, session));
     if (idx >= 0) {
@@ -1253,10 +1303,21 @@ async function collectSleep(client, date) {
   reportRaw(SLEEP_KEY, raw, date);
   const total = nightly.reduce((a, s) => a + s.duration, 0);
   const deep = nightly.reduce((a, s) => a + s.deep, 0);
+  const light = nightly.reduce((a, s) => a + s.light, 0);
+  const rem = nightly.reduce((a, s) => a + s.rem, 0);
+  const awakeMinutes = nightly.reduce((a, s) => a + s.awakeDuration, 0);
   const inBed = nightly.reduce((a, s) => a + (s.endMs - s.startMs) / 6e4, 0);
   const awakeCount = nightly.reduce((a, s) => a + s.awakeCount, 0);
   const bedtime = bedtimeMinute(nightly[0].startMs);
   const metrics = [{ metricKey: SLEEP_KEY, value: total }];
+  if (deep + light + rem > 0) {
+    metrics.push({ metricKey: SLEEP_DEEP_MINUTES_KEY, value: Math.round(deep) });
+    metrics.push({ metricKey: SLEEP_LIGHT_MINUTES_KEY, value: Math.round(light) });
+    metrics.push({ metricKey: SLEEP_REM_MINUTES_KEY, value: Math.round(rem) });
+    if (awakeMinutes > 0) {
+      metrics.push({ metricKey: SLEEP_AWAKE_MINUTES_KEY, value: Math.round(awakeMinutes) });
+    }
+  }
   if (deep > 0 && total > 0) {
     metrics.push({ metricKey: SLEEP_DEEP_RATIO_KEY, value: Math.round(deep / total * 1e3) / 10 });
   }
@@ -1344,11 +1405,14 @@ async function collectDailyGoals(client, date) {
   const latest = items[items.length - 1];
   const payload = payloadOf(latest);
   const goals = {};
+  const targets = {};
   const goalItems = payload.goal_items || [];
   goalItems.forEach((g) => {
     const field = Number(g && g.field);
     const achieved = Number(g && g.achieved_value);
     if (isFinite(field) && isFinite(achieved)) goals[field] = achieved;
+    const target = Number(g && g.target_value);
+    if (isFinite(field) && isFinite(target) && target > 0) targets[field] = target;
   });
   const stand = payload.stand_goal;
   if (stand && isFinite(Number(stand.field))) {
@@ -1367,12 +1431,17 @@ async function collectDailyGoals(client, date) {
     reportRaw(key, [{ timestamp: start, value: v }], date);
     out.push({ metricKey: key, value: v });
   });
+  const stepsTarget = targets[1];
+  if (stepsTarget !== void 0) {
+    reportRaw(GOAL_STEPS_TARGET, [{ timestamp: start, value: stepsTarget }], date);
+    out.push({ metricKey: GOAL_STEPS_TARGET, value: stepsTarget });
+  }
   log2("i", "\u6BCF\u65E5\u76EE\u6807\uFF08" + date + "\uFF09\u89E3\u6790\u5230 " + out.length + " \u9879");
   return out;
 }
 async function login(inputs, options) {
   const form = inputs || {};
-  const intent = options && options.intent;
+  const intent = options && options.intent ? String(options.intent).toLowerCase() : void 0;
   const epoch = captureEpoch();
   try {
     if (intent === "abandon") {
@@ -1448,7 +1517,7 @@ function needPassword(account) {
 }
 async function startLogin(account, password) {
   const epoch = captureEpoch();
-  const session = createSession(deviceId(), "login");
+  const session = createSession(rotateDeviceId(), "login");
   log2("i", "\u767B\u5F55\u5F00\u59CB\uFF0Caccount=" + maskAccount(account));
   const handshake = await serviceLogin(session, account);
   if (loginCancelled(epoch)) return cancelledLogin();
@@ -1503,6 +1572,29 @@ async function authState() {
     return { state: "loggedOut" };
   }
 }
+var FETCH_CONCURRENCY = 4;
+async function runFetchTasks(tasks, limit, onError) {
+  const results = new Array(tasks.length);
+  let next = 0;
+  const worker = async () => {
+    while (true) {
+      const index = next++;
+      if (index >= tasks.length) return;
+      const task = tasks[index];
+      try {
+        results[index] = await task.run();
+      } catch (e) {
+        onError(task.name, e);
+        results[index] = [];
+      }
+    }
+  };
+  const workers = [];
+  const total = Math.max(1, Math.min(limit, tasks.length));
+  for (let i = 0; i < total; i++) workers.push(worker());
+  await Promise.all(workers);
+  return results;
+}
 async function fetch(date) {
   const out = [];
   try {
@@ -1521,38 +1613,36 @@ async function fetch(date) {
     const noteAuthFailure = (e) => {
       if (isAuthError(e)) authFailure = describeError(e);
     };
-    try {
-      const stepMetrics = await collectSteps(client, start, end, date);
-      [STEPS_KEY, OBS_DISTANCE, OBS_CALORIES].forEach((k) => reportQueried(k, date));
-      stepMetrics.forEach((m) => out.push(m));
-    } catch (e) {
-      noteAuthFailure(e);
-      log2("w", "\u6B65\u6570\u91C7\u96C6\u5931\u8D25\uFF08" + date + "\uFF09\uFF1A" + describeError(e));
-    }
-    try {
-      const sleep = await collectSleep(client, date);
-      sleep.metrics.forEach((m) => out.push(m));
-    } catch (e) {
-      noteAuthFailure(e);
-      log2("w", "\u7761\u7720\u91C7\u96C6\u5931\u8D25\uFF08" + date + "\uFF09\uFF1A" + describeError(e));
-    }
-    const groups = groupBy(SAMPLED, (s) => s.cloudKey);
-    for (let i = 0; i < groups.length; i++) {
-      const g = groups[i];
-      try {
-        const metrics = await collectSampled(client, g.key, g.items, start, end, date);
-        metrics.forEach((m) => out.push(m));
-      } catch (e) {
-        noteAuthFailure(e);
-        log2("w", g.key + " \u91C7\u96C6\u5931\u8D25\uFF08" + date + "\uFF09\uFF1A" + describeError(e));
+    const tasks = [];
+    tasks.push({
+      name: "steps",
+      run: async () => {
+        const metrics = await collectSteps(client, start, end, date);
+        [STEPS_KEY, OBS_DISTANCE, OBS_CALORIES].forEach((k) => reportQueried(k, date));
+        return metrics;
       }
-    }
-    try {
-      const goals = await collectDailyGoals(client, date);
-      goals.forEach((m) => out.push(m));
-    } catch (e) {
+    });
+    tasks.push({
+      name: "sleep",
+      run: async () => (await collectSleep(client, date)).metrics
+    });
+    groupBy(SAMPLED, (s) => s.cloudKey).forEach((g) => {
+      tasks.push({
+        name: g.key,
+        run: async () => collectSampled(client, g.key, g.items, start, end, date)
+      });
+    });
+    tasks.push({
+      name: "daily_fitness/goal",
+      run: async () => collectDailyGoals(client, date)
+    });
+    const batches = await runFetchTasks(tasks, FETCH_CONCURRENCY, (name, e) => {
       noteAuthFailure(e);
-      log2("w", "\u6BCF\u65E5\u76EE\u6807\u91C7\u96C6\u5931\u8D25\uFF08" + date + "\uFF09\uFF1A" + describeError(e));
+      log2("w", name + " \u91C7\u96C6\u5931\u8D25\uFF08" + date + "\uFF09\uFF1A" + describeError(e));
+    });
+    for (let i = 0; i < batches.length; i++) {
+      const list = batches[i];
+      for (let j = 0; j < list.length; j++) out.push(list[j]);
     }
     if (authFailure) {
       setCredsRejected(true);
@@ -1587,6 +1677,9 @@ async function health() {
     const creds = loadCredentials();
     if (!isValidCreds(creds)) {
       return { status: "broken", message: "\u672A\u767B\u5F55\u5C0F\u7C73\u8D26\u53F7" };
+    }
+    if (isCredsRejected()) {
+      return { status: "broken", message: "\u767B\u5F55\u5DF2\u5931\u6548\uFF0C\u8BF7\u91CD\u65B0\u767B\u5F55\u5C0F\u7C73\u8D26\u53F7" };
     }
     const client = clientFor(creds);
     const now = Date.now();
@@ -1634,6 +1727,22 @@ async function detailUi() {
     blocks.push({ type: "statusCard", label: "\u767B\u5F55\u72B6\u6001", value: label, tone, detail });
     const recentSteps = recentValues(STEPS_KEY);
     const recentSleep = recentValues(SLEEP_KEY);
+    const recentHeart = recentValues(OBS_HEART_RATE);
+    const stepsTarget = latestValue(GOAL_STEPS_TARGET);
+    const todaySteps = recentSteps.length > 0 ? recentSteps[recentSteps.length - 1] : null;
+    if (todaySteps && stepsTarget && stepsTarget.value > 0) {
+      blocks.push({
+        type: "chart",
+        title: "\u4ECA\u65E5\u6B65\u6570\u76EE\u6807",
+        widget: { id: "steps-goal", title: "\u6B65\u6570\u76EE\u6807", size: "small" },
+        chart: {
+          kind: "progressRing",
+          fraction: todaySteps.value / stepsTarget.value,
+          centerText: Math.round(todaySteps.value) + " \u6B65",
+          subtitle: "\u76EE\u6807 " + Math.round(stepsTarget.value) + " \u6B65"
+        }
+      });
+    }
     if (recentSteps.length > 0) {
       const last = recentSteps[recentSteps.length - 1];
       blocks.push({
@@ -1663,6 +1772,21 @@ async function detailUi() {
         body: "\u70B9\u4E0B\u9762\u7684\u300C\u7ACB\u5373\u540C\u6B65\u300D\u62C9\u53D6\u4ECA\u5929\u7684\u6570\u636E\u3002"
       });
     }
+    if (recentHeart.length > 0) {
+      blocks.push({
+        type: "chart",
+        title: "\u8FD1 " + recentHeart.length + " \u65E5\u5FC3\u7387",
+        widget: { id: "heart-chart", title: "\u5FC3\u7387\u8D8B\u52BF", size: "large" },
+        chart: {
+          kind: "line",
+          points: recentHeart.map((r) => ({
+            label: r.date.slice(-5),
+            value: Math.round(r.value)
+          })),
+          unit: " bpm"
+        }
+      });
+    }
     if (recentSleep.length > 0) {
       const last = recentSleep[recentSleep.length - 1];
       blocks.push({
@@ -1672,17 +1796,20 @@ async function detailUi() {
         tone: "neutral",
         detail: last.date
       });
-      blocks.push({
-        type: "chart",
-        title: "\u8FD1 " + recentSleep.length + " \u65E5\u7761\u7720",
-        widget: { id: "sleep-chart", title: "\u7761\u7720\u8D8B\u52BF", size: "large" },
-        chart: {
-          kind: "line",
-          // 库里存的是分钟，图上换成小时才符合日常表达
-          points: recentSleep.map((r) => ({ label: r.date.slice(-5), value: r.value / 60 })),
-          unit: " \u5C0F\u65F6"
-        }
-      });
+      const stages = sleepStages();
+      if (stages.length > 0) {
+        const stageTotal = stages.reduce((sum, item) => sum + item.minutes, 0);
+        blocks.push({
+          type: "chart",
+          title: "\u7761\u7720\u5206\u671F\u6784\u6210",
+          widget: { id: "sleep-stage", title: "\u7761\u7720\u5206\u671F", size: "large" },
+          chart: {
+            kind: "stage",
+            stages: stages.map((item) => ({ label: item.label, minutes: item.minutes })),
+            totalText: "\u603B\u8BA1 " + formatDuration(stageTotal) + " \xB7 " + stages[0].date
+          }
+        });
+      }
       blocks.push({
         type: "text",
         title: "\u7EDF\u8BA1\u53E3\u5F84",
@@ -1728,6 +1855,14 @@ async function detailUi() {
       });
     }
     const loggedIn = auth.state === "loggedIn";
+    if (loggedIn) {
+      const backfill = loadBackfillCursor();
+      blocks.push({
+        type: "text",
+        title: "\u56DE\u8865\u8BF4\u660E",
+        body: backfill.nextOffset > 0 ? "\u672C\u673A\u4E0D\u652F\u6301\u5BBF\u4E3B\u56DE\u8865\u65F6\u6309\u6BCF\u6B21 " + BACKFILL_BATCH_DAYS + " \u5929\u5206\u6279\uFF0C\u5F53\u524D\u5DF2\u8865\u8FD1 " + backfill.nextOffset + " / " + BACKFILL_DAYS + " \u5929\u3002" : "\u56DE\u8865\u5728\u540E\u53F0\u6267\u884C\uFF1A\u65B0\u7248\u672C\u5BBF\u4E3B\u4F1A\u9010\u65E5\u91C7\u96C6\uFF0C\u8FDB\u5EA6\u89C1\u53F3\u4E0B\u89D2\u4EFB\u52A1\u73AF\uFF1B\u65E7\u5BBF\u4E3B\u6309\u6BCF\u6B21 " + BACKFILL_BATCH_DAYS + " \u5929\u5206\u6279\u3002"
+      });
+    }
     blocks.push({
       type: "row",
       children: [
@@ -1765,13 +1900,47 @@ function recentValues(metricKey) {
     return [];
   }
 }
+function latestValue(metricKey) {
+  const rows = recentValues(metricKey);
+  return rows.length > 0 ? rows[rows.length - 1] : null;
+}
+function sleepStages() {
+  const deep = latestValue(SLEEP_DEEP_MINUTES_KEY);
+  const light = latestValue(SLEEP_LIGHT_MINUTES_KEY);
+  const rem = latestValue(SLEEP_REM_MINUTES_KEY);
+  const awake = latestValue(SLEEP_AWAKE_MINUTES_KEY);
+  const date = (deep || light || rem || awake)?.date;
+  if (!date) return [];
+  return [
+    { label: "\u6DF1\u7761", minutes: deep ? deep.value : 0, date },
+    { label: "\u6D45\u7761", minutes: light ? light.value : 0, date },
+    { label: "REM", minutes: rem ? rem.value : 0, date },
+    { label: "\u6E05\u9192", minutes: awake ? awake.value : 0, date }
+  ].filter((item) => item.minutes > 0);
+}
+function formatDuration(minutes) {
+  const total = Math.round(minutes);
+  const hours = Math.floor(total / 60);
+  const mins = total % 60;
+  return hours > 0 ? hours + " \u5C0F\u65F6 " + mins + " \u5206" : mins + " \u5206\u949F";
+}
 async function onAction(actionId) {
   try {
     if (actionId === ACTION_SYNC) {
       return { type: "triggerSync" };
     }
     if (actionId === ACTION_BACKFILL) {
-      return await backfillHistory();
+      try {
+        const taskId = ctx.backfill(BACKFILL_DAYS);
+        log2("i", "\u5DF2\u4EA4\u7ED9\u5BBF\u4E3B\u56DE\u8865 " + BACKFILL_DAYS + " \u5929\uFF0C\u4EFB\u52A1 id=" + taskId);
+        return {
+          type: "showMessage",
+          text: "\u5DF2\u5728\u540E\u53F0\u56DE\u8865\u6700\u8FD1 " + BACKFILL_DAYS + " \u5929\uFF0C\u8FDB\u5EA6\u89C1\u53F3\u4E0B\u89D2\u4EFB\u52A1\u73AF"
+        };
+      } catch (e) {
+        log2("i", "\u5BBF\u4E3B\u4E0D\u652F\u6301 ctx.backfill\uFF0C\u56DE\u9000\u5230\u63D2\u4EF6\u5206\u6279\uFF1A" + describeError(e));
+        return startBackfillInBackground();
+      }
     }
     return { type: "noop" };
   } catch (e) {
@@ -1779,66 +1948,148 @@ async function onAction(actionId) {
     return { type: "showMessage", text: "\u64CD\u4F5C\u5931\u8D25\uFF1A" + describeError(e) };
   }
 }
+function loadBackfillCursor() {
+  try {
+    const raw = ctx.files.read(BACKFILL_CURSOR_FILE);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const offset = Number(parsed && parsed.nextOffset);
+      if (isFinite(offset) && offset >= 0 && offset < BACKFILL_DAYS) {
+        return { nextOffset: Math.floor(offset), savedAt: Number(parsed.savedAt) || 0 };
+      }
+    }
+  } catch (e) {
+    log2("w", "\u8BFB\u53D6\u56DE\u8865\u8FDB\u5EA6\u5931\u8D25\uFF0C\u672C\u6B21\u4ECE\u6700\u8FD1\u65E5\u671F\u5F00\u59CB\uFF1A" + describeError(e));
+  }
+  return { nextOffset: 0, savedAt: 0 };
+}
+function saveBackfillCursor(nextOffset) {
+  try {
+    ctx.files.write(
+      BACKFILL_CURSOR_FILE,
+      JSON.stringify({ nextOffset, savedAt: Date.now() })
+    );
+  } catch (e) {
+    log2("w", "\u4FDD\u5B58\u56DE\u8865\u8FDB\u5EA6\u5931\u8D25\uFF1A" + describeError(e));
+  }
+}
+async function runBackfillTasks(tasks, limit) {
+  let count = 0;
+  let failed = 0;
+  let next = 0;
+  const worker = async () => {
+    while (true) {
+      const index = next++;
+      if (index >= tasks.length) return;
+      const task = tasks[index];
+      try {
+        count += await task.run();
+      } catch (e) {
+        failed++;
+        log2("w", "\u56DE\u8865\u4EFB\u52A1 " + task.name + " \u5931\u8D25\uFF1A" + describeError(e));
+      }
+    }
+  };
+  const workers = [];
+  const total = Math.max(1, Math.min(limit, tasks.length));
+  for (let i = 0; i < total; i++) workers.push(worker());
+  await Promise.all(workers);
+  return { count, failed };
+}
+var backfillRunning = false;
+function startBackfillInBackground() {
+  const creds = loadCredentials();
+  if (!isValidCreds(creds)) {
+    return { type: "showMessage", text: "\u672A\u767B\u5F55\u5C0F\u7C73\u8D26\u53F7\uFF0C\u8BF7\u5148\u5728\u63D2\u4EF6\u9875\u767B\u5F55" };
+  }
+  if (backfillRunning) {
+    return { type: "showMessage", text: "\u56DE\u8865\u5DF2\u5728\u8FDB\u884C\u4E2D\uFF0C\u5B8C\u6210\u540E\u53EF\u5728\u300C\u56DE\u8865\u8FDB\u5EA6\u300D\u91CC\u770B\u5230\u7ED3\u679C" };
+  }
+  backfillRunning = true;
+  (async () => {
+    try {
+      const result = await backfillHistory();
+      log2("i", "\u56DE\u8865\u5B8C\u6210\uFF1A" + JSON.stringify(result));
+    } catch (e) {
+      log2("e", "\u56DE\u8865\u5931\u8D25\uFF1A" + describeError(e));
+    } finally {
+      backfillRunning = false;
+    }
+  })();
+  return {
+    type: "showMessage",
+    text: "\u5DF2\u5728\u540E\u53F0\u56DE\u8865 " + BACKFILL_BATCH_DAYS + " \u5929\uFF0C\u53EF\u4EE5\u6B63\u5E38\u6253\u5F00\u8BE6\u60C5\u9875\uFF1B\u8FDB\u5EA6\u89C1\u300C\u56DE\u8865\u8FDB\u5EA6\u300D"
+  };
+}
 async function backfillHistory() {
   const creds = loadCredentials();
   if (!isValidCreds(creds)) {
     return { type: "showMessage", text: "\u672A\u767B\u5F55\u5C0F\u7C73\u8D26\u53F7\uFF0C\u8BF7\u5148\u5728\u63D2\u4EF6\u9875\u767B\u5F55" };
   }
   const client = clientFor(creds);
+  const cursor = loadBackfillCursor();
+  const startOffset = cursor.nextOffset;
+  const endOffset = Math.min(BACKFILL_DAYS, startOffset + BACKFILL_BATCH_DAYS);
+  const today = /* @__PURE__ */ new Date();
   let filled = 0;
   let empty = 0;
   let failed = 0;
-  const today = /* @__PURE__ */ new Date();
-  for (let offset = 0; offset < BACKFILL_DAYS; offset++) {
+  let firstDate = "";
+  let lastDate = "";
+  for (let offset = startOffset; offset < endOffset; offset++) {
     const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() - offset);
     const date = formatDate(d);
+    if (!firstDate) firstDate = date;
+    lastDate = date;
     const range = dayRange(date);
     if (!range) {
       failed++;
       continue;
     }
-    try {
-      const [start, end] = range;
-      const steps = await collectSteps(client, start, end, date);
-      const sleep = await collectSleep(client, date);
-      let other = 0;
-      const groups = groupBy(SAMPLED, (s) => s.cloudKey);
-      for (let i = 0; i < groups.length; i++) {
-        const g = groups[i];
-        try {
-          other += (await collectSampled(client, g.key, g.items, start, end, date)).length;
-        } catch (e) {
-          log2("w", "\u56DE\u8865 " + g.key + "\uFF08" + date + "\uFF09\u5931\u8D25\uFF1A" + describeError(e));
-        }
+    const [start, end] = range;
+    const tasks = [
+      {
+        name: "steps(" + date + ")",
+        run: async () => (await collectSteps(client, start, end, date)).length
+      },
+      {
+        // 睡眠的「有数据」不等于条目数：只有 total 的汇总记录也可能没有派生值
+        name: "sleep(" + date + ")",
+        run: async () => (await collectSleep(client, date)).hasData ? 1 : 0
       }
-      let goalCount = 0;
-      try {
-        goalCount = (await collectDailyGoals(client, date)).length;
-      } catch (e) {
-        log2("w", "\u56DE\u8865\u6BCF\u65E5\u76EE\u6807\uFF08" + date + "\uFF09\u5931\u8D25\uFF1A" + describeError(e));
-      }
-      if (steps.length > 0 || sleep.hasData || other > 0 || goalCount > 0) {
-        filled++;
-      } else {
-        empty++;
-      }
-    } catch (e) {
-      log2("w", "\u56DE\u8865 " + date + " \u5931\u8D25\uFF1A" + describeError(e));
+    ];
+    groupBy(SAMPLED, (s) => s.cloudKey).forEach((g) => {
+      tasks.push({
+        name: g.key + "(" + date + ")",
+        run: async () => (await collectSampled(client, g.key, g.items, start, end, date)).length
+      });
+    });
+    tasks.push({
+      name: "daily_fitness/goal(" + date + ")",
+      run: async () => (await collectDailyGoals(client, date)).length
+    });
+    const stats = await runBackfillTasks(tasks, BACKFILL_CONCURRENCY);
+    if (stats.count > 0) {
+      filled++;
+    } else if (stats.failed > 0) {
       failed++;
+    } else {
+      empty++;
     }
   }
-  if (failed === 0 && empty === 0) {
-    return { type: "showMessage", text: "\u5DF2\u56DE\u8865\u6700\u8FD1 " + filled + " \u5929\u7684\u539F\u59CB\u6570\u636E" };
-  }
-  if (filled === 0 && failed === 0) {
-    return {
-      type: "showMessage",
-      text: "\u6700\u8FD1 " + BACKFILL_DAYS + " \u5929\u90FD\u6CA1\u6709\u627E\u5230\u53EF\u56DE\u8865\u7684\u8BB0\u5F55"
-    };
-  }
-  const parts = ["\u5DF2\u56DE\u8865 " + filled + " \u5929"];
+  const nextOffset = endOffset >= BACKFILL_DAYS ? 0 : endOffset;
+  saveBackfillCursor(nextOffset);
+  const parts = [];
+  parts.push("\u672C\u6B21\u5904\u7406 " + (endOffset - startOffset) + " \u5929\uFF08" + lastDate + " ~ " + firstDate + "\uFF09");
+  if (filled > 0) parts.push(filled + " \u5929\u6709\u6570\u636E");
   if (empty > 0) parts.push(empty + " \u5929\u65E0\u8BB0\u5F55");
   if (failed > 0) parts.push(failed + " \u5929\u53D6\u6570\u5931\u8D25");
+  if (nextOffset === 0) {
+    parts.push("\u5DF2\u5B8C\u6210\u4E00\u8F6E " + BACKFILL_DAYS + " \u5929\uFF0C\u518D\u70B9\u4E00\u6B21\u4F1A\u4ECE\u6700\u8FD1\u65E5\u671F\u91CD\u65B0\u5F00\u59CB");
+  } else {
+    const remain = Math.min(BACKFILL_BATCH_DAYS, BACKFILL_DAYS - nextOffset);
+    parts.push("\u518D\u70B9\u4E00\u6B21\u7EE7\u7EED\u8865\u66F4\u65E9\u7684 " + remain + " \u5929");
+  }
   return { type: "showMessage", text: parts.join("\uFF0C") };
 }
 function md5Upper(text) {
@@ -2332,6 +2583,9 @@ function friendlyError(code, desc) {
   if (code === 70002) return "\u8D26\u53F7\u6216\u5BC6\u7801\u9519\u8BEF";
   if (code === 70003) return "\u8D26\u53F7\u4E0D\u5B58\u5728";
   if (code === 87001) return "\u9A8C\u8BC1\u7801\u8F93\u5165\u9519\u8BEF\uFF0C\u8BF7\u91CD\u65B0\u586B\u5199";
+  if (code === 350008) {
+    return "\u5C0F\u7C73\u8D26\u53F7\u5DF2\u88AB\u5C01\u7981\u6216\u4E34\u65F6\u51BB\u7ED3\uFF08350008\uFF09\uFF1A\u8FD9\u662F\u5C0F\u7C73\u670D\u52A1\u7AEF\u5BF9\u8BE5\u8D26\u53F7\u7684\u9650\u5236\uFF0C\u4E0D\u662F\u63D2\u4EF6\u95EE\u9898\u3002\u8BF7\u5148\u4E0D\u8981\u518D\u53CD\u590D\u91CD\u8BD5\uFF08\u91CD\u8BD5\u53EF\u80FD\u5EF6\u957F\u51BB\u7ED3\uFF09\uFF0C\u7B49\u5F85\u7EA6 1 \u5C0F\u65F6\u540E\u7528\u5B98\u65B9\u300C\u5C0F\u7C73\u8FD0\u52A8\u5065\u5EB7\u300DApp \u6216 i.mi.com \u786E\u8BA4\u80FD\u5426\u767B\u5F55\uFF1B\u82E5\u5B98\u65B9\u4E5F\u767B\u4E0D\u4E0A\uFF0C\u8BF7\u5230\u5C0F\u7C73\u8D26\u53F7\u5E2E\u52A9\u4E2D\u5FC3\u89E3\u5C01\u3002\u6062\u590D\u540E\u53EF\u5173\u6389\u4EE3\u7406\u6216\u6362\u5BB6\u5EAD\u7F51\u7EDC\u518D\u8BD5\u3002";
+  }
   return "\u767B\u5F55\u5931\u8D25\uFF08" + code + "\uFF09\uFF1A" + (desc || "\u672A\u77E5\u9519\u8BEF");
 }
 export {

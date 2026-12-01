@@ -1,0 +1,532 @@
+//! `PluginInvoker` + `PluginDetailStore` 的桌面实现。
+//!
+//! 只负责「调插件 → 按 `JsTypeConverter` 解析 → 写库/回填」，
+//! 不重复实现桥方法编排（那些在核心 `PluginService` / `plugin_auth` 里）。
+
+use super::PluginRegistry;
+use chrono::Local;
+use lifeboard_core::platform::plugin::{
+    ActionResult, AuthState, CollectOutcome, LoginField, LoginResult, PluginDetailStore,
+    PluginHealth, PluginInvoker, PluginRawGroup, PluginRawPage, RawRecord,
+};
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// 健康度缓存有效期：插件页与详情页会反复读它，而 `health()` 可能带网络探测。
+/// 采集/登录/动作会主动失效，所以 30 秒只挡住“连点几次页面”的重复探活。
+const HEALTH_CACHE_TTL: Duration = Duration::from_secs(30);
+
+/// 桌面插件调用器。
+pub struct DesktopInvoker {
+    registry: Arc<PluginRegistry>,
+    health_cache: Mutex<HashMap<String, (Instant, PluginHealth)>>,
+}
+
+impl DesktopInvoker {
+    pub fn new(registry: Arc<PluginRegistry>) -> Self {
+        Self {
+            registry,
+            health_cache: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// 采集/登录/动作之后健康度可能变化，主动清掉缓存。
+    fn invalidate_health(&self, plugin_id: &str) {
+        if let Ok(mut cache) = self.health_cache.lock() {
+            cache.remove(plugin_id);
+        }
+    }
+
+    fn call(&self, plugin_id: &str, function: &str, args: Value) -> Result<Value, String> {
+        let worker = self.registry.worker_for(plugin_id)?;
+        let started = std::time::Instant::now();
+        let output = worker.call(function, &args.to_string())?;
+        let elapsed = started.elapsed();
+        if elapsed.as_millis() >= 200 {
+            crate::log_line(&format!(
+                "plugin-call: {plugin_id}.{function} {} ms",
+                elapsed.as_millis()
+            ));
+        }
+        serde_json::from_str(&output).map_err(|_| format!("{function} 返回的不是合法 JSON"))
+    }
+
+    fn now_millis() -> i64 {
+        chrono::Utc::now().timestamp_millis()
+    }
+}
+
+impl PluginInvoker for DesktopInvoker {
+    fn health(&self, plugin_id: &str) -> Option<PluginHealth> {
+        if let Ok(cache) = self.health_cache.lock() {
+            if let Some((at, value)) = cache.get(plugin_id) {
+                if at.elapsed() < HEALTH_CACHE_TTL {
+                    return Some(value.clone());
+                }
+            }
+        }
+        let value = if let Ok(value) = self.call(plugin_id, "health", json!([])) {
+            let object = value.as_object();
+            let status = object
+                .and_then(|map| map.get("status"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let message = object
+                .and_then(|map| map.get("message"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            match status {
+                "healthy" => PluginHealth::Healthy,
+                "broken" => PluginHealth::Broken { message },
+                _ => PluginHealth::Degraded { message },
+            }
+        } else {
+            self.stored_health(plugin_id)?
+        };
+        if let Ok(mut cache) = self.health_cache.lock() {
+            cache.insert(plugin_id.to_string(), (Instant::now(), value.clone()));
+        }
+        Some(value)
+    }
+
+    fn auth_state(&self, plugin_id: &str) -> Option<AuthState> {
+        let value = self.call(plugin_id, "authState", json!([])).ok()?;
+        let object = value.as_object()?;
+        let state = object.get("state").and_then(Value::as_str).unwrap_or("");
+        Some(match state {
+            "loggedIn" => AuthState::LoggedIn {
+                account_name: object
+                    .get("accountName")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+            },
+            "expired" => AuthState::Expired {
+                message: object
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+            },
+            _ => AuthState::LoggedOut,
+        })
+    }
+
+    fn detail_ui(&self, plugin_id: &str) -> Option<Value> {
+        self.call(plugin_id, "detailUi", json!([]))
+            .ok()
+            .filter(|value| !value.is_null())
+    }
+
+    fn collect_now(&self, plugin_id: &str) -> CollectOutcome {
+        let date = Local::now().date_naive().to_string();
+        self.collect_for_date(plugin_id, &date)
+    }
+
+    fn collect_date(&self, plugin_id: &str, date: &str) -> CollectOutcome {
+        self.collect_for_date(plugin_id, date)
+    }
+
+    fn supports_collect_date(&self) -> bool {
+        true
+    }
+
+    fn login(
+        &self,
+        plugin_id: &str,
+        intent: &str,
+        values: &std::collections::BTreeMap<String, String>,
+    ) -> LoginResult {
+        self.invalidate_health(plugin_id);
+        let inputs: Map<String, Value> = values
+            .iter()
+            .map(|(key, value)| (key.clone(), Value::String(value.clone())))
+            .collect();
+        let args = json!([Value::Object(inputs), json!({ "intent": intent })]);
+        let value = match self.call(plugin_id, "login", args) {
+            Ok(value) => value,
+            Err(message) => return LoginResult::Failure { message },
+        };
+        let object = value.as_object();
+        let kind = object
+            .and_then(|map| map.get("type"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        match kind {
+            "success" => LoginResult::Success,
+            "needInput" => {
+                let fields = object
+                    .and_then(|map| map.get("fields"))
+                    .and_then(Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|item| {
+                                let item = item.as_object()?;
+                                Some(LoginField {
+                                    name: item.get("name")?.as_str()?.to_string(),
+                                    display_name: item
+                                        .get("displayName")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("")
+                                        .to_string(),
+                                    secret: item
+                                        .get("secret")
+                                        .and_then(Value::as_bool)
+                                        .unwrap_or(false),
+                                    hint: item
+                                        .get("hint")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("")
+                                        .to_string(),
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                LoginResult::NeedInput {
+                    prompt: object
+                        .and_then(|map| map.get("prompt"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("需要登录")
+                        .to_string(),
+                    fields,
+                    captcha_image: object
+                        .and_then(|map| map.get("captchaImage"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                }
+            }
+            _ => LoginResult::Failure {
+                message: object
+                    .and_then(|map| map.get("message"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("登录失败")
+                    .to_string(),
+            },
+        }
+    }
+
+    fn logout(&self, plugin_id: &str) {
+        self.invalidate_health(plugin_id);
+        let _ = self.call(plugin_id, "logout", json!([]));
+    }
+
+    fn action(&self, plugin_id: &str, action_id: &str, value: Option<&str>) -> ActionResult {
+        self.invalidate_health(plugin_id);
+        let args = json!([action_id, value]);
+        match self.call(plugin_id, "onAction", args) {
+            Ok(output) => {
+                let object = output.as_object();
+                let message = object
+                    .and_then(|map| map.get("message"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if message.is_empty() {
+                    ActionResult::Done
+                } else {
+                    ActionResult::ShowMessage(message.to_string())
+                }
+            }
+            Err(message) => ActionResult::ShowMessage(message),
+        }
+    }
+
+    fn submit_session(&self, plugin_id: &str, _key: &str, text: &str) -> bool {
+        // 插件契约 `sessionEvent(event)` 读的是 `event.payload`（Kotlin 同形）。
+        // 早期这里发的是 `text` 字段，插件拿不到正文、当成空输入直接返回，
+        // 表现就是「点了发送没反应」。
+        let args = json!([{ "type": "submit", "payload": text }]);
+        self.call(plugin_id, "sessionEvent", args).is_ok()
+    }
+}
+
+impl PluginDetailStore for DesktopInvoker {
+    fn raw_records(&self, plugin_id: &str, from: Option<&str>, to: &str) -> PluginRawPage {
+        let entry = self.registry.find(plugin_id);
+        let metrics = entry.as_ref().map(|item| item.metrics.clone()).unwrap_or_default();
+        let plugin_id_owned = plugin_id.to_string();
+        let from = from.map(str::to_string);
+        let to = to.to_string();
+
+        let result = self.registry.db().with_writer(|conn| {
+            let mut available: Option<(String, String)> = None;
+            {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT MIN(date), MAX(date) FROM plugin_raw_record WHERE pluginId = ?",
+                    )
+                    .map_err(|error| error.to_string())?;
+                let mut rows = stmt
+                    .query([plugin_id_owned.as_str()])
+                    .map_err(|error| error.to_string())?;
+                if let Some(row) = rows.next().map_err(|error| error.to_string())? {
+                    let min: Option<String> = row.get(0).map_err(|e| e.to_string())?;
+                    let max: Option<String> = row.get(1).map_err(|e| e.to_string())?;
+                    if let (Some(min), Some(max)) = (min, max) {
+                        available = Some((min, max));
+                    }
+                }
+            }
+            if available.is_none() {
+                return Ok(PluginRawPage::default());
+            }
+            let lower = from.unwrap_or_else(|| "0000-00-00".to_string());
+            let mut stmt = conn
+                .prepare(
+                    "SELECT metricKey, timestamp, value, detail FROM plugin_raw_record \
+                     WHERE pluginId = ? AND date >= ? AND date <= ? \
+                     ORDER BY metricKey ASC, timestamp ASC, seq ASC",
+                )
+                .map_err(|error| error.to_string())?;
+            let mut rows = stmt
+                .query((plugin_id_owned.as_str(), lower.as_str(), to.as_str()))
+                .map_err(|error| error.to_string())?;
+            let mut groups: Vec<PluginRawGroup> = Vec::new();
+            while let Some(row) = rows.next().map_err(|error| error.to_string())? {
+                let metric_key: String = row.get(0).map_err(|e| e.to_string())?;
+                let timestamp: i64 = row.get(1).map_err(|e| e.to_string())?;
+                let value: f64 = row.get(2).map_err(|e| e.to_string())?;
+                let detail: String = row.get(3).map_err(|e| e.to_string())?;
+                let (display_name, unit) = metrics
+                    .iter()
+                    .find(|spec| spec.metric_key == metric_key)
+                    .map(|spec| (spec.display_name.clone(), spec.unit.clone()))
+                    .unwrap_or((metric_key.clone(), String::new()));
+                match groups.last_mut() {
+                    Some(group) if group.metric_key == metric_key => {
+                        group.records.push(RawRecord {
+                            timestamp,
+                            value,
+                            detail,
+                        });
+                    }
+                    _ => groups.push(PluginRawGroup {
+                        metric_key: metric_key.clone(),
+                        display_name,
+                        unit,
+                        records: vec![RawRecord {
+                            timestamp,
+                            value,
+                            detail,
+                        }],
+                    }),
+                }
+            }
+            Ok(PluginRawPage {
+                groups,
+                available,
+            })
+        });
+        result.unwrap_or_default()
+    }
+}
+
+impl DesktopInvoker {
+    fn stored_health(&self, plugin_id: &str) -> Option<PluginHealth> {
+        let entry = self.registry.find(plugin_id)?;
+        let first = entry.metrics.first()?;
+        let source = format!("PLUGIN_{plugin_id}:{}", first.metric_key);
+        self.registry
+            .db()
+            .with_writer(|conn| {
+                let mut stmt = conn
+                    .prepare("SELECT healthy, message FROM source_health WHERE sourceType = ?")
+                    .map_err(|error| error.to_string())?;
+                let mut rows = stmt.query([source.as_str()]).map_err(|error| error.to_string())?;
+                match rows.next().map_err(|error| error.to_string())? {
+                    Some(row) => {
+                        let healthy: i64 = row.get(0).map_err(|e| e.to_string())?;
+                        let message: String = row.get(1).map_err(|e| e.to_string())?;
+                        Ok(Some(if healthy != 0 {
+                            PluginHealth::Healthy
+                        } else {
+                            PluginHealth::Degraded { message }
+                        }))
+                    }
+                    None => Ok(None),
+                }
+            })
+            .ok()
+            .flatten()
+    }
+
+    fn metric_specs(&self, plugin_id: &str) -> Vec<lifeboard_core::plugins::package::MetricSpec> {
+        self.registry
+            .find(plugin_id)
+            .map(|entry| entry.metrics)
+            .unwrap_or_default()
+    }
+
+    /// 采集指定日期的一天。
+    ///
+    /// 常规同步与历史回补共用这里。日期必须一路带到写库：
+    /// 早先写库固定用「今天」，回补历史时指标会全部落到今天。
+    fn collect_for_date(&self, plugin_id: &str, date: &str) -> CollectOutcome {
+        self.invalidate_health(plugin_id);
+        if let Ok(worker) = self.registry.worker_for(plugin_id) {
+            worker.set_collect_date(date);
+        }
+        let value = match self.call(plugin_id, "fetch", json!([date])) {
+            Ok(value) => value,
+            Err(reason) => return CollectOutcome::Failed { reason },
+        };
+        match FetchResult::parse(&value) {
+            FetchResult::Success(metrics) => {
+                let written = self.write_metrics(plugin_id, date, &metrics);
+                self.record_health(plugin_id, true, "");
+                CollectOutcome::Success { written }
+            }
+            FetchResult::Empty => {
+                self.record_health(plugin_id, true, "");
+                CollectOutcome::NoData
+            }
+            FetchResult::NotLoggedIn => CollectOutcome::NotLoggedIn,
+            FetchResult::Temporary(reason) => {
+                self.record_health(plugin_id, false, &reason);
+                CollectOutcome::Failed { reason }
+            }
+            FetchResult::Failure(reason) => {
+                self.record_health(plugin_id, false, &reason);
+                CollectOutcome::Failed { reason }
+            }
+        }
+    }
+
+    /// 写指标与元数据，返回实际写入的指标数。
+    fn write_metrics(&self, plugin_id: &str, date: &str, metrics: &BTreeMap<String, f64>) -> i64 {
+        let specs = self.metric_specs(plugin_id);
+        let now = Self::now_millis();
+        let plugin_id = plugin_id.to_string();
+        let _ = self.registry.db().with_writer(|conn| {
+            for (key, value) in metrics {
+                let Some(spec) = specs.iter().find(|spec| &spec.metric_key == key) else {
+                    eprintln!("[plugin] {plugin_id} 上报了未声明的指标 {key}，已丢弃");
+                    continue;
+                };
+                let source = format!("PLUGIN_{plugin_id}:{key}");
+                let _ = conn.execute(
+                    "INSERT OR REPLACE INTO metric(sourceType, date, bucket, value) VALUES (?, ?, ?, ?)",
+                    (
+                        source.as_str(),
+                        date,
+                        spec.bucket.as_str(),
+                        *value,
+                    ),
+                );
+                let _ = conn.execute(
+                    "INSERT OR REPLACE INTO metric_meta(sourceType, pluginId, metricKey, displayName, unit, bucket, updatedAt) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        source.as_str(),
+                        plugin_id.as_str(),
+                        key.as_str(),
+                        spec.display_name.as_str(),
+                        spec.unit.as_str(),
+                        spec.bucket.as_str(),
+                        now,
+                    ),
+                );
+            }
+            Ok(())
+        });
+        metrics
+            .keys()
+            .filter(|key| specs.iter().any(|spec| &spec.metric_key == *key))
+            .count() as i64
+    }
+
+    fn record_health(&self, plugin_id: &str, healthy: bool, message: &str) {
+        let specs = self.metric_specs(plugin_id);
+        let now = Self::now_millis();
+        let plugin_id = plugin_id.to_string();
+        let message = message.to_string();
+        let _ = self.registry.db().with_writer(|conn| {
+            for spec in &specs {
+                let source = format!("PLUGIN_{plugin_id}:{}", spec.metric_key);
+                let _ = conn.execute(
+                    "INSERT OR REPLACE INTO source_health(sourceType, healthy, lastSuccessAt, message) \
+                     VALUES (?, ?, ?, ?)",
+                    (source.as_str(), if healthy { 1 } else { 0 }, now, message.as_str()),
+                );
+            }
+            Ok(())
+        });
+    }
+}
+
+use std::collections::BTreeMap;
+
+/// `fetch` 的结构化结果。
+enum FetchResult {
+    Success(BTreeMap<String, f64>),
+    Empty,
+    NotLoggedIn,
+    Temporary(String),
+    Failure(String),
+}
+
+impl FetchResult {
+    fn parse(value: &Value) -> FetchResult {
+        if let Some(items) = value.as_array() {
+            return FetchResult::Success(collect_metrics(items));
+        }
+        let Some(object) = value.as_object() else {
+            return FetchResult::Empty;
+        };
+        let status = object.get("status").and_then(Value::as_str).unwrap_or("");
+        let message = object
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        match status {
+            "empty" => FetchResult::Empty,
+            "authRequired" => FetchResult::NotLoggedIn,
+            "temporary" => FetchResult::Temporary(message),
+            "failure" => FetchResult::Failure(message),
+            "success" => FetchResult::Success(collect_metrics(
+                object
+                    .get("metrics")
+                    .and_then(Value::as_array)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]),
+            )),
+            _ => {
+                if let Some(metrics) = object.get("metrics") {
+                    let mut out = BTreeMap::new();
+                    if let Some(map) = metrics.as_object() {
+                        for (key, value) in map {
+                            if let Some(number) = value.as_f64() {
+                                out.insert(key.clone(), number);
+                            }
+                        }
+                    }
+                    FetchResult::Success(out)
+                } else {
+                    FetchResult::Empty
+                }
+            }
+        }
+    }
+}
+
+fn collect_metrics(items: &[Value]) -> BTreeMap<String, f64> {
+    let mut out = BTreeMap::new();
+    for item in items {
+        let Some(object) = item.as_object() else { continue };
+        let key = object
+            .get("metricKey")
+            .or_else(|| object.get("key"))
+            .and_then(Value::as_str);
+        let value = object
+            .get("value")
+            .and_then(Value::as_f64)
+            .or_else(|| object.get("value").and_then(Value::as_str).and_then(|v| v.parse().ok()));
+        if let (Some(key), Some(value)) = (key, value) {
+            out.insert(key.to_string(), value);
+        }
+    }
+    out
+}

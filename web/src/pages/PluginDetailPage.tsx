@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { PageTitle } from '../components/Card'
 import { DragHandle, SortableList } from '../components/SortableList'
@@ -6,8 +6,20 @@ import { PluginNetworkBlock } from '../components/settings/PluginNetworkBlock'
 import { NodeView } from '../plugin-node/NodeView'
 import { PluginFrame } from '../plugin-iframe/PluginFrame'
 import { bridge } from '../bridge'
+import type { PluginNodeDto } from '../bridge/types'
 import { usePluginDetail, type RawRangeKey } from '../store/pluginDetail'
 import { usePluginWeb } from '../store/pluginWeb'
+
+/** 树上是否有宿主托管值（会话消息/状态/输入开关）：有就需要轮询等快照 */
+function nodeHasBindings(node: PluginNodeDto | null | undefined): boolean {
+  if (!node) return false
+  if (node.bound || node.enabledBound || node.itemsBound) return true
+  if (node.type === 'chat') return true
+  if (node.children?.some(nodeHasBindings)) return true
+  if (node.fallback?.some(nodeHasBindings)) return true
+  if (node.items?.some((row) => row.some(nodeHasBindings))) return true
+  return false
+}
 
 const RANGE_LABELS: { key: RawRangeKey; label: string }[] = [
   { key: 'TODAY', label: '今天' },
@@ -81,6 +93,7 @@ export function PluginDetailPage() {
   }, [pluginId, loadPage])
 
   const load = usePluginDetail((s) => s.load)
+  const refresh = usePluginDetail((s) => s.refresh)
   const selectRange = usePluginDetail((s) => s.selectRange)
   const runAction = usePluginDetail((s) => s.runAction)
   const runSessionSubmit = usePluginDetail((s) => s.runSessionSubmit)
@@ -99,6 +112,17 @@ export function PluginDetailPage() {
   useEffect(() => {
     if (pluginId) void load(pluginId)
   }, [pluginId, load])
+
+  // 会话内容是宿主推过来的快照：页面有绑定节点时静默轮询，
+  // 否则用户会停在「已连接但永远没有消息」的状态
+  const hasBindings = useMemo(() => nodeHasBindings(root), [root])
+  useEffect(() => {
+    if (!pluginId || !hasBindings) return
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void refresh(pluginId)
+    }, 1500)
+    return () => window.clearInterval(timer)
+  }, [pluginId, hasBindings, refresh])
 
   // 区块顺序偏好（S2）：读不到就用默认顺序，不影响详情页其余内容
   useEffect(() => {

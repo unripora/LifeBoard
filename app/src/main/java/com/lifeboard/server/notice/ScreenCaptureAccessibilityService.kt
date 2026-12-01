@@ -17,6 +17,7 @@ import com.lifeboard.core.util.Dates
 import com.lifeboard.plugin.api.MetricBucket
 import com.lifeboard.shared.repository.model.CaptureRuleRecord
 import com.lifeboard.shared.repository.model.RawNotificationRecord
+import com.lifeboard.shared.rules.CaptureRuleMatcher
 import com.lifeboard.server.db.DatabaseProviders
 import com.lifeboard.server.remind.ConditionEvaluator
 import com.lifeboard.server.remind.DoneReminder

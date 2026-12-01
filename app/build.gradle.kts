@@ -2,7 +2,7 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
-    // CMP 插件：让 :app 与 :shared/:desktop 共用同一份 Compose 依赖解析结果。
+    // CMP 插件：让 :app 与 :shared 共用同一份 Compose 依赖解析结果。
     // 不加它就只能吃 AndroidX BOM 的版本，两边 Compose 会出现两套版本号。
     alias(libs.plugins.compose.multiplatform)
 }
@@ -153,11 +153,28 @@ android.sourceSets.getByName("main").assets.srcDir(
     layout.buildDirectory.dir("generated/web-assets"),
 )
 
+// ───────── Phase 6：Rust 核心产物 ─────────
+//
+// - `build/rust-jni/<abi>/liblifeboard_core.so`：由 `scripts/build-rust-android.ps1`
+//   交叉编译，落在已忽略的 `build/`；目录不存在时 Gradle 忽略，未跑 Rust 构建
+//   的机器仍可出包（灰度回滚前提）。
+// - `app/src/uniffi/java/`：uniffi-bindgen 生成的 Kotlin 绑定，**随仓库提交**。
+//   这样 Android 构建不依赖 Rust/NDK；绑定由脚本重新生成，禁止手改。
+android.sourceSets.getByName("main").jniLibs.srcDir(
+    rootProject.layout.projectDirectory.dir("build/rust-jni"),
+)
+android.sourceSets.getByName("main").java.srcDir(
+    rootProject.layout.projectDirectory.dir("app/src/uniffi/java"),
+)
+
 tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach {
     dependsOn(copyWebDistToAssets)
 }
 
 dependencies {
+    // UniFFI 生成的 Kotlin 绑定依赖 JNA（打包 aar 才带 Android 的 libjnidispatch）
+    implementation("net.java.dev.jna:jna:${libs.versions.jna.get()}@aar")
+
     implementation(project(":core")) {
         // :core 已改为 KMP 双目标，Android 侧必须显式取 androidJvm 变体
         attributes {

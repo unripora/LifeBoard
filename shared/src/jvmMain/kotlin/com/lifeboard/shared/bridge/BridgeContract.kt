@@ -178,6 +178,9 @@ object BridgeContract {
      */
     const val APP_TASKS = "app.tasks"
 
+    /** 取消一个后台任务（`{taskId}`）；只置标志，由任务在下一个检查点退出 */
+    const val APP_TASK_CANCEL = "app.task.cancel"
+
     // ───────── 规则页（S3） ─────────
 
     /** 规则列表：按应用分组、今日计数、授权状态、可引用数据源 */
@@ -219,6 +222,20 @@ object BridgeContract {
 
     /** 测试动作：`{action: create|trigger|clear, level?, taskId?}` */
     const val REMIND_TEST = "remind.test"
+
+    // ───────── 通知源调试与 IPC 自检（1.2） ─────────
+
+    /** 通知源调试页：采集通道授权状态 + 最近的原始流水 */
+    const val NOTICE_DEBUG_PAGE = "notice.debug.page"
+
+    /** 清空原始流水（只清校准数据） */
+    const val NOTICE_RAW_CLEAR = "notice.raw.clear"
+
+    /** 用给定文本跑该应用启用规则的匹配测试，不写库 */
+    const val NOTICE_MATCH_TEST = "notice.match.test"
+
+    /** IPC 双通道自检：`{action: status|write|queue}`，返回 `{available, lines}` */
+    const val APP_IPC_DEBUG = "app.ipc.debug"
 
     // ───────── 事件（宿主 → 前端） ─────────
 
@@ -310,6 +327,7 @@ object BridgeContract {
         LOG_EXPORT,
         LOG_CLEAR,
         APP_TASKS,
+        APP_TASK_CANCEL,
         RULES_PAGE,
         RULES_APPS,
         RULES_TOGGLE,
@@ -324,5 +342,9 @@ object BridgeContract {
         METRICS_CREATE,
         REMIND_STATUS,
         REMIND_TEST,
+        NOTICE_DEBUG_PAGE,
+        NOTICE_RAW_CLEAR,
+        NOTICE_MATCH_TEST,
+        APP_IPC_DEBUG,
     )
 }

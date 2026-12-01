@@ -1,0 +1,297 @@
+//! 桌面插件宿主（Phase 8.6 阶段 B）。
+//!
+//! 本模块只做「把核心已有的插件编排接到 Windows 桌面能力上」：
+//! - [`repository`]：扫描/安装/信任/卸载，实现核心 `PluginHost`；
+//! - [`worker`]：每插件一条线程持有 `PluginRuntime`（JS 引擎单线程亲和）；
+//! - [`context`]：实现 `CtxBackend`（凭据、文件、指标、原始记录、通知）；
+//! - [`http`]：实现 `AsyncHost`（白名单、Cookie、固定 CA）；
+//! - [`ws`]：实现 `ctx.ws.*` / `ctx.live.*`（WebSocket 长连接与实时订阅）；
+//! - [`invoker`]：实现 `PluginInvoker` + `PluginDetailStore`；
+//! - [`web`]、[`widgets`]：网页入口、受控网络与卡片。
+
+pub mod context;
+pub mod http;
+mod http_codec;
+pub mod invoker;
+pub mod proxy;
+pub mod repository;
+#[cfg(test)]
+mod repository_tests;
+pub mod session;
+pub mod trust;
+pub mod web;
+pub mod widgets;
+pub mod worker;
+pub mod ws;
+
+use crate::platform::files;
+use lifeboard_core::db::Db;
+use lifeboard_core::platform::plugin::{PendingPlugin, PluginInvoker, PluginSummary};
+use lifeboard_core::platform::{SecretCodec, SettingsStore};
+use lifeboard_core::plugins::lifecycle::PluginRuntimePolicy;
+use lifeboard_core::plugins::package::{MetricSpec, PluginPackage};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use trust::PluginTrustStore;
+use worker::RuntimeWorker;
+
+/// 一个可加载的已信任插件快照。
+#[derive(Clone)]
+pub struct LoadedPlugin {
+    pub plugin_id: String,
+    pub display_name: String,
+    pub package_name: String,
+    pub version_name: String,
+    pub archive_name: String,
+    pub trusted: bool,
+    pub needs_login: bool,
+    pub metrics: Vec<MetricSpec>,
+    pub package: Arc<PluginPackage>,
+}
+
+impl LoadedPlugin {
+    pub fn summary(&self) -> PluginSummary {
+        PluginSummary {
+            plugin_id: self.plugin_id.clone(),
+            display_name: self.display_name.clone(),
+            package_name: self.package_name.clone(),
+            version_name: self.version_name.clone(),
+            archive_name: self.archive_name.clone(),
+            metric_count: self.metrics.len() as i64,
+            trusted: self.trusted,
+            signature_hashes: self.package_info().signature_hashes,
+            needs_login: self.needs_login,
+        }
+    }
+
+    pub fn package_info(&self) -> trust::PackageInfo {
+        package_info_of(&self.package, self.archive_name.clone())
+    }
+
+    pub fn metric_keys(&self) -> Vec<String> {
+        self.metrics.iter().map(|item| item.metric_key.clone()).collect()
+    }
+}
+
+/// 盘面快照。
+#[derive(Default)]
+pub struct RegistryState {
+    pub installed: Vec<LoadedPlugin>,
+    pub pending: Vec<PendingPlugin>,
+    pub broken: Vec<PendingPlugin>,
+    pub revoked: HashSet<String>,
+    pub initialized: bool,
+}
+
+/// 一次冲突安装的暂存文件。
+pub struct StagedConflict {
+    pub path: PathBuf,
+    pub target_name: String,
+}
+
+/// 桌面插件盘面：仓库、运行时缓存、信任与数据库共用一份。
+pub struct PluginRegistry {
+    db: Arc<Db>,
+    secret: Arc<dyn SecretCodec>,
+    settings: Arc<dyn SettingsStore>,
+    trust: PluginTrustStore,
+    state: Mutex<RegistryState>,
+    workers: Mutex<HashMap<String, Arc<RuntimeWorker>>>,
+    staged: Mutex<Option<StagedConflict>>,
+    sessions: Arc<session::SessionHub>,
+    /// 插件调用器（装配后注入，弱引用避免 registry ↔ invoker 强循环）。
+    ///
+    /// `ctx.backfill` 需要它逐日调 `fetch`；由 `core_host` 在装配时把
+    /// 同一个 `DesktopInvoker` 注册进来。
+    invoker: Mutex<Option<std::sync::Weak<dyn PluginInvoker>>>,
+}
+
+impl PluginRegistry {
+    pub fn new(
+        db: Arc<Db>,
+        settings: Arc<dyn SettingsStore>,
+        secret: Arc<dyn SecretCodec>,
+    ) -> Arc<Self> {
+        // 会话中心反过来要拿 registry 起插件线程，用 Weak 打断循环引用
+        let trust = PluginTrustStore::new(settings.clone());
+        Arc::new_cyclic(|weak| Self {
+            db,
+            secret,
+            settings,
+            trust,
+            state: Mutex::new(RegistryState::default()),
+            workers: Mutex::new(HashMap::new()),
+            staged: Mutex::new(None),
+            sessions: session::SessionHub::new(weak.clone()),
+            invoker: Mutex::new(None),
+        })
+    }
+
+    /// 装配插件调用器；重复调用以最后一次为准。
+    pub fn set_invoker(&self, invoker: &Arc<dyn PluginInvoker>) {
+        if let Ok(mut slot) = self.invoker.lock() {
+            *slot = Some(Arc::downgrade(invoker));
+        }
+    }
+
+    /// 供 `ctx.backfill` 使用的调用器；未装配时返回 `None`。
+    pub fn invoker_arc(&self) -> Option<Arc<dyn PluginInvoker>> {
+        self.invoker
+            .lock()
+            .ok()
+            .and_then(|slot| slot.as_ref().and_then(|weak| weak.upgrade()))
+    }
+
+    /// 插件会话中心：详情页绑定求值与 `ctx.session.emit` 的落点。
+    pub fn sessions(&self) -> Arc<session::SessionHub> {
+        self.sessions.clone()
+    }
+
+    pub fn db(&self) -> &Arc<Db> {
+        &self.db
+    }
+
+    pub fn trust(&self) -> &PluginTrustStore {
+        &self.trust
+    }
+
+    pub fn lock_state(&self) -> std::sync::MutexGuard<'_, RegistryState> {
+        self.state.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    pub fn set_staged(&self, staged: Option<StagedConflict>) {
+        if let Ok(mut guard) = self.staged.lock() {
+            *guard = staged;
+        }
+    }
+
+    pub fn take_staged(&self) -> Option<StagedConflict> {
+        self.staged
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take())
+    }
+
+    /// 已加载插件；首次访问自动扫描一次。
+    pub fn installed(&self) -> Vec<LoadedPlugin> {
+        if !self.lock_state().initialized {
+            return self.refresh();
+        }
+        self.lock_state().installed.clone()
+    }
+
+    pub fn pending(&self) -> Vec<PendingPlugin> {
+        if !self.lock_state().initialized {
+            self.refresh();
+        }
+        self.lock_state().pending.clone()
+    }
+
+    pub fn broken(&self) -> Vec<PendingPlugin> {
+        if !self.lock_state().initialized {
+            self.refresh();
+        }
+        self.lock_state().broken.clone()
+    }
+
+    pub fn find(&self, plugin_id: &str) -> Option<LoadedPlugin> {
+        self.installed()
+            .into_iter()
+            .find(|item| item.plugin_id == plugin_id)
+    }
+
+    /// 取（必要时创建）插件运行时。
+    pub fn worker_for(&self, plugin_id: &str) -> Result<Arc<RuntimeWorker>, String> {
+        if let Some(existing) = self
+            .workers
+            .lock()
+            .ok()
+            .and_then(|guard| guard.get(plugin_id).cloned())
+        {
+            return Ok(existing);
+        }
+        let entry = self
+            .find(plugin_id)
+            .ok_or_else(|| format!("插件 {plugin_id} 未加载"))?;
+        if !entry.trusted {
+            return Err(format!("插件 {plugin_id} 已停止使用"));
+        }
+
+        let collect_date = Arc::new(Mutex::new(String::new()));
+        // HTTP 与 WS 共用同一份钉扎 CA：`trustCa` 装一次，两边都生效。
+        let pinned_ca = Arc::new(Mutex::new(None));
+        let ws_hub = ws::WsHub::new(plugin_id, pinned_ca.clone());
+        let backend = Box::new(context::HostContext::new(
+            self.db.clone(),
+            self.secret.clone(),
+            plugin_id.to_string(),
+            collect_date.clone(),
+            ws_hub.clone(),
+            self.sessions.clone(),
+            self.invoker_arc(),
+        ));
+        let async_host = Box::new(http::ReqwestHost::new(
+            entry.package.clone(),
+            pinned_ca,
+            ws_hub,
+            proxy::ProxyPolicy::new(self.settings.clone()),
+        ));
+        let policy = PluginRuntimePolicy::declared(entry.package.manifest.lifecycle);
+        let worker = RuntimeWorker::start(
+            entry.package.clone(),
+            backend,
+            Some(async_host),
+            policy,
+            collect_date,
+        )?;
+
+        let mut guard = self.workers.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(existing) = guard.get(plugin_id).cloned() {
+            return Ok(existing);
+        }
+        guard.insert(plugin_id.to_string(), worker.clone());
+        Ok(worker)
+    }
+
+    pub fn drop_worker(&self, plugin_id: &str) {
+        let worker = self
+            .workers
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.remove(plugin_id));
+        if let Some(worker) = worker {
+            worker.shutdown();
+        }
+    }
+
+    pub fn shutdown_all(&self) {
+        let workers: Vec<(String, Arc<RuntimeWorker>)> = self
+            .workers
+            .lock()
+            .map(|mut guard| guard.drain().collect())
+            .unwrap_or_default();
+        for (_, worker) in workers {
+            worker.shutdown();
+        }
+    }
+
+    /// 插件私有数据目录。
+    pub fn data_dir(&self, plugin_id: &str) -> Result<PathBuf, String> {
+        files::plugin_data_dir(plugin_id)
+    }
+}
+
+/// 由一个包构造身份信息；JS 插件的「签名」是内容哈希（大写）。
+pub fn package_info_of(package: &PluginPackage, _archive_name: String) -> trust::PackageInfo {
+    let hash = package.content_hash.to_uppercase();
+    trust::PackageInfo {
+        package_name: package.manifest.id.clone(),
+        version_code: package.manifest.version_code,
+        version_name: package.manifest.version.clone(),
+        signature_hashes: if hash.is_empty() { Vec::new() } else { vec![hash] },
+        signed: !package.content_hash.is_empty(),
+        content_addressed: true,
+    }
+}

@@ -1034,6 +1034,24 @@ const mockRuleApps: RuleAppDto[] = [
   { key: 'C:\\Program Files\\Demo\\Demo.exe', label: '示例程序', detail: 'C:\\Program Files\\Demo\\Demo.exe' },
 ]
 
+/** 原始流水假数据（1.2）：浏览器调试下固定两条，清空后为空 */
+let mockNoticeRaws = [
+  {
+    packageName: 'com.demo.chat',
+    title: '打卡成功',
+    text: '今日已完成学习打卡',
+    matchedSources: '手动打卡',
+    postedAt: Date.now() - 60_000,
+  },
+  {
+    packageName: 'com.demo.chat',
+    title: '提醒',
+    text: '喝水时间到',
+    matchedSources: '',
+    postedAt: Date.now() - 120_000,
+  },
+]
+
 function mockRulesPage() {
   return {
     listenerEnabled: false,
@@ -1167,6 +1185,8 @@ const mockBridge: NativeBridge = {
       case 'app.tasks':
         // 浏览器调试没有真实后台任务：给空列表，指示环保持静止
         return { tasks: [] }
+      case 'app.task.cancel':
+        return { ok: false }
       case 'rules.page':
         return mockRulesPage()
       case 'trend.page': {
@@ -1310,6 +1330,33 @@ const mockBridge: NativeBridge = {
         })
         return { ok: true, message: `已新建数据源「${name.trim()}」` }
       }
+      case 'notice.debug.page':
+        return {
+          listenerEnabled: false,
+          accessibilityEnabled: false,
+          raws: mockNoticeRaws,
+        }
+      case 'notice.raw.clear':
+        mockNoticeRaws = []
+        return true
+      case 'notice.match.test': {
+        const { packageName, content } = params as { packageName: string; content: string }
+        if (!packageName) {
+          return { packageName, content, matchedSources: [], message: '先选择要测试的应用' }
+        }
+        // 模拟环境：有内容就算命中手动打卡，便于验证交互；真实判定由宿主完成
+        const hits = content.trim() ? ['手动打卡'] : []
+        return {
+          packageName,
+          content,
+          matchedSources: hits,
+          message: hits.length
+            ? `命中 ${hits.length} 条规则`
+            : '没有命中：检查关键词、否定词或时段是否拦住了',
+        }
+      }
+      case 'app.ipc.debug':
+        return { available: false, lines: [] }
       case 'settings.get': {
         const key = (params as { key?: string } | undefined)?.key
         if (key === 'theme_mode') return 'SYSTEM'
@@ -2136,12 +2183,19 @@ const desktopBridge: NativeBridge = {
 }
 
 interface AndroidNative {
-  /** 由 `@JavascriptInterface` 注入：id 用于把异步结果对上号 */
-  call: (id: string, method: string, paramsJson: string) => void
+  /**
+   * 由 `@JavascriptInterface` 注入。
+   *
+   * `token` 是主页面加载时宿主注入的一次性令牌（见 1.6 访问控制）：
+   * 插件 iframe 读不到父页面的令牌，外部页面导航后令牌作废。
+   */
+  call: (token: string, id: string, method: string, paramsJson: string) => void
 }
 
 type AndroidWindow = Window & {
   lifeboardNative?: AndroidNative
+  /** 主页面加载时由宿主注入；iframe 与外部页面拿不到 */
+  __lifeboardBridgeToken?: string
   /** 安卓壳回推结果的入口 */
   __lifeboardResolve?: (id: string, response: string) => void
 }
@@ -2177,6 +2231,23 @@ function ensureAndroidChannel() {
 }
 
 /**
+ * 等待宿主注入主页面令牌（1.6）。
+ *
+ * 页面脚本理论上晚于 `onPageStarted` 注入，但两者都是异步的；首屏的几个
+ * `settings.get` 可能抢在注入之前。这里短暂重试而不是直接失败，避免
+ * 「偶发白屏/主题没生效」。超过约 500ms 仍没有令牌就明确报错。
+ */
+async function androidBridgeToken(): Promise<string> {
+  const target = window as AndroidWindow
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const token = target.__lifeboardBridgeToken
+    if (token) return token
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+  throw new Error('安卓桥未授权：缺少主页面令牌')
+}
+
+/**
  * 安卓壳（M3）的桥。
  *
  * `@JavascriptInterface` 的方法只能同步返回，而宿主侧是挂起函数，
@@ -2184,17 +2255,18 @@ function ensureAndroidChannel() {
  * 响应体与桌面壳完全一致，前端不需要知道自己在哪个壳里。
  */
 const androidBridge: NativeBridge = {
-  call(method: string, params?: unknown): Promise<unknown> {
+  async call(method: string, params?: unknown): Promise<unknown> {
+    const target = androidNativeOf(window)
+    if (!target) {
+      throw new Error('安卓桥未注入：window.lifeboardNative 不存在')
+    }
+    // 令牌由宿主逐次校验；iframe / 外部页面拿不到，调用会被拒
+    const token = await androidBridgeToken()
     return new Promise((resolve, reject) => {
-      const target = androidNativeOf(window)
-      if (!target) {
-        reject(new Error('安卓桥未注入：window.lifeboardNative 不存在'))
-        return
-      }
       ensureAndroidChannel()
       const id = String(++callSeq)
       pendingCalls.set(id, { resolve, reject })
-      target.call(id, method, JSON.stringify(params ?? null))
+      target.call(token, id, method, JSON.stringify(params ?? null))
     })
   },
 

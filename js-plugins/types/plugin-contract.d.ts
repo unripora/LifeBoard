@@ -234,7 +234,19 @@ export type ChartSpec =
           series?: Array<{ name: string; points: ChartPoint[] }>;
       }
     | { kind: 'bar'; bars: ChartPoint[]; unit?: string; /** 高亮第几根（如「今天」），-1 表示都不高亮 */ highlightIndex?: number }
-    | { kind: 'progressRing'; /** 0..1，越界由宿主收敛 */ fraction: number; centerText: string; subtitle?: string };
+    | { kind: 'progressRing'; /** 0..1，越界由宿主收敛 */ fraction: number; centerText: string; subtitle?: string }
+    | {
+          /**
+           * 构成条：按类别拆时长（如睡眠深/浅/REM/清醒），画成一条水平堆叠条。
+           *
+           * 和 `bar` 的区别是「各段加起来等于整体」——用柱状图并排放会让人误以为
+           * 每一段都是独立的量。`minutes` 为 0 的段宿主会跳过。
+           */
+          kind: 'stage';
+          stages: Array<{ label: string; minutes: number }>;
+          /** 总计文案，不给时宿主按各段之和自动生成 */
+          totalText?: string;
+      };
 
 /** 间距档位。宿主按设计系统映射到具体 dp，插件不能写像素。 */
 export type Spacing = 'none' | 'compact' | 'normal' | 'loose';

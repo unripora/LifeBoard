@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -22,16 +23,19 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import com.lifeboard.app.platform.AndroidAppIconProvider
+import com.lifeboard.app.platform.AndroidCapabilities
 import com.lifeboard.app.platform.AndroidTextFileExporter
+import com.lifeboard.app.platform.BridgeAccessGuard
+import com.lifeboard.app.rust.PluginWebRuntime
+import com.lifeboard.app.rust.RustCoreRuntime
 import com.lifeboard.server.platform.AndroidNotifier
+import com.lifeboard.server.platform.AndroidIpcDebugBackend
 import com.lifeboard.server.platform.AndroidPlatformDependencies
 import com.lifeboard.shared.bridge.ApplicationBridge
 import com.lifeboard.shared.bridge.BridgeContract
 import com.lifeboard.shared.bridge.BridgeJson
-import com.lifeboard.shared.plugin.fs.AndroidPluginFileSystem
-import com.lifeboard.shared.plugin.web.SharedPluginWebBackend
+import com.lifeboard.shared.platform.FilePicker
 import com.lifeboard.shared.proxy.PluginProxyServer
-import com.lifeboard.shared.proxy.PluginProxyStore
 import com.lifeboard.shared.service.ApplicationServices
 import com.lifeboard.shared.web.WebAssetPath
 import kotlinx.coroutines.Dispatchers
@@ -41,7 +45,6 @@ import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import java.io.File
 
 /**
  * 安卓 Web 外壳（M3）：一个 `WebView` 承载全部界面。
@@ -69,6 +72,14 @@ class WebShellActivity : ComponentActivity() {
     private var bridge: ApplicationBridge? = null
 
     /**
+     * 本次进程是否走 Rust 核心（Phase 6.2b 灰度）。
+     *
+     * 只有 `ui_core = rust` 且 `.so` 成功加载与建库时才为 true；否则维持
+     * Kotlin 桥。Kotlin 侧服务仍会装配，作为回退与事件/通知链路。
+     */
+    private var rustCoreEnabled = false
+
+    /**
      * 通知点击要求跳转的路由（M9）。
      *
      * 点击发生在 Activity 层，而 WebView 可能还没加载完，直接 `evaluateJavascript`
@@ -79,6 +90,35 @@ class WebShellActivity : ComponentActivity() {
 
     /** 文件选择器回调挂点：`registerForActivityResult` 必须在 RESUMED 之前注册 */
     private var pendingPickCallback: ((Uri?) -> Unit)? = null
+
+    /**
+     * 本 Activity 的文件选择器。Rust 核心在无界面进程也能启动，因此选择器
+     * 只能在界面可见期间绑定给核心（见 [RustCoreRuntime.bindFilePicker]）。
+     */
+    private var filePickerRef: FilePicker? = null
+
+    /**
+     * 能力快照（D10）。
+     *
+     * 权限类判定要查系统服务，放在 IO 线程算一次缓存；页面加载前注入
+     * `window.__lifeboardCapabilities`，同时给前端留一个同步读取入口
+     * （注入与脚本执行存在时序竞态，同步入口兜底）。
+     */
+    @Volatile
+    private var capabilitiesJson: String? = null
+
+    /**
+     * 主页面令牌（1.6）。
+     *
+     * 只在入口页加载时生成并注入主 frame；插件 iframe 与外部页面拿不到，
+     * 桥调用会被 [BridgeAccessGuard] 拒绝。顶层文档不可信时同步作废。
+     */
+    @Volatile
+    private var bridgeToken: String? = null
+
+    /** 当前顶层文档是否为本应用入口页；与令牌一起构成桥的放行条件 */
+    @Volatile
+    private var documentTrusted = false
 
     private val pickDocument =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -113,7 +153,16 @@ class WebShellActivity : ComponentActivity() {
             appIcon = AndroidAppIconProvider(this),
             textExporter = AndroidTextFileExporter(this),
         )
-        val fileSystem = AndroidPluginFileSystem(filesDir)
+        filePickerRef = deps.filePicker
+        // 网页后端与代理配置走进程级单例：Application（含 Worker 拉起的进程）
+        // 与 Activity 必须共用同一份 CookieJar 与白名单，否则插件登录态会在
+        // `http.fetch` 与本地代理端口之间割裂。
+        val proxyStore = PluginWebRuntime.proxyStore(this)
+        val webBackend = PluginWebRuntime.backend(this, deps.plugins)
+        // 默认 Rust 核心（Phase 8.6）。应用启动时已尝试过一次；这里调用是幂等的，
+        // 显式 `ui_core=kotlin` 或核心启动失败时自动回落 Kotlin 桥。
+        rustCoreEnabled = UiCorePreference.isRust(deps.settings) &&
+            RustCoreRuntime.ensureStarted(this, deps)
         // 插件通知（`plugin:<id>`）点击后直达详情页（M9）。与 Compose 壳注册
         // 的是同一个契约方法；「打开哪个页面」仍由这个回调决定
         (deps.notifier as? AndroidNotifier)?.setOnNotificationClick { payload ->
@@ -121,13 +170,6 @@ class WebShellActivity : ComponentActivity() {
         }
         // 冷启动时通知带来的 payload：onCreate 之后没有 onNewIntent，必须这里读
         handleNotificationIntent(intent)
-        // 代理配置放 filesDir：随应用卸载清除；插件包根目录只放包
-        val proxyStore = PluginProxyStore(File(filesDir, "plugin-proxy.json"))
-        val webBackend = SharedPluginWebBackend(
-            plugins = deps.plugins,
-            fileSystem = fileSystem,
-            allowlistOverride = proxyStore::allowlistOverride,
-        )
         val services = ApplicationServices(
             settings = deps.settings,
             info = deps.appInfo,
@@ -157,6 +199,8 @@ class WebShellActivity : ComponentActivity() {
             screenTime = deps.screenTime,
             // 提醒自检页（S5）
             remind = deps.remind,
+            // IPC 双通道自检（1.2）：Web 调试页与 Compose 调试页共用同一份动作
+            ipcDebug = AndroidIpcDebugBackend(this),
         )
         val proxy = PluginProxyServer(webBackend, proxyStore)
         bridge = ApplicationBridge(services, proxy = proxy)
@@ -234,7 +278,14 @@ class WebShellActivity : ComponentActivity() {
             },
         )
 
-        web.loadUrl(START_URL)
+        // 冷启动就带通知 payload 时，直接把目标路由写进首屏 URL。
+        // `onPageFinished` 早于 React 挂载 `app.navigate` 监听，走事件会丢；
+        // hash 路由在首屏加载时即生效，不依赖监听注册先后。
+        val startUrl = pendingRoute?.let { route ->
+            pendingRoute = null
+            "$START_URL#$route"
+        } ?: START_URL
+        web.loadUrl(startUrl)
     }
 
     /**
@@ -281,12 +332,13 @@ class WebShellActivity : ComponentActivity() {
         val route = pendingRoute ?: return
         pendingRoute = null
         val view = webView ?: return
-        val payload = buildJsonObject { put("route", JsonPrimitive(route)) }.toString()
+        // 必须直接传 JSON 对象字面量：前端 `app.navigate` 处理器按对象取 `route` 字段，
+        // 若这里再经 String 序列化一次，页面收到的是一段字符串，字段取不到，跳转静默失效。
+        val payloadLiteral = buildJsonObject { put("route", JsonPrimitive(route)) }.toString()
         val nameLiteral = BridgeJson.encodeToString(
             String.serializer(),
             BridgeContract.EVENT_APP_NAVIGATE,
         )
-        val payloadLiteral = BridgeJson.encodeToString(String.serializer(), payload)
         view.evaluateJavascript(
             "window.__lifeboardEmit && window.__lifeboardEmit($nameLiteral,$payloadLiteral)",
             null,
@@ -303,16 +355,50 @@ class WebShellActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        // 解绑选择器：核心是进程级单例，不能长期持有已不可见的 Activity
+        RustCoreRuntime.bindFilePicker(null)
         webView?.onPause()
         super.onPause()
     }
 
     override fun onResume() {
         super.onResume()
+        // 只有界面可见时才允许插件安装弹系统选择器
+        RustCoreRuntime.bindFilePicker(filePickerRef)
         webView?.onResume()
+        // 从系统设置授权回来时重算并覆盖注入值（D10：返回后刷新快照）
+        refreshCapabilities()
+    }
+
+    /** IO 线程重算快照，算完把最新值推给页面（页面可能还没加载完，注入会在 onPageStarted 再做一次） */
+    private fun refreshCapabilities() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val snapshot = AndroidCapabilities.snapshotJson(
+                this@WebShellActivity,
+                BuildConfig.VERSION_NAME,
+            )
+            capabilitiesJson = snapshot
+            withContext(Dispatchers.Main) { injectCapabilities(webView) }
+        }
+    }
+
+    private fun injectCapabilities(view: WebView?) {
+        val snapshot = capabilitiesJson ?: return
+        val literal = BridgeJson.encodeToString(String.serializer(), snapshot)
+        view?.evaluateJavascript("window.__lifeboardCapabilities = $literal;", null)
+    }
+
+    /** 只注入主 frame：插件 iframe 是不透明 origin，读不到父页面这个变量 */
+    private fun injectBridgeToken(view: WebView?) {
+        val token = bridgeToken ?: return
+        val literal = BridgeJson.encodeToString(String.serializer(), token)
+        view?.evaluateJavascript("window.__lifeboardBridgeToken = $literal;", null)
     }
 
     override fun onDestroy() {
+        // 桥的放行材料先作废，再停代理与销毁 WebView
+        bridgeToken = null
+        documentTrusted = false
         // 先停代理再销毁 WebView：端口线程可能正在等插件 fetch 返回
         runCatching { bridge?.proxy?.stop() }
         // 先摘掉 JS 接口再销毁：晚于 destroy 摘会有一小段时间
@@ -331,20 +417,67 @@ class WebShellActivity : ComponentActivity() {
      * 只有 `call`：返回值通过 `window.__lifeboardResolve(id, response)` 异步送回
      * （`@JavascriptInterface` 方法跑在 WebView 的 JavaBridge 线程上，
      * 又因为业务是挂起函数，不能同步返回）。
+     *
+     * ## 访问控制（1.6）
+     *
+     * `addJavascriptInterface` 对所有 frame 可见，插件 iframe / `srcdoc` 也能拿到
+     * 这个对象。所以每次调用都必须带上主页面令牌；令牌缺失、不匹配或顶层文档
+     * 不可信都返回 `ACCESS_DENIED`——拒绝也要回包，否则前端 Promise 会一直挂着。
      */
     private inner class JsBridge {
 
         @JavascriptInterface
-        fun call(id: String, method: String, paramsJson: String?) {
+        fun call(token: String?, id: String, method: String, paramsJson: String?) {
             val application = bridge ?: return
+            val allowed = BridgeAccessGuard.accepts(
+                provided = token,
+                expected = bridgeToken,
+                trustedDocument = documentTrusted,
+            )
+            if (!allowed) {
+                lifecycleScope.launch {
+                    withContext(Dispatchers.Main) { deliver(id, ACCESS_DENIED_RESPONSE) }
+                }
+                return
+            }
             val scope = lifecycleScope
             scope.launch {
-                val params = parseParams(paramsJson)
-                val response = application.handle(method, params)
+                // `plugin.proxy.*` 固定走 Kotlin（代理监听与持久化在 Kotlin）；
+                // 另一组是 Rust 侧尚未实现的业务方法（见 KOTLIN_FALLBACK_METHODS），
+                // 在补齐前继续由 Kotlin 实现承载，避免切默认后界面读数退化。
+                val useRust = rustCoreEnabled &&
+                    !method.startsWith("plugin.proxy.") &&
+                    method !in KOTLIN_FALLBACK_METHODS
+                val response = if (useRust) {
+                    // 同步 FFI 会回调平台能力（含 runBlocking 的 suspend 写入），
+                    // 必须离开主线程，否则等待 WorkManager/系统服务时卡 UI
+                    withContext(Dispatchers.IO) {
+                        RustCoreRuntime.call(method, paramsJson)
+                    } ?: CORE_UNAVAILABLE_RESPONSE
+                } else {
+                    application.handle(method, parseParams(paramsJson))
+                }
                 withContext(Dispatchers.Main) {
                     deliver(id, response)
                 }
             }
+        }
+
+        /**
+         * 能力快照的同步入口（D10）。
+         *
+         * 跑在 WebView 的 JavaBridge 线程，不是主线程，算一次即可；
+         * 有缓存就直接返回，保证页面首屏读到的与注入值一致。
+         */
+        @JavascriptInterface
+        fun capabilities(): String {
+            capabilitiesJson?.let { return it }
+            val snapshot = AndroidCapabilities.snapshotJson(
+                this@WebShellActivity,
+                BuildConfig.VERSION_NAME,
+            )
+            capabilitiesJson = snapshot
+            return snapshot
         }
 
         private fun parseParams(json: String?): JsonElement? {
@@ -370,6 +503,39 @@ class WebShellActivity : ComponentActivity() {
      * 只处理这个 host，其它请求（比如插件自己发起的）原样放行。
      */
     private inner class AssetClient : WebViewClient() {
+
+        override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+            super.onPageStarted(view, url, favicon)
+            // 每次导航都重置就绪标记；只有入口页才是可信文档
+            if (url?.contains("/index.html") == true) {
+                pageReady = false
+                documentTrusted = true
+                bridgeToken = BridgeAccessGuard.newToken()
+                injectBridgeToken(view)
+                injectCapabilities(view)
+            } else {
+                // 任何非入口页（含外部导航）：令牌立即作废，主 frame 也不再可信
+                pageReady = false
+                documentTrusted = false
+                bridgeToken = null
+            }
+        }
+
+        /**
+         * 外部导航一律拦住（1.6）。
+         *
+         * WebView 是应用界面，不是浏览器：把 `lifeboardNative` 暴露给任意外站页面
+         * 就是在给远程页面开放本地业务桥。插件 iframe 没有
+         * `allow-top-navigation`，本项目也没有「打开外链」的产品需求。
+         */
+        override fun shouldOverrideUrlLoading(
+            view: WebView?,
+            request: WebResourceRequest,
+        ): Boolean {
+            if (!request.isForMainFrame) return false
+            if (request.url.host == HOST) return false
+            return true
+        }
 
         override fun onPageFinished(view: WebView?, url: String?) {
             super.onPageFinished(view, url)
@@ -433,7 +599,42 @@ class WebShellActivity : ComponentActivity() {
         const val START_URL = "https://$HOST/index.html"
         const val JS_OBJECT = "lifeboardNative"
 
+        /**
+         * Rust 核心仍是占位实现、暂由 Kotlin 承载的方法（2026-12-01 切默认时登记）。
+         *
+         * 这些方法要么依赖尚未接入的平台回调（图标/系统权限/日志导出/后台任务），
+         * 要么业务计算还没迁完（面板总览与图表）。方法名在补齐 Rust 实现后逐个删除，
+         * 不做整组前缀回退，避免掩盖新迁移的缺口。
+         */
+        val KOTLIN_FALLBACK_METHODS = setOf(
+            "panel.overview",
+            "panel.metric.sources",
+            "panel.chart.data",
+            "panel.chart.sources",
+            "trend.page",
+            "remind.status",
+            "remind.test",
+            "app.icon",
+            "app.native.status",
+            "app.native.open",
+            "panel.sourceHealth.open",
+            "log.export",
+            "app.ipc.debug",
+            // 「app.tasks」已不再回退：Rust Core 侧已有真实任务表（插件回补等），
+            // 继续走 Kotlin 会让任务环永远读不到这些任务。
+        )
+
         /** 插件通知 payload 前缀，与 `JsPluginContextBridge` 的 `plugin:<id>` 对应 */
         const val PLUGIN_PAYLOAD_PREFIX = "plugin:"
+
+        /** 桥越权调用的回包：信封与业务失败一致，前端按普通错误展示 */
+        const val ACCESS_DENIED_RESPONSE =
+            "{\"ok\":false,\"error\":{\"code\":\"ACCESS_DENIED\"," +
+                "\"message\":\"仅允许主页面调用宿主桥\"}}"
+
+        /** Rust 核心已启用但单次调用拿不到句柄（理论上只在释放瞬间出现） */
+        const val CORE_UNAVAILABLE_RESPONSE =
+            "{\"ok\":false,\"error\":{\"code\":\"CORE_UNAVAILABLE\"," +
+                "\"message\":\"Rust 核心不可用\"}}"
     }
 }

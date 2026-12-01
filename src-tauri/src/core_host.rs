@@ -1,0 +1,322 @@
+//! 桌面同进程 Rust 核心（Phase 8.6）。
+//!
+//! 桌面只有这一条核心路径：不启动任何子进程，`bridge_call` 直接调 [`Dispatcher`]；
+//! 插件宿主、代理、DPAPI、文件选择等宿主能力由 `platform` / `plugins` 注入。
+//! 设置沿用 Kotlin 的 `java.util.prefs`，切换后既有偏好与插件信任不丢失。
+
+use crate::platform::dialog::BlockingFilePicker;
+use crate::platform::prefs::PrefsSettingsStore;
+use crate::platform::secret::DpapiCodec;
+use crate::plugins::invoker::DesktopInvoker;
+use crate::plugins::repository::PluginRepository;
+use crate::plugins::web::DesktopWeb;
+use crate::plugins::widgets::DesktopWidgets;
+use crate::plugins::PluginRegistry;
+use crate::proxy_host::build_proxy;
+use lifeboard_core::bridge::methods::register_all;
+use lifeboard_core::bridge::Dispatcher;
+use lifeboard_core::db::Db;
+use lifeboard_core::platform::plugin::{FilePicker, PluginDetailStore, PluginInvoker};
+use lifeboard_core::platform::{
+    CaptureBackend, CollectionBackend, RefreshInterval, SettingsStore,
+};
+use lifeboard_core::services::AppServices;
+use serde_json::Value;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// 同进程核心句柄。装配后只读，可被多个 `spawn_blocking` 并发调用。
+pub struct CoreHost {
+    dispatcher: Dispatcher,
+    /// 装配了插件宿主时持有盘面，进程退出时统一关闭插件线程。
+    registry: Option<Arc<PluginRegistry>>,
+}
+
+impl CoreHost {
+    /// 派发一次桥调用，永远返回 `{ok,result|error}` 信封。
+    pub fn call(&self, method: &str, params: Option<&Value>) -> Value {
+        self.dispatcher.dispatch(method, params)
+    }
+}
+
+impl Drop for CoreHost {
+    fn drop(&mut self) {
+        if let Some(registry) = &self.registry {
+            registry.shutdown_all();
+        }
+    }
+}
+
+/// 壳侧共享状态：唯一的核心句柄，装配后由命令层并发读取。
+#[derive(Default)]
+pub struct HostState {
+    pub host: Mutex<Option<Arc<CoreHost>>>,
+    pub ready: AtomicBool,
+}
+
+impl HostState {
+    pub fn current(&self) -> Option<Arc<CoreHost>> {
+        self.host.lock().ok().and_then(|guard| guard.clone())
+    }
+
+    pub fn replace(&self, host: Arc<CoreHost>) {
+        if let Ok(mut guard) = self.host.lock() {
+            *guard = Some(host);
+        }
+        self.ready
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn clear(&self) {
+        if let Ok(mut guard) = self.host.lock() {
+            *guard = None;
+        }
+        self.ready
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// 数据库位置，与 Kotlin 桌面一致：`%USERPROFILE%\.lifeboard\lifeboard.db`。
+pub fn db_path() -> PathBuf {
+    lifeboard_dir().join("lifeboard.db")
+}
+
+fn lifeboard_dir() -> PathBuf {
+    std::env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".lifeboard")
+}
+
+/// 打开真实数据库并装配全部 86 个桥方法。
+///
+/// 失败原因直接透传：单写者冲突、迁移失败、目录不可写都要让壳层看见，
+/// 不能静默回退到「空核心」。
+pub fn open() -> Result<Arc<CoreHost>, String> {
+    let settings: Arc<dyn SettingsStore> = Arc::new(PrefsSettingsStore::open()?);
+    let host = Arc::new(open_impl(db_path(), settings.clone(), true)?);
+    spawn_auto_refresh(host.clone(), settings);
+    Ok(host)
+}
+
+/// 自动刷新：按 `collect_interval` 周期重新判定当日任务完成状态。
+///
+/// 与 Kotlin `DesktopCollectionBackend` 等价——它不是「从系统读数据」，而是
+/// 按周期重算达成状态并落库。定时器活在进程内，应用关闭即停止。
+/// 周期变化由 `JsonCollectionBackend::set_interval` 写入设置，这里每 60 秒重读一次，
+/// 不需要跨线程信号。
+fn spawn_auto_refresh(host: Arc<CoreHost>, settings: Arc<dyn SettingsStore>) {
+    let _ = std::thread::Builder::new()
+        .name("lifeboard-auto-refresh".to_string())
+        .spawn(move || {
+            let mut last = std::time::Instant::now();
+            loop {
+                std::thread::sleep(Duration::from_secs(60));
+                let interval = RefreshInterval::from_name(&settings.get(COLLECT_INTERVAL_KEY))
+                    .unwrap_or(RefreshInterval::Off);
+                let minutes = interval_minutes(interval);
+                if minutes == 0 {
+                    continue;
+                }
+                if last.elapsed() >= Duration::from_secs(minutes * 60) {
+                    let _ = host.call("panel.task.reevaluate", None);
+                    last = std::time::Instant::now();
+                }
+            }
+        });
+}
+
+fn interval_minutes(interval: RefreshInterval) -> u64 {
+    match interval {
+        RefreshInterval::Off => 0,
+        RefreshInterval::Min30 => 30,
+        RefreshInterval::Hour1 => 60,
+        RefreshInterval::Hour6 => 360,
+        RefreshInterval::Hour12 => 720,
+        RefreshInterval::Daily => 1440,
+    }
+}
+
+#[cfg(test)]
+fn open_at(db_path: PathBuf, settings: Arc<dyn SettingsStore>) -> Result<CoreHost, String> {
+    open_impl(db_path, settings, false)
+}
+
+/// `assemble` 为真时接入桌面插件宿主与本地代理（阶段 B）。
+fn open_impl(
+    db_path: PathBuf,
+    settings: Arc<dyn SettingsStore>,
+    assemble: bool,
+) -> Result<CoreHost, String> {
+    let db = Arc::new(Db::open(db_path)?);
+    let collection = Arc::new(JsonCollectionBackend::new(settings.clone()));
+
+    let mut services = AppServices::new(db.clone())
+        .with_settings(settings.clone())
+        .with_collection(collection)
+        .with_capture(Arc::new(UnavailableCapture));
+
+    let mut registry = None;
+    if assemble {
+        let plugin_registry =
+            PluginRegistry::new(db.clone(), settings.clone(), Arc::new(DpapiCodec));
+        // 同一个调用器同时服务桥方法与 `ctx.backfill`：回补任务要逐日调 `fetch`，
+        // 用不同实例会各自持有健康度缓存，行为不一致。
+        let invoker: Arc<DesktopInvoker> = Arc::new(DesktopInvoker::new(plugin_registry.clone()));
+        let invoker_arc: Arc<dyn PluginInvoker> = invoker.clone();
+        let detail_arc: Arc<dyn PluginDetailStore> = invoker;
+        plugin_registry.set_invoker(&invoker_arc);
+        services = services
+            .with_file_picker(Arc::new(BlockingFilePicker))
+            .with_plugin_host(Arc::new(PluginRepository::new(plugin_registry.clone())))
+            .with_plugin_invoker(invoker_arc)
+            .with_plugin_detail(detail_arc)
+            .with_plugin_web(Arc::new(DesktopWeb::new(plugin_registry.clone())))
+            .with_plugin_widgets(Arc::new(DesktopWidgets::new(plugin_registry.clone())))
+            .with_plugin_sessions(plugin_registry.sessions())
+            .with_proxy(build_proxy(plugin_registry.clone()));
+        registry = Some(plugin_registry);
+    } else {
+        services = services.with_file_picker(Arc::new(UnavailableFilePicker));
+    }
+
+    let mut dispatcher = Dispatcher::new();
+    register_all(&mut dispatcher, Some(&services));
+    Ok(CoreHost {
+        dispatcher,
+        registry,
+    })
+}
+
+/// 自动刷新周期：持久化到设置；调度器在 [`spawn_auto_refresh`] 中每 60 秒重读。
+pub struct JsonCollectionBackend {
+    settings: Arc<dyn SettingsStore>,
+}
+
+impl JsonCollectionBackend {
+    fn new(settings: Arc<dyn SettingsStore>) -> Self {
+        Self { settings }
+    }
+}
+
+impl CollectionBackend for JsonCollectionBackend {
+    fn supports_auto_refresh(&self) -> bool {
+        true
+    }
+
+    fn current_interval(&self) -> RefreshInterval {
+        let raw = self.settings.get(COLLECT_INTERVAL_KEY);
+        RefreshInterval::from_name(&raw).unwrap_or(RefreshInterval::Off)
+    }
+
+    fn set_interval(&self, interval: RefreshInterval) {
+        self.settings.put(COLLECT_INTERVAL_KEY, interval.name());
+    }
+}
+
+/// 与 Kotlin `DesktopCollectionBackend.KEY_INTERVAL` 保持同名，便于对照排查。
+const COLLECT_INTERVAL_KEY: &str = "collect_interval";
+
+/// 桌面没有系统级读屏开关；如实声明不可用。
+struct UnavailableCapture;
+
+impl CaptureBackend for UnavailableCapture {
+    fn available(&self) -> bool {
+        false
+    }
+
+    fn pause_on_screen_off(&self) -> bool {
+        false
+    }
+
+    fn set_pause_on_screen_off(&self, _value: bool) {}
+}
+
+/// 阶段 A 没有阻塞式文件选择；插件安装会走核心既有的「当前环境不支持」分支。
+struct UnavailableFilePicker;
+
+impl FilePicker for UnavailableFilePicker {
+    fn pick_file(&self) -> Option<String> {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[derive(Default)]
+    struct MemorySettings(Mutex<BTreeMap<String, String>>);
+
+    impl SettingsStore for MemorySettings {
+        fn contains(&self, key: &str) -> bool {
+            self.0.lock().map(|guard| guard.contains_key(key)).unwrap_or(false)
+        }
+
+        fn get(&self, key: &str) -> String {
+            self.0
+                .lock()
+                .ok()
+                .and_then(|guard| guard.get(key).cloned())
+                .unwrap_or_default()
+        }
+
+        fn put(&self, key: &str, value: &str) {
+            if let Ok(mut guard) = self.0.lock() {
+                guard.insert(key.to_string(), value.to_string());
+            }
+        }
+    }
+
+    fn temp_db() -> PathBuf {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "lb-core-host-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir.join("lifeboard.db")
+    }
+
+    #[test]
+    fn 同进程核心装配后可派发基础桥方法() {
+        let path = temp_db();
+        let host = open_at(path.clone(), Arc::new(MemorySettings::default())).expect("装配失败");
+
+        let version = host.call("core.version", None);
+        assert_eq!(version["ok"], true);
+        assert_eq!(version["result"]["schemaVersion"], json!(20));
+
+        let info = host.call("app.info", None);
+        assert_eq!(info["ok"], true);
+        assert_eq!(info["result"]["packageId"], "com.lifeboard.core");
+
+        let list = host.call("panel.list", None);
+        assert_eq!(list["ok"], true, "panel.list 实际：{list}");
+
+        let set = host.call(
+            "settings.set",
+            Some(&json!({ "key": "theme", "value": "dark" })),
+        );
+        assert_eq!(set["ok"], true);
+        let got = host.call("settings.get", Some(&json!({ "key": "theme" })));
+        assert_eq!(got["result"], "dark");
+
+        // 阶段 A 未装配插件宿主：必须返回空列表，而不是连接错误
+        let plugins = host.call("plugin.list", None);
+        assert_eq!(plugins["ok"], true);
+        assert_eq!(plugins["result"]["installed"], json!([]));
+        assert_eq!(plugins["result"]["pending"], json!([]));
+        assert_eq!(plugins["result"]["broken"], json!([]));
+
+        drop(host);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+}

@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import type { ColorPaletteName, ThemeMode } from '../bridge/types'
 import { bridge } from '../bridge'
+import { useCapability } from '../bridge/capabilities'
 import { Card, PageTitle } from '../components/Card'
 import { AboutPanel } from '../components/settings/AboutPanel'
 import { CollectionPanel } from '../components/settings/CollectionPanel'
@@ -33,19 +34,50 @@ type SettingsSubPage = 'root' | 'collection' | 'system' | 'proxy' | 'about' | 'l
 export function SettingsPage() {
   const { mode, palette, setMode, setPalette } = useAppearance()
   const [subPage, setSubPage] = useState<SettingsSubPage>('root')
+  // 只有 Android 保留 Compose 回滚壳；桌面/无头没有这个入口（D10）
+  const rollbackAvailable = useCapability('ui_shell.composeRollback') === 'available'
   // 界面壳偏好（M10）：null 表示还在读；默认 web
   const [uiShell, setUiShell] = useState<string | null>(null)
 
   useEffect(() => {
+    if (!rollbackAvailable) return
     void bridge
       .call('settings.get', { key: 'ui_shell' })
       .then((value) => setUiShell(value ?? 'web'))
       .catch(() => setUiShell('web'))
-  }, [])
+  }, [rollbackAvailable])
 
   async function chooseShell(value: string) {
     await bridge.call('settings.set', { key: 'ui_shell', value })
     setUiShell(value)
+  }
+
+  // 插件采集的出站代理：跟随系统 / 直连 / 手动。
+  // 代理软件关闭后残留的 HTTP_PROXY 环境变量会让采集全部 10061，所以给用户一个显式开关。
+  const [proxyMode, setProxyMode] = useState('system')
+  const [proxyUrl, setProxyUrl] = useState('')
+
+  useEffect(() => {
+    void Promise.all([
+      bridge.call('settings.get', { key: 'proxy_mode' }),
+      bridge.call('settings.get', { key: 'proxy_url' }),
+    ])
+      .then(([mode, url]) => {
+        setProxyMode(mode && mode.trim() ? mode : 'system')
+        setProxyUrl(url ?? '')
+      })
+      .catch(() => {
+        /* 读不到就保持默认：跟随系统 */
+      })
+  }, [])
+
+  async function chooseProxyMode(value: string) {
+    await bridge.call('settings.set', { key: 'proxy_mode', value })
+    setProxyMode(value)
+  }
+
+  async function saveProxyUrl() {
+    await bridge.call('settings.set', { key: 'proxy_url', value: proxyUrl.trim() })
   }
 
   if (subPage === 'collection') return <CollectionPanel onBack={() => setSubPage('root')} />
@@ -87,20 +119,58 @@ export function SettingsPage() {
       </Card>
 
       <Card>
-        <SectionTitle>界面版本</SectionTitle>
+        <SectionTitle>网络代理</SectionTitle>
         <p className="lb-hint">
-          切换后<strong>下次启动</strong>生效，当前窗口不会热切换。Compose 界面保留一个版本用于回滚，
-          稳定后再移除。
+          插件采集数据时的出站代理（桌面端生效）。选择后<strong>下一个请求</strong>即生效，不用重启。
         </p>
         <Chips>
-          <Chip selected={uiShell !== 'compose'} onClick={() => void chooseShell('web')}>
-            Web 界面（推荐）
+          <Chip selected={proxyMode === 'system'} onClick={() => void chooseProxyMode('system')}>
+            跟随系统
           </Chip>
-          <Chip selected={uiShell === 'compose'} onClick={() => void chooseShell('compose')}>
-            Compose 界面（回滚）
+          <Chip selected={proxyMode === 'off'} onClick={() => void chooseProxyMode('off')}>
+            直连
+          </Chip>
+          <Chip selected={proxyMode === 'manual'} onClick={() => void chooseProxyMode('manual')}>
+            手动
           </Chip>
         </Chips>
+        <p className="lb-hint" style={{ marginTop: 8 }}>
+          跟随系统：实时读取 Windows 系统代理，系统代理关闭时直连；直连：忽略系统代理与
+          HTTP_PROXY 环境变量；手动：填写 http://host:port。
+        </p>
+        {proxyMode === 'manual' && (
+          <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+            <input
+              className="lb-input"
+              style={{ flex: 1 }}
+              value={proxyUrl}
+              placeholder="http://127.0.0.1:7890"
+              onChange={(event) => setProxyUrl(event.target.value)}
+            />
+            <button className="lb-btn lb-btn-primary" onClick={() => void saveProxyUrl()}>
+              保存
+            </button>
+          </div>
+        )}
       </Card>
+
+      {rollbackAvailable && (
+        <Card>
+          <SectionTitle>界面版本</SectionTitle>
+          <p className="lb-hint">
+            切换后<strong>下次启动</strong>生效，当前窗口不会热切换。Compose 界面保留一个版本用于回滚，
+            稳定后再移除。
+          </p>
+          <Chips>
+            <Chip selected={uiShell !== 'compose'} onClick={() => void chooseShell('web')}>
+              Web 界面（推荐）
+            </Chip>
+            <Chip selected={uiShell === 'compose'} onClick={() => void chooseShell('compose')}>
+              Compose 界面（回滚）
+            </Chip>
+          </Chips>
+        </Card>
+      )}
 
       <Card>
         <SectionTitle>明暗模式</SectionTitle>

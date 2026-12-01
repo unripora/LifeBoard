@@ -1530,6 +1530,30 @@ body {
   height: 120px;
 }
 
+.lb-node-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.lb-node-stage-bar {
+  display: flex;
+  width: 100%;
+  height: 18px;
+  overflow: hidden;
+  border-radius: 9px;
+  background: var(--surface-variant);
+}
+
+.lb-node-stage-seg {
+  height: 100%;
+  min-width: 2px;
+}
+
+.lb-node-stage-seg + .lb-node-stage-seg {
+  box-shadow: inset 2px 0 0 var(--surface);
+}
+
 .lb-node-legend {
   display: flex;
   flex-wrap: wrap;

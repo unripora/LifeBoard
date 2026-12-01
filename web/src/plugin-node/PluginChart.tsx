@@ -3,13 +3,17 @@ import type { PluginNodeDto } from '../bridge/types'
 /**
  * 插件内置图表（M5b-E）。
  *
- * 折线/柱状用 SVG 自绘，环形用 SVG 圆环：插件只说「画什么数据」，
- * 颜色、尺寸、留白全部由宿主决定，与 Compose 版的分工一致。
+ * 折线/柱状用 SVG 自绘，环形用 SVG 圆环，分期构成用水平堆叠条：
+ * 插件只说「画什么数据」，颜色、尺寸、留白全部由宿主决定，
+ * 与 Compose 版的分工一致。
+ *
+ * `progressRing` 是插件契约里的写法，`ring` 是 Kotlin 编码后的写法，
+ * 两个都认，桌面端与安卓端才不会各画一半。
  */
 export function PluginChart({ node }: { node: PluginNodeDto }) {
   const spec = node.spec
   if (!spec) return null
-  if (spec.kind === 'ring') {
+  if (spec.kind === 'ring' || spec.kind === 'progressRing') {
     const fraction = Math.min(Math.max(spec.fraction ?? 0, 0), 1)
     const radius = 42
     const circumference = 2 * Math.PI * radius
@@ -39,6 +43,46 @@ export function PluginChart({ node }: { node: PluginNodeDto }) {
           </text>
         </svg>
         {spec.subtitle ? <div className="lb-node-hint">{spec.subtitle}</div> : null}
+      </div>
+    )
+  }
+
+  if (spec.kind === 'stage') {
+    const stages = (spec.stages ?? []).filter((item) => item.minutes > 0)
+    if (stages.length === 0) return <div className="lb-node-hint">暂无数据</div>
+    const total = stages.reduce((sum, item) => sum + item.minutes, 0)
+    return (
+      <div className="lb-node-stage">
+        <div
+          className="lb-node-stage-bar"
+          role="img"
+          aria-label={spec.totalText ?? '分期构成'}
+        >
+          {stages.map((item, index) => (
+            <span
+              key={`${item.label}-${index}`}
+              className="lb-node-stage-seg"
+              style={{
+                flexGrow: item.minutes,
+                background: STAGE_COLORS[index % STAGE_COLORS.length],
+              }}
+              title={`${item.label} ${formatMinutes(item.minutes)}`}
+            />
+          ))}
+        </div>
+        <div className="lb-node-legend">
+          {stages.map((item, index) => (
+            <span key={`${item.label}-legend-${index}`} className="lb-node-hint">
+              <span
+                className="lb-node-legend-dot"
+                style={{ background: STAGE_COLORS[index % STAGE_COLORS.length] }}
+              />
+              {item.label} {formatMinutes(item.minutes)}（
+              {Math.round((item.minutes / total) * 100)}%）
+            </span>
+          ))}
+        </div>
+        <div className="lb-node-hint">{spec.totalText ?? `总计 ${formatMinutes(total)}`}</div>
       </div>
     )
   }
@@ -81,6 +125,18 @@ function Bars({
 }
 
 const SERIES_COLORS = ['var(--primary)', '#f2a350', '#66c2a5', '#e06c75']
+
+/** 分期构成的颜色：深睡、浅睡、REM、清醒，顺序与插件给的 stages 一致 */
+const STAGE_COLORS = ['#4f5bd5', '#4f8cff', '#a37acc', '#f2a350']
+
+/** 分钟数格式化为「x 小时 y 分」，与 Compose 的 `formatMinutes` 一致 */
+function formatMinutes(minutes: number): string {
+  if (!isFinite(minutes) || minutes <= 0) return '0 分钟'
+  const total = Math.round(minutes)
+  const hours = Math.floor(total / 60)
+  const mins = total % 60
+  return hours > 0 ? `${hours} 小时 ${mins} 分` : `${mins} 分钟`
+}
 
 function Lines({
   points,

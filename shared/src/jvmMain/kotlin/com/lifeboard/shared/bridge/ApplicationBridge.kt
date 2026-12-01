@@ -54,6 +54,7 @@ class ApplicationBridge(
         dispatcher.registerTrendMethods(services)
         dispatcher.registerMetricsMethods(services)
         dispatcher.registerRemindMethods(services)
+        dispatcher.registerNoticeMethods(services)
     }
 
     /** 供壳层直接调用的入口：返回 JS 侧要收到的 JSON 字符串 */

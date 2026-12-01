@@ -1,9 +1,11 @@
 import { useEffect } from 'react'
 import { createHashRouter, Navigate, RouterProvider } from 'react-router-dom'
 import { MetricsPage } from './pages/MetricsPage'
+import { NoticePage } from './pages/NoticePage'
 import { PanelPage } from './pages/PanelPage'
 import { PluginDetailPage } from './pages/PluginDetailPage'
 import { PluginsPage } from './pages/PluginsPage'
+import { DebugPage } from './pages/DebugPage'
 import { RemindPage } from './pages/RemindPage'
 import { RuleEditPage } from './pages/RuleEditPage'
 import { RulesPage } from './pages/RulesPage'
@@ -11,6 +13,7 @@ import { SettingsPage } from './pages/SettingsPage'
 import { TaskEditPage } from './pages/TaskEditPage'
 import { TrendPage } from './pages/TrendPage'
 import { Shell } from './shell/Shell'
+import { useCapabilities } from './bridge/capabilities'
 import { applyAppearance, useAppearance } from './store/appearance'
 
 /**
@@ -32,6 +35,8 @@ const router = createHashRouter([
       { path: 'trend', element: <TrendPage /> },
       { path: 'metrics', element: <MetricsPage /> },
       { path: 'remind', element: <RemindPage /> },
+      { path: 'notice', element: <NoticePage /> },
+      { path: 'debug', element: <DebugPage /> },
       { path: 'plugins', element: <PluginsPage /> },
       { path: 'plugins/:pluginId', element: <PluginDetailPage /> },
       { path: 'settings', element: <SettingsPage /> },
@@ -43,11 +48,26 @@ const router = createHashRouter([
 export function App() {
   const load = useAppearance((s) => s.load)
   const mode = useAppearance((s) => s.mode)
+  const loadCapabilities = useCapabilities((s) => s.load)
 
   // 启动时读一次外观偏好（键名与 Kotlin 侧一致）
   useEffect(() => {
     void load()
   }, [load])
+
+  // 能力快照（D10）：首屏就拿到，避免按平台名猜功能
+  useEffect(() => {
+    void loadCapabilities()
+  }, [loadCapabilities])
+
+  // 从系统设置授权回来时窗口重新聚焦，重读快照（D10：Android 授权后要刷新）
+  useEffect(() => {
+    function onFocus() {
+      void loadCapabilities()
+    }
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [loadCapabilities])
 
   // 「跟随系统」时，系统主题变化要实时换色（WebView 里同样有效）
   useEffect(() => {

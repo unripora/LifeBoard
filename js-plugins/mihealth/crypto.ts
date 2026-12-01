@@ -25,6 +25,15 @@ export const IDENTITY = 'https://account.xiaomi.com/identity';
 export const SID = 'miothealth';
 export const SDK_VERSION = 'accountsdk-18.8.15';
 
+/**
+ * passport（登录）请求的 UA。
+ *
+ * 参考实现 external/mihealth-api/login.py 的 AGENT 就是这一串，登录全程都用它；
+ * 不设置时宿主不会补 UA，passport 看到的客户端指纹与「官方 App」不符，
+ * 会提高风控分（表现为 70016，极端时是 350008）。
+ */
+export const PASSPORT_UA = 'XiaomiHealthApi-ABCDE APP/com.xiaomi.mihome APPV/10.5.201';
+
 const JSON_PREFIX = '&&&START&&&';
 
 /** 签名参数表。值允许 null / undefined，签名的第一步会把它们剔掉。 */

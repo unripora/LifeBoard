@@ -3,12 +3,13 @@
 //! 极小的可信面：
 //! - `bridge_call`：只允许主窗口调用，且拒绝 `shell.*` / `core.*`；
 //! - `shell_frontend_ready`：前端事件监听注册完成后的独立握手；
+//! - `shell_capabilities`：平台能力快照（D10），只控制界面显隐；
 //! - `core_retry` / `app_exit`：管理命令，同样只允许主窗口。
 //!
 //! `bridge_call` 返回核心原样的 `{ok,result|error}`，由 TS 适配器解包；
-//! 传输层失败（超时/核心退出/权限拒绝）走 `Err`，与业务失败区分。
+//! 传输层失败（核心未装配/权限拒绝）走 `Err`，与业务失败区分。
 
-use crate::core_process::{self, CoreState};
+use crate::core_host::{self, HostState};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State, Webview};
 
@@ -24,7 +25,7 @@ fn ensure_main(webview: &Webview) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn bridge_call(
-    state: State<'_, CoreState>,
+    host: State<'_, HostState>,
     webview: Webview,
     method: String,
     params: Option<Value>,
@@ -33,53 +34,115 @@ pub async fn bridge_call(
     if method.starts_with("shell.") || method.starts_with("core.") {
         return Err(format!("禁止从页面调用管理方法：{method}"));
     }
-    let process = {
-        let guard = state.process.lock().unwrap();
-        guard.clone()
+    let host = host
+        .current()
+        .ok_or_else(|| "核心尚未启动".to_string())?;
+    let started = std::time::Instant::now();
+    let method_for_log = method.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || host.call(&method, params.as_ref()))
+        .await
+        .map_err(|error| format!("核心调度失败：{error}"));
+    let elapsed = started.elapsed();
+    // 慢调用落到壳日志：插件页/详情页卡顿时能直接看出是哪个桥方法、耗了多久
+    if elapsed.as_millis() >= 200 {
+        crate::log_line(&format!(
+            "bridge: {method_for_log} 耗时 {} ms",
+            elapsed.as_millis()
+        ));
     }
-    .ok_or_else(|| "核心尚未启动".to_string())?;
-    process.request(&method, params.unwrap_or(Value::Null)).await
+    result
+}
+
+/// 平台能力快照（D10）。
+///
+/// 与 `shell_frontend_ready` 同类：管理命令，不属于 `BridgeContract` 的业务方法。
+/// 前端首屏读取它决定入口显隐；能力声明只控制显隐，不代替授权。
+#[tauri::command]
+pub fn shell_capabilities(webview: Webview) -> Result<Value, String> {
+    ensure_main(&webview)?;
+    Ok(capabilities_value(
+        platform_name(),
+        crate::tray_available(),
+        lifeboard_core::CORE_VERSION,
+    ))
+}
+
+fn platform_name() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(target_os = "linux") {
+        "linux"
+    } else {
+        "unknown"
+    }
+}
+
+/// 组装能力快照（与平台副作用解耦，便于单测）。
+///
+/// `tray` 由调用方传入真实可用性；其余能力按桌面壳已落实的事实声明。
+fn capabilities_value(platform: &str, tray: bool, core_version: &str) -> Value {
+    let tray_state = if tray { "available" } else { "unavailable" };
+    json!({
+        "protocol": 1,
+        "platform": platform,
+        "coreVersion": core_version,
+        "shellVersion": format!("tauri/{}", env!("CARGO_PKG_VERSION")),
+        "capabilities": {
+            // notify-rust 已接入发送；监听/无障碍/屏幕时长/托盘能力按平台事实上报
+            "notice.send": { "state": "available", "since": 1 },
+            "notice.listen": { "state": "unavailable", "since": 1 },
+            "automation.accessibility": { "state": "unavailable", "since": 1 },
+            "screenTime": { "state": "unavailable", "since": 1 },
+            "tray": { "state": tray_state, "since": 1 },
+            "scheduler": { "state": "available", "since": 1 },
+            "secret.keystore": {
+                "state": if cfg!(target_os = "windows") { "available" } else { "unavailable" },
+                "since": 1
+            },
+            "lsposed": { "state": "unavailable", "since": 1 },
+            // 桌面没有 Compose 回滚壳：入口由能力控制隐藏
+            "ui_shell.composeRollback": { "state": "unavailable", "since": 1 }
+        }
+    })
 }
 
 #[tauri::command]
-pub fn shell_frontend_ready(
-    state: State<'_, CoreState>,
-    app: AppHandle,
-    webview: Webview,
-) -> Result<(), String> {
+pub fn shell_frontend_ready(webview: Webview) -> Result<(), String> {
     ensure_main(&webview)?;
     crate::log_line("shell: 前端就绪（shell_frontend_ready）");
-    state.frontend_ready.store(true, std::sync::atomic::Ordering::SeqCst);
-    // 握手前缓冲的业务事件在这里补发
-    let buffered: Vec<Value> = {
-        let mut buffer = state.buffered_events.lock().unwrap();
-        buffer.drain(..).collect()
-    };
-    for payload in buffered {
-        let _ = app.emit_to("main", BRIDGE_EVENT, payload);
-    }
     Ok(())
 }
 
 #[tauri::command]
-pub async fn core_retry(app: AppHandle, webview: Webview) -> Result<(), String> {
+pub async fn core_retry(
+    app: AppHandle,
+    host: State<'_, HostState>,
+    webview: Webview,
+) -> Result<(), String> {
     ensure_main(&webview)?;
-    core_process::start(&app).await
+    let opened = tauri::async_runtime::spawn_blocking(core_host::open)
+        .await
+        .map_err(|error| format!("核心调度失败：{error}"))?;
+    host.replace(opened?);
+    crate::emit_core_ready(&app);
+    Ok(())
 }
 
 #[tauri::command]
-pub async fn app_exit(app: AppHandle, webview: Webview) -> Result<(), String> {
+pub async fn app_exit(app: AppHandle, host: State<'_, HostState>, webview: Webview) -> Result<(), String> {
     ensure_main(&webview)?;
-    core_process::stop(&app).await;
+    host.clear();
     app.exit(0);
     Ok(())
 }
 
-/// 托盘「退出」：非命令入口，走同一条有序停止
+/// 托盘「退出」：非命令入口，按当前核心模式有序停止
 pub fn request_exit(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        core_process::stop(&app).await;
+        app.state::<HostState>().clear();
         app.exit(0);
     });
 }
@@ -95,5 +158,34 @@ pub fn emit_core_failed(app: &AppHandle, message: &str) {
     // 同时保留窗口可操作（不因核心失败而白屏不可见）
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Windows 能力矩阵：Android 专属入口必须隐藏，桌面已有能力必须如实声明。
+    #[test]
+    fn windows_capabilities_hide_android_only_entries() {
+        let value = capabilities_value("windows", true, lifeboard_core::CORE_VERSION);
+        assert_eq!(value["protocol"], 1);
+        assert_eq!(value["platform"], "windows");
+
+        let caps = &value["capabilities"];
+        assert_eq!(caps["ui_shell.composeRollback"]["state"], "unavailable");
+        assert_eq!(caps["notice.listen"]["state"], "unavailable");
+        assert_eq!(caps["automation.accessibility"]["state"], "unavailable");
+        assert_eq!(caps["screenTime"]["state"], "unavailable");
+        assert_eq!(caps["notice.send"]["state"], "available");
+        assert_eq!(caps["tray"]["state"], "available");
+        assert_eq!(caps["scheduler"]["state"], "available");
+    }
+
+    /// 托盘创建失败时不能谎报可用，否则 Web 端会显示点不动的托盘入口。
+    #[test]
+    fn tray_failure_is_reported_truthfully() {
+        let value = capabilities_value("windows", false, "");
+        assert_eq!(value["capabilities"]["tray"]["state"], "unavailable");
     }
 }

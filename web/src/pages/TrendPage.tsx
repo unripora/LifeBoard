@@ -1,7 +1,8 @@
-import { useEffect, useRef } from 'react'
-import * as echarts from 'echarts'
+import { useEffect, useMemo } from 'react'
+import type { EChartsCoreOption } from 'echarts/core'
 import type { TrendDayDto, TrendPageDto, TrendTaskDto } from '../bridge/types'
 import { Card, PageTitle } from '../components/Card'
+import { EChart } from '../components/EChart'
 import { useTrend, type TrendRange } from '../store/trend'
 
 const RANGES: Array<{ value: TrendRange; label: string }> = [
@@ -110,57 +111,7 @@ function SummaryCard({ data }: { data: TrendPageDto }) {
 }
 
 function DailyChartCard({ daily, range }: { daily: TrendDayDto[]; range: string }) {
-  const ref = useRef<HTMLDivElement>(null)
-
-  useEffect(() => {
-    const element = ref.current
-    if (!element || daily.length === 0) return
-    const chart = echarts.init(element)
-    const primary = cssVar('--primary', '#4f8cff')
-    const textColor = cssVar('--on-surface-variant', '#888')
-    const month = range === 'MONTH'
-    chart.setOption({
-      grid: { left: 36, right: 12, top: 16, bottom: 30 },
-      tooltip: {
-        trigger: 'axis',
-        formatter: (items: unknown) => {
-          const list = items as Array<{ dataIndex: number }>
-          const index = list[0]?.dataIndex ?? 0
-          const day = daily[index]
-          if (!day) return ''
-          return `${day.date}<br/>得分 ${trimNumber(day.score)}<br/>达成率 ${Math.round(
-            day.completion * 100,
-          )}%`
-        },
-      },
-      xAxis: {
-        type: 'category',
-        data: daily.map((day) => day.date.slice(5)),
-        axisLabel: { color: textColor, interval: month ? 6 : 0 },
-        axisTick: { show: false },
-        axisLine: { lineStyle: { color: textColor } },
-      },
-      yAxis: {
-        type: 'value',
-        axisLabel: { color: textColor },
-        splitLine: { lineStyle: { color: 'rgba(0,0,0,0.06)' } },
-      },
-      series: [
-        {
-          type: 'bar',
-          data: daily.map((day) => day.score),
-          itemStyle: { color: primary, borderRadius: [3, 3, 0, 0] },
-          barMaxWidth: 22,
-        },
-      ],
-    })
-    const onResize = () => chart.resize()
-    window.addEventListener('resize', onResize)
-    return () => {
-      window.removeEventListener('resize', onResize)
-      chart.dispose()
-    }
-  }, [daily, range])
+  const option = useMemo(() => dailyOption(daily, range), [daily, range])
 
   return (
     <Card>
@@ -171,7 +122,7 @@ function DailyChartCard({ daily, range }: { daily: TrendDayDto[]; range: string 
         </div>
       ) : (
         <>
-          <div ref={ref} style={{ width: '100%', height: 180, marginTop: 8 }} />
+          <EChart option={option} style={{ width: '100%', height: 180, marginTop: 8 }} />
           <div className="lb-card-muted">
             {range === 'WEEK' ? '周一至今日' : '近 30 天（仅标注周一日期）'}
           </div>
@@ -179,6 +130,47 @@ function DailyChartCard({ daily, range }: { daily: TrendDayDto[]; range: string 
       )}
     </Card>
   )
+}
+
+function dailyOption(daily: TrendDayDto[], range: string): EChartsCoreOption {
+  const primary = cssVar('--primary', '#4f8cff')
+  const textColor = cssVar('--on-surface-variant', '#888')
+  const month = range === 'MONTH'
+  return {
+    grid: { left: 36, right: 12, top: 16, bottom: 30 },
+    tooltip: {
+      trigger: 'axis',
+      formatter: (items: unknown) => {
+        const list = items as Array<{ dataIndex: number }>
+        const index = list[0]?.dataIndex ?? 0
+        const day = daily[index]
+        if (!day) return ''
+        return `${day.date}<br/>得分 ${trimNumber(day.score)}<br/>达成率 ${Math.round(
+          day.completion * 100,
+        )}%`
+      },
+    },
+    xAxis: {
+      type: 'category',
+      data: daily.map((day) => day.date.slice(5)),
+      axisLabel: { color: textColor, interval: month ? 6 : 0 },
+      axisTick: { show: false },
+      axisLine: { lineStyle: { color: textColor } },
+    },
+    yAxis: {
+      type: 'value',
+      axisLabel: { color: textColor },
+      splitLine: { lineStyle: { color: 'rgba(0,0,0,0.06)' } },
+    },
+    series: [
+      {
+        type: 'bar',
+        data: daily.map((day) => day.score),
+        itemStyle: { color: primary, borderRadius: [3, 3, 0, 0] },
+        barMaxWidth: 22,
+      },
+    ],
+  }
 }
 
 function TaskRankCard({ tasks }: { tasks: TrendTaskDto[] }) {

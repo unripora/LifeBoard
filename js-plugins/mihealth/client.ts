@@ -15,6 +15,7 @@
 
 import {
     ACCOUNT,
+    PASSPORT_UA,
     decryptBody,
     formEncode,
     identityUa,
@@ -483,7 +484,7 @@ export async function fetchCaptcha(session: MiSession): Promise<string> {
     const res = await session.send(
         'GET',
         ACCOUNT + '/pass/getCode?icodeType=login&' + Math.random(),
-        { headers: { Referer: ACCOUNT + '/' } },
+        { headers: { Referer: ACCOUNT + '/' }, userAgent: PASSPORT_UA },
     );
     // 图片是二进制，宿主只在 bodyBase64 里给内容（body 对二进制是空串，
     // 按文本读会把字节解成乱码，base64Decode 出来必然不是图片）
@@ -530,7 +531,7 @@ export async function serviceLogin(session: MiSession, account: string): Promise
     const res = await session.send(
         'GET',
         ACCOUNT + '/pass/serviceLogin?sid=miothealth&_json=true',
-        { headers: { Referer: ACCOUNT + '/' } },
+        { headers: { Referer: ACCOUNT + '/' }, userAgent: PASSPORT_UA },
     );
     const json = parseMiapi(res.body);
     if (!json || !json._sign) {
@@ -573,7 +574,7 @@ export async function serviceLoginRaw(session: MiSession): Promise<ServiceLoginR
     const res = await session.send(
         'GET',
         ACCOUNT + '/pass/serviceLogin?sid=miothealth&_json=true',
-        { headers: { Referer: ACCOUNT + '/' } },
+        { headers: { Referer: ACCOUNT + '/' }, userAgent: PASSPORT_UA },
     );
     const json = parseMiapi(res.body);
     // 注意：这里**不判断 _sign**。serviceLoginRaw 既用于首次握手，也用于
@@ -606,7 +607,6 @@ export async function serviceLoginAuth2(
         user: account,
         hash: passwordHash,
         sid: 'miothealth',
-        jsondata: '',
         _json: 'true',
         _sign: handshake._sign,
         qs: handshake.qs || '',
@@ -638,6 +638,7 @@ export async function serviceLoginAuth2(
                 'Content-Type': 'application/x-www-form-urlencoded',
             },
             contentType: 'application/x-www-form-urlencoded',
+            userAgent: PASSPORT_UA,
             // 不能自动跟随：登录结果里的 location 是下一步要走的 STS 回调，
             // 跟着跳会让 serviceToken 下发在中间跳，插件再也拿不到
             followRedirects: false,
