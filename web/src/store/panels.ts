@@ -62,6 +62,9 @@ interface PanelsStore {
 /** 在途请求：壳与页面几乎同时挂载，避免并发触发两次读库 */
 let inflight: Promise<void> | null = null
 
+/** 读数请求序号：只有最新一次 `refreshOverview` 的响应能落进 store */
+let overviewSeq = 0
+
 /**
  * 卡片写入后的统一刷新：布局变了（增删排序）与读数变了（指标卡）都要重拉。
  *
@@ -111,10 +114,19 @@ export const usePanels = create<PanelsStore>((set, get) => ({
   },
 
   async refreshOverview(tabId) {
+    // 发起时就把 overviewTabId 指向目标页签：快速切页签时，晚到的旧页签响应
+    // 不能把它改回去。换了页签先清掉上一页读数与错误，避免串页显示。
+    const seq = ++overviewSeq
+    if (get().overviewTabId !== tabId) {
+      set({ overview: null, overviewTabId: tabId, overviewError: null })
+    }
     try {
       const result = await bridge.call('panel.overview', { tabId })
+      // 已有更新的请求（同页签重拉或切到别的页签）：本次响应过期，丢弃
+      if (seq !== overviewSeq) return
       set({ overview: result, overviewTabId: tabId, overviewError: null })
     } catch (error) {
+      if (seq !== overviewSeq) return
       set({
         overviewTabId: tabId,
         overviewError: error instanceof Error ? error.message : String(error),
@@ -192,7 +204,14 @@ export const usePanels = create<PanelsStore>((set, get) => ({
         },
       })
     }
-    const ok = await bridge.call('panel.card.move', { tabId, cardId, to })
+    let ok: boolean
+    try {
+      ok = await bridge.call('panel.card.move', { tabId, cardId, to })
+    } catch (error) {
+      // 桥调用抛异常同样要退回操作前的布局，再把异常交给调用方提示
+      if (before) set({ data: before })
+      throw error
+    }
     if (ok) {
       await syncAfterCardWrite(get)
     } else if (before) {

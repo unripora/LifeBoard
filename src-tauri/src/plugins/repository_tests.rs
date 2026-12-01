@@ -162,6 +162,36 @@ fn 安装到卸载全流程与摘要字段对齐() {
     assert!(!archive.exists());
 }
 
+/// `uninstall_pending` 的 archiveName 来自页面：穿越名必须被拒，目录外的文件不能被删。
+#[test]
+fn 删除待信任包拒绝路径穿越() {
+    let _guard = ENV_LOCK.lock().unwrap();
+    let root = unique_home("lifeboard_traversal");
+    let plugins_root = root.join(".lifeboard").join("js-plugins");
+    let archive = write_archive(&plugins_root, "demo", "1.0.0", 1);
+    // 受害目录：`plugins_root/../../Documents`，以及同名文件 `Documents.x`
+    let victim = root.join("Documents");
+    std::fs::create_dir_all(&victim).unwrap();
+    std::fs::write(victim.join("keep.txt"), b"keep").unwrap();
+    std::fs::write(root.join("Documents.x"), b"keep").unwrap();
+
+    let db = Arc::new(lifeboard_core::db::Db::open(root.join("lifeboard.db")).unwrap());
+    let settings: Arc<dyn SettingsStore> = Arc::new(MemorySettings::default());
+    let registry = PluginRegistry::new(db, settings, Arc::new(PlainCodec));
+    let repo = PluginRepository::new(registry);
+
+    for bad in ["..\\..\\Documents.x", "../../Documents.x", "other.jsplugin"] {
+        assert!(!repo.uninstall_pending(bad), "{bad:?} 不应被删除");
+    }
+    assert!(victim.join("keep.txt").is_file(), "目录外的文件被删除了");
+    assert!(root.join("Documents.x").is_file(), "目录外的文件被删除了");
+    assert!(archive.is_file(), "pending 包不应被误删");
+
+    // 列表里的真实条目仍可删除
+    assert!(repo.uninstall_pending("demo.jsplugin"));
+    assert!(!archive.exists());
+}
+
 /// 用仓库自带的真实插件包做扫描/信任回归（不执行 JS，只读 manifest 与包结构）。
 #[test]
 fn 真实插件包可扫描并信任() {

@@ -203,7 +203,17 @@ impl PluginRegistry {
     }
 
     /// 取（必要时创建）插件运行时。
+    ///
+    /// 命中缓存也要重新校验信任：撤销/停用之外的路径（如重扫后信任变化）
+    /// 不一定都会先 `drop_worker`，不能让已停用的插件继续被调用。
     pub fn worker_for(&self, plugin_id: &str) -> Result<Arc<RuntimeWorker>, String> {
+        let entry = self
+            .find(plugin_id)
+            .ok_or_else(|| format!("插件 {plugin_id} 未加载"))?;
+        if !entry.trusted {
+            self.drop_worker(plugin_id);
+            return Err(format!("插件 {plugin_id} 已停止使用"));
+        }
         if let Some(existing) = self
             .workers
             .lock()
@@ -211,12 +221,6 @@ impl PluginRegistry {
             .and_then(|guard| guard.get(plugin_id).cloned())
         {
             return Ok(existing);
-        }
-        let entry = self
-            .find(plugin_id)
-            .ok_or_else(|| format!("插件 {plugin_id} 未加载"))?;
-        if !entry.trusted {
-            return Err(format!("插件 {plugin_id} 已停止使用"));
         }
 
         let collect_date = Arc::new(Mutex::new(String::new()));
@@ -235,7 +239,7 @@ impl PluginRegistry {
         let async_host = Box::new(http::ReqwestHost::new(
             entry.package.clone(),
             pinned_ca,
-            ws_hub,
+            ws_hub.clone(),
             proxy::ProxyPolicy::new(self.settings.clone()),
         ));
         let policy = PluginRuntimePolicy::declared(entry.package.manifest.lifecycle);
@@ -245,6 +249,7 @@ impl PluginRegistry {
             Some(async_host),
             policy,
             collect_date,
+            Some(ws_hub),
         )?;
 
         let mut guard = self.workers.lock().unwrap_or_else(|error| error.into_inner());

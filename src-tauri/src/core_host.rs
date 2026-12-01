@@ -23,8 +23,7 @@ use lifeboard_core::platform::{
 use lifeboard_core::services::AppServices;
 use serde_json::Value;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
 
 /// 同进程核心句柄。装配后只读，可被多个 `spawn_blocking` 并发调用。
@@ -49,32 +48,110 @@ impl Drop for CoreHost {
     }
 }
 
+/// 核心装配阶段。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Phase {
+    /// 正在装配（启动时与 `core_retry` 期间）。
+    Starting,
+    /// 装配完成，`host` 可用。
+    Ready,
+    /// 装配失败：等待者立即拿到原因。
+    Failed(String),
+    /// 已退出（`clear` 之后）。
+    Stopped,
+}
+
+struct Slot {
+    host: Option<Arc<CoreHost>>,
+    phase: Phase,
+}
+
 /// 壳侧共享状态：唯一的核心句柄，装配后由命令层并发读取。
-#[derive(Default)]
+///
+/// 窗口先于核心创建，页面首批 `bridge_call` 可能早于装配完成：
+/// 调用方用 [`HostState::wait_ready`] 等装配结束，而不是直接报「尚未启动」。
 pub struct HostState {
-    pub host: Mutex<Option<Arc<CoreHost>>>,
-    pub ready: AtomicBool,
+    slot: Mutex<Slot>,
+    changed: Condvar,
+}
+
+impl Default for HostState {
+    fn default() -> Self {
+        Self {
+            // 进程启动即开始装配（见 main.rs setup）
+            slot: Mutex::new(Slot {
+                host: None,
+                phase: Phase::Starting,
+            }),
+            changed: Condvar::new(),
+        }
+    }
 }
 
 impl HostState {
-    pub fn current(&self) -> Option<Arc<CoreHost>> {
-        self.host.lock().ok().and_then(|guard| guard.clone())
+    fn lock(&self) -> std::sync::MutexGuard<'_, Slot> {
+        self.slot.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// 等待核心就绪，最多等 `timeout`；装配失败或已退出时立即返回原因。
+    pub fn wait_ready(&self, timeout: Duration) -> Result<Arc<CoreHost>, String> {
+        let guard = self.lock();
+        // 重试期间若已有可用核心，直接用它服务，不让页面卡住
+        let (guard, _) = self
+            .changed
+            .wait_timeout_while(guard, timeout, |slot| {
+                slot.phase == Phase::Starting && slot.host.is_none()
+            })
+            .unwrap_or_else(|error| error.into_inner());
+        if let (Phase::Ready | Phase::Starting, Some(host)) = (&guard.phase, &guard.host) {
+            return Ok(host.clone());
+        }
+        match &guard.phase {
+            Phase::Failed(reason) => Err(format!("核心启动失败：{reason}")),
+            Phase::Stopped => Err("核心已关闭".to_string()),
+            Phase::Starting => Err(format!("核心启动超时（{} 秒）", timeout.as_secs())),
+            Phase::Ready => Err("核心尚未启动".to_string()),
+        }
+    }
+
+    /// 重新开始装配（`core_retry`）：期间到达的调用会等待结果。
+    pub fn begin(&self) {
+        self.lock().phase = Phase::Starting;
     }
 
     pub fn replace(&self, host: Arc<CoreHost>) {
-        if let Ok(mut guard) = self.host.lock() {
-            *guard = Some(host);
+        // 旧核心在锁外析构：析构要关插件线程，不能拖住等待者
+        let old = {
+            let mut slot = self.lock();
+            slot.phase = Phase::Ready;
+            slot.host.replace(host)
+        };
+        self.changed.notify_all();
+        drop(old);
+    }
+
+    /// 装配失败：唤醒等待者并带上原因。
+    pub fn fail(&self, reason: &str) {
+        {
+            let mut slot = self.lock();
+            // 已有可用核心时（重试失败）保留旧核心继续服务
+            slot.phase = if slot.host.is_some() {
+                Phase::Ready
+            } else {
+                Phase::Failed(reason.to_string())
+            };
         }
-        self.ready
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.changed.notify_all();
     }
 
     pub fn clear(&self) {
-        if let Ok(mut guard) = self.host.lock() {
-            *guard = None;
-        }
-        self.ready
-            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let old = {
+            let mut slot = self.lock();
+            slot.phase = Phase::Stopped;
+            slot.host.take()
+        };
+        self.changed.notify_all();
+        drop(old);
     }
 }
 
@@ -98,7 +175,7 @@ fn lifeboard_dir() -> PathBuf {
 pub fn open() -> Result<Arc<CoreHost>, String> {
     let settings: Arc<dyn SettingsStore> = Arc::new(PrefsSettingsStore::open()?);
     let host = Arc::new(open_impl(db_path(), settings.clone(), true)?);
-    spawn_auto_refresh(host.clone(), settings);
+    spawn_auto_refresh(Arc::downgrade(&host), settings);
     Ok(host)
 }
 
@@ -108,13 +185,19 @@ pub fn open() -> Result<Arc<CoreHost>, String> {
 /// 按周期重算达成状态并落库。定时器活在进程内，应用关闭即停止。
 /// 周期变化由 `JsonCollectionBackend::set_interval` 写入设置，这里每 60 秒重读一次，
 /// 不需要跨线程信号。
-fn spawn_auto_refresh(host: Arc<CoreHost>, settings: Arc<dyn SettingsStore>) {
+///
+/// 线程只持 `Weak`：`HostState::clear` / `replace` 后核心要能真正析构
+/// （关插件线程、释放 Db 单写者登记），升级失败即退出线程。
+fn spawn_auto_refresh(host: Weak<CoreHost>, settings: Arc<dyn SettingsStore>) {
     let _ = std::thread::Builder::new()
         .name("lifeboard-auto-refresh".to_string())
         .spawn(move || {
             let mut last = std::time::Instant::now();
             loop {
                 std::thread::sleep(Duration::from_secs(60));
+                if host.strong_count() == 0 {
+                    return;
+                }
                 let interval = RefreshInterval::from_name(&settings.get(COLLECT_INTERVAL_KEY))
                     .unwrap_or(RefreshInterval::Off);
                 let minutes = interval_minutes(interval);
@@ -122,6 +205,10 @@ fn spawn_auto_refresh(host: Arc<CoreHost>, settings: Arc<dyn SettingsStore>) {
                     continue;
                 }
                 if last.elapsed() >= Duration::from_secs(minutes * 60) {
+                    // 升级出的强引用只活在这一次调用里，调用结束立即释放
+                    let Some(host) = host.upgrade() else {
+                        return;
+                    };
                     let _ = host.call("panel.task.reevaluate", None);
                     last = std::time::Instant::now();
                 }
@@ -317,6 +404,60 @@ mod tests {
         assert_eq!(plugins["result"]["broken"], json!([]));
 
         drop(host);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn 核心未就绪时等待装配完成() {
+        let state = Arc::new(HostState::default());
+        let path = temp_db();
+        let waiter = {
+            let state = state.clone();
+            std::thread::spawn(move || state.wait_ready(Duration::from_secs(10)).map(|_| ()))
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        let host = open_at(path.clone(), Arc::new(MemorySettings::default())).expect("装配失败");
+        state.replace(Arc::new(host));
+        assert!(waiter.join().unwrap().is_ok(), "装配完成后等待者应拿到核心");
+        state.clear();
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn 装配失败立即返回原因() {
+        let state = Arc::new(HostState::default());
+        let waiter = {
+            let state = state.clone();
+            std::thread::spawn(move || state.wait_ready(Duration::from_secs(30)).map(|_| ()))
+        };
+        std::thread::sleep(Duration::from_millis(50));
+        let started = std::time::Instant::now();
+        state.fail("单写者冲突");
+        let error = waiter.join().unwrap().unwrap_err();
+        assert!(error.contains("单写者冲突"), "实际：{error}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn 等待超时返回明确错误() {
+        let state = HostState::default();
+        let error = state.wait_ready(Duration::from_millis(50)).err().unwrap();
+        assert!(error.contains("超时"), "实际：{error}");
+    }
+
+    #[test]
+    fn 自动刷新线程不延长核心寿命() {
+        let path = temp_db();
+        let settings: Arc<dyn SettingsStore> = Arc::new(MemorySettings::default());
+        let host = Arc::new(open_at(path.clone(), settings.clone()).expect("装配失败"));
+        spawn_auto_refresh(Arc::downgrade(&host), settings);
+        let weak = Arc::downgrade(&host);
+        drop(host);
+        assert!(weak.upgrade().is_none(), "刷新线程不应持有核心强引用");
+        // 核心已析构：同一数据库可再次以单写者打开
+        let again = open_at(path.clone(), Arc::new(MemorySettings::default()));
+        assert!(again.is_ok(), "旧核心未释放单写者：{:?}", again.err());
+        drop(again);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

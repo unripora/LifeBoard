@@ -72,14 +72,45 @@ pub fn list_archives(suffix: &str) -> Vec<String> {
     names
 }
 
-/// 包文件的完整路径。
-pub fn archive_path(archive_name: &str) -> PathBuf {
-    plugins_root().join(archive_name)
+/// 包文件名是否安全：必须是纯文件名（无分隔符、无 `..`、无盘符/冒号、无 NUL）。
+///
+/// 包文件名会拼进 `plugins_root()`，且其去掉后缀的部分会被 `remove_dir_all`，
+/// 不校验就能用 `..\..\Documents.x` 删到用户目录。
+pub fn is_safe_archive_name(archive_name: &str) -> bool {
+    !archive_name.trim().is_empty()
+        && !archive_name.contains("..")
+        && !archive_name.contains('/')
+        && !archive_name.contains('\\')
+        && !archive_name.contains(':')
+        && !archive_name.contains('\0')
 }
 
-/// 删除包文件；不存在返回 `false`。只读属性会先清掉（安装时冻结过）。
+/// 包文件的完整路径；文件名不安全时拒绝（不拼路径）。
+pub fn archive_path(archive_name: &str) -> Result<PathBuf, String> {
+    if !is_safe_archive_name(archive_name) {
+        return Err(format!("非法插件包文件名：{archive_name}"));
+    }
+    Ok(plugins_root().join(archive_name))
+}
+
+/// 包对应的解压目录（`plugins_root()/{去掉后缀的包名}`）；文件名不安全时拒绝。
+pub fn archive_dir(archive_name: &str) -> Result<PathBuf, String> {
+    archive_path(archive_name)?;
+    let stem = archive_name
+        .rsplit_once('.')
+        .map(|(name, _)| name)
+        .unwrap_or(archive_name);
+    if stem.is_empty() {
+        return Err(format!("非法插件包文件名：{archive_name}"));
+    }
+    Ok(plugins_root().join(stem))
+}
+
+/// 删除包文件；不存在或文件名非法返回 `false`。只读属性会先清掉（安装时冻结过）。
 pub fn delete_archive(archive_name: &str) -> bool {
-    let path = archive_path(archive_name);
+    let Ok(path) = archive_path(archive_name) else {
+        return false;
+    };
     if !path.is_file() {
         return false;
     }
@@ -144,7 +175,7 @@ fn is_web_asset(name: &str) -> bool {
 
 /// 读取包内容（只保留安全且需要打包的条目），带条目数与体积上限。
 pub fn read_archive(archive_name: &str) -> Result<BTreeMap<String, Vec<u8>>, String> {
-    let path = archive_path(archive_name);
+    let path = archive_path(archive_name)?;
     if !path.is_file() {
         return Err(format!("插件包不存在：{archive_name}"));
     }
@@ -188,11 +219,7 @@ pub fn read_archive(archive_name: &str) -> Result<BTreeMap<String, Vec<u8>>, Str
 /// 把包解压到 `plugins_root()/{去掉后缀的包名}/`，返回目标目录。
 #[allow(dead_code)] // 保留给「解包后调试/网页资源落盘」等后续调用点
 pub fn extract_archive(archive_name: &str) -> Result<PathBuf, String> {
-    let stem = archive_name
-        .rsplit_once('.')
-        .map(|(name, _)| name)
-        .unwrap_or(archive_name);
-    let target = plugins_root().join(stem);
+    let target = archive_dir(archive_name)?;
     let _ = std::fs::remove_dir_all(&target);
     std::fs::create_dir_all(&target)
         .map_err(|error| format!("无法创建解压目录 {}：{error}", target.display()))?;
@@ -224,6 +251,28 @@ mod tests {
         assert!(is_safe_plugin_id("mihealth"));
         for bad in ["", ".", "..", "../evil", "a/b", "a\\b", "C:evil", "a\0b"] {
             assert!(!is_safe_plugin_id(bad), "{bad:?} 不应通过");
+        }
+    }
+
+    #[test]
+    fn 包文件名拒绝路径穿越() {
+        assert!(is_safe_archive_name("dsh.jsplugin"));
+        assert!(is_safe_archive_name("com.lifeboard.plugin.dsh.jsplugin"));
+        for bad in [
+            "",
+            "..\\..\\Documents.x",
+            "../../Documents.x",
+            "a/b.jsplugin",
+            "a\\b.jsplugin",
+            "C:evil.jsplugin",
+            "C:\\Users\\x.jsplugin",
+            "..",
+            "a\0b",
+        ] {
+            assert!(!is_safe_archive_name(bad), "{bad:?} 不应通过");
+            assert!(archive_path(bad).is_err(), "{bad:?} 不应拼出路径");
+            assert!(archive_dir(bad).is_err(), "{bad:?} 不应拼出目录");
+            assert!(!delete_archive(bad), "{bad:?} 不应被删除");
         }
     }
 

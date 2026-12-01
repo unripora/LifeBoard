@@ -34,10 +34,14 @@ import com.lifeboard.server.platform.AndroidPlatformDependencies
 import com.lifeboard.shared.bridge.ApplicationBridge
 import com.lifeboard.shared.bridge.BridgeContract
 import com.lifeboard.shared.bridge.BridgeJson
+import com.lifeboard.shared.log.AppLogger
 import com.lifeboard.shared.platform.FilePicker
 import com.lifeboard.shared.proxy.PluginProxyServer
 import com.lifeboard.shared.service.ApplicationServices
 import com.lifeboard.shared.web.WebAssetPath
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -76,8 +80,12 @@ class WebShellActivity : ComponentActivity() {
      *
      * 只有 `ui_core = rust` 且 `.so` 成功加载与建库时才为 true；否则维持
      * Kotlin 桥。Kotlin 侧服务仍会装配，作为回退与事件/通知链路。
+     *
+     * 冷启动时 `CoreHandle.open` 可能要建库/迁移，或正被 `LifeBoardApp` 持锁启动，
+     * 不能在 `onCreate` 主线程同步等（D.4）。所以在 IO 线程判定后完成这个信号；
+     * 就绪前到达的桥调用在各自的协程里挂起等待，不阻塞主线程。
      */
-    private var rustCoreEnabled = false
+    private val rustCoreEnabled = CompletableDeferred<Boolean>()
 
     /**
      * 通知点击要求跳转的路由（M9）。
@@ -147,8 +155,11 @@ class WebShellActivity : ComponentActivity() {
         val deps = AndroidPlatformDependencies.forActivity(
             context = this,
             launcher = { mimeTypes, onResult ->
-                pendingPickCallback = onResult
-                pickDocument.launch(mimeTypes)
+                // Kotlin 桥调用已移到 IO 线程（D.2），弹选择器必须切回主线程
+                runOnUiThread {
+                    pendingPickCallback = onResult
+                    pickDocument.launch(mimeTypes)
+                }
             },
             appIcon = AndroidAppIconProvider(this),
             textExporter = AndroidTextFileExporter(this),
@@ -161,8 +172,14 @@ class WebShellActivity : ComponentActivity() {
         val webBackend = PluginWebRuntime.backend(this, deps.plugins)
         // 默认 Rust 核心（Phase 8.6）。应用启动时已尝试过一次；这里调用是幂等的，
         // 显式 `ui_core=kotlin` 或核心启动失败时自动回落 Kotlin 桥。
-        rustCoreEnabled = UiCorePreference.isRust(deps.settings) &&
-            RustCoreRuntime.ensureStarted(this, deps)
+        // 放 IO 线程：首次建库或等 Application 那次启动释放锁都可能耗时（D.4）
+        lifecycleScope.launch(Dispatchers.IO) {
+            val enabled = runCatching {
+                UiCorePreference.isRust(deps.settings) &&
+                    RustCoreRuntime.ensureStarted(this@WebShellActivity, deps)
+            }.getOrDefault(false)
+            rustCoreEnabled.complete(enabled)
+        }
         // 插件通知（`plugin:<id>`）点击后直达详情页（M9）。与 Compose 壳注册
         // 的是同一个契约方法；「打开哪个页面」仍由这个回调决定
         (deps.notifier as? AndroidNotifier)?.setOnNotificationClick { payload ->
@@ -204,10 +221,10 @@ class WebShellActivity : ComponentActivity() {
         )
         val proxy = PluginProxyServer(webBackend, proxyStore)
         bridge = ApplicationBridge(services, proxy = proxy)
-        // 绑定 socket 不要在 UI 线程；恢复失败只影响插件直连端口，不影响界面
-        lifecycleScope.launch(Dispatchers.IO) {
-            runCatching { proxy.restore() }
-        }
+        // 绑定 socket 不要在 UI 线程；恢复失败只影响插件直连端口，不影响界面。
+        // 与 onDestroy 的停止共用同一条串行线程：Activity 重建时旧实例先停、新实例再绑，
+        // 不会因为端口还没释放而恢复失败
+        PROXY_EXECUTOR.execute { runCatching { proxy.restore() } }
 
         // 宿主事件 → 页面（M7）：与前端 `bridge.on` 对接，Activity 销毁时随 lifecycle 取消
         lifecycleScope.launch {
@@ -399,8 +416,9 @@ class WebShellActivity : ComponentActivity() {
         // 桥的放行材料先作废，再停代理与销毁 WebView
         bridgeToken = null
         documentTrusted = false
-        // 先停代理再销毁 WebView：端口线程可能正在等插件 fetch 返回
-        runCatching { bridge?.proxy?.stop() }
+        // 停代理会关 socket 并 join 端口线程（可能等插件 fetch 返回），不能卡主线程（D.2）：
+        // 交给代理专用的串行线程执行，lifecycleScope 此时已取消，不能用它
+        bridge?.proxy?.let { proxy -> PROXY_EXECUTOR.execute { runCatching { proxy.stop() } } }
         // 先摘掉 JS 接口再销毁：晚于 destroy 摘会有一小段时间
         // 页面还能回调到已结束的 Activity
         webView?.let {
@@ -422,7 +440,9 @@ class WebShellActivity : ComponentActivity() {
      *
      * `addJavascriptInterface` 对所有 frame 可见，插件 iframe / `srcdoc` 也能拿到
      * 这个对象。所以每次调用都必须带上主页面令牌；令牌缺失、不匹配或顶层文档
-     * 不可信都返回 `ACCESS_DENIED`——拒绝也要回包，否则前端 Promise 会一直挂着。
+     * 不可信时**直接丢弃、不回包**（D.1）：回包只能经主 frame 的
+     * `__lifeboardResolve(id)` 送达，而主页面 id 是递增序号，越权方猜中 id 就能
+     * 借「拒绝回包」让主页面的在途调用失败。合法主页面总是带对令牌，不受影响。
      */
     private inner class JsBridge {
 
@@ -435,9 +455,8 @@ class WebShellActivity : ComponentActivity() {
                 trustedDocument = documentTrusted,
             )
             if (!allowed) {
-                lifecycleScope.launch {
-                    withContext(Dispatchers.Main) { deliver(id, ACCESS_DENIED_RESPONSE) }
-                }
+                // 只记方法名，不记参数与令牌，避免日志泄露
+                AppLogger.warn("拒绝未授权的桥调用：$method")
                 return
             }
             val scope = lifecycleScope
@@ -445,18 +464,20 @@ class WebShellActivity : ComponentActivity() {
                 // `plugin.proxy.*` 固定走 Kotlin（代理监听与持久化在 Kotlin）；
                 // 另一组是 Rust 侧尚未实现的业务方法（见 KOTLIN_FALLBACK_METHODS），
                 // 在补齐前继续由 Kotlin 实现承载，避免切默认后界面读数退化。
-                val useRust = rustCoreEnabled &&
-                    !method.startsWith("plugin.proxy.") &&
-                    method !in KOTLIN_FALLBACK_METHODS
-                val response = if (useRust) {
-                    // 同步 FFI 会回调平台能力（含 runBlocking 的 suspend 写入），
-                    // 必须离开主线程，否则等待 WorkManager/系统服务时卡 UI
-                    withContext(Dispatchers.IO) {
-                        RustCoreRuntime.call(method, paramsJson)
-                    } ?: CORE_UNAVAILABLE_RESPONSE
-                } else {
-                    application.handle(method, parseParams(paramsJson))
+                // 两条分支都在 IO 线程执行：同步 FFI 会回调平台能力（含 runBlocking），
+                // Kotlin 分支的 `plugin.proxy.configure` 会写文件、绑 socket、join 线程（D.2）
+                val response = withContext(Dispatchers.IO) {
+                    // 核心就绪前到达的调用在此挂起等待判定（D.4），不占主线程
+                    val useRust = !method.startsWith("plugin.proxy.") &&
+                        method !in KOTLIN_FALLBACK_METHODS &&
+                        rustCoreEnabled.await()
+                    if (useRust) {
+                        RustCoreRuntime.call(method, paramsJson) ?: CORE_UNAVAILABLE_RESPONSE
+                    } else {
+                        application.handle(method, parseParams(paramsJson))
+                    }
                 }
+                // 回包 evaluateJavascript 必须在主线程
                 withContext(Dispatchers.Main) {
                     deliver(id, response)
                 }
@@ -506,8 +527,8 @@ class WebShellActivity : ComponentActivity() {
 
         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
             super.onPageStarted(view, url, favicon)
-            // 每次导航都重置就绪标记；只有入口页才是可信文档
-            if (url?.contains("/index.html") == true) {
+            // 每次导航都重置就绪标记；只有入口页（host + path 精确匹配）才是可信文档
+            if (isEntryUrl(url)) {
                 pageReady = false
                 documentTrusted = true
                 bridgeToken = BridgeAccessGuard.newToken()
@@ -540,7 +561,10 @@ class WebShellActivity : ComponentActivity() {
         override fun onPageFinished(view: WebView?, url: String?) {
             super.onPageFinished(view, url)
             // 入口页加载完，前端桥已注入，可以安全地推待处理的跳转（M9）
-            if (url?.contains("/index.html") == true) {
+            if (isEntryUrl(url) && documentTrusted) {
+                // onPageStarted 时文档可能尚未创建，那次注入会丢；这里对同一令牌补注一次
+                // （evaluateJavascript 只作用于主 frame，插件 iframe 拿不到）
+                injectBridgeToken(view)
                 pageReady = true
                 flushPendingRoute()
             }
@@ -627,14 +651,29 @@ class WebShellActivity : ComponentActivity() {
         /** 插件通知 payload 前缀，与 `JsPluginContextBridge` 的 `plugin:<id>` 对应 */
         const val PLUGIN_PAYLOAD_PREFIX = "plugin:"
 
-        /** 桥越权调用的回包：信封与业务失败一致，前端按普通错误展示 */
-        const val ACCESS_DENIED_RESPONSE =
-            "{\"ok\":false,\"error\":{\"code\":\"ACCESS_DENIED\"," +
-                "\"message\":\"仅允许主页面调用宿主桥\"}}"
-
         /** Rust 核心已启用但单次调用拿不到句柄（理论上只在释放瞬间出现） */
         const val CORE_UNAVAILABLE_RESPONSE =
             "{\"ok\":false,\"error\":{\"code\":\"CORE_UNAVAILABLE\"," +
                 "\"message\":\"Rust 核心不可用\"}}"
+
+        /** 入口页路径；与 [HOST] 一起精确判定顶层文档是否可信（D.5） */
+        const val ENTRY_PATH = "/index.html"
+
+        /**
+         * 代理启停的串行线程（进程级）。
+         *
+         * `stop()` 会 join 端口线程，不能放主线程；onDestroy 时 lifecycleScope 已取消，
+         * 也不能用它。单线程保证「旧实例停 → 新实例恢复」按提交顺序执行。
+         */
+        val PROXY_EXECUTOR: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "lifeboard-proxy-lifecycle").apply { isDaemon = true }
+        }
+
+        /** 只认 `https://appassets.lifeboard.local/index.html`（忽略 query 与 hash） */
+        fun isEntryUrl(url: String?): Boolean {
+            if (url == null) return false
+            val uri = Uri.parse(url)
+            return uri.scheme == "https" && uri.host == HOST && uri.path == ENTRY_PATH
+        }
     }
 }

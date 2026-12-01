@@ -1,7 +1,12 @@
 package com.lifeboard.shared.plugin.web
 
+import com.lifeboard.shared.platform.PluginSummary
+import com.lifeboard.shared.platform.PluginWebFetchRequest
 import com.lifeboard.shared.plugin.js.JsPluginManifest
 import com.lifeboard.shared.service.FakePluginHost
+import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
@@ -127,5 +132,127 @@ class SharedPluginWebBackendTest {
         """.trimIndent()
 
         assertNull(JsPluginManifest.parse(json))
+    }
+
+    @Test
+    fun `白名单条目规则与 Rust normalize_allowlist_entry 对齐`() {
+        // 合法写法：裸域、子域通配、大小写与首尾空白被规范化
+        assertEquals("example.com", JsPluginManifest.normalizeAllowlistEntry(" Example.COM "))
+        assertEquals("*.example.com", JsPluginManifest.normalizeAllowlistEntry("*.example.com"))
+        assertEquals("localhost", JsPluginManifest.normalizeAllowlistEntry("localhost"))
+        // Rust 拒绝而旧 Kotlin 放行的写法
+        listOf(
+            ".example.com",
+            "example.com.",
+            "*..example.com",
+            "*.example.com.",
+            "example.com\\evil",
+            "exa\tmple.com",
+            "*.",
+            "",
+            "example.com:8080",
+            "example.com/path",
+        ).forEach { raw ->
+            assertNull(JsPluginManifest.normalizeAllowlistEntry(raw), "应拒绝：\"$raw\"")
+        }
+    }
+
+    // ───────── 重定向逐跳校验（SSRF） ─────────
+
+    private fun backendFor(allowlist: List<String>): SharedPluginWebBackend {
+        val manifest = """
+            {"id":"com.demo.web","apiVersion":5,"entry":"main.js",
+             "httpAllowlist":[${allowlist.joinToString(",") { "\"$it\"" }}]}
+        """.trimIndent()
+        val summary = PluginSummary(
+            pluginId = "com.demo.web",
+            displayName = "演示",
+            packageName = "com.demo.web",
+            versionName = "1.0.0",
+            archiveName = "demo.jsplugin",
+            metricCount = 0,
+            trusted = true,
+            signatureHashes = emptyList(),
+            needsLogin = false,
+        )
+        return SharedPluginWebBackend(
+            plugins = FakePluginHost(installed = listOf(summary)),
+            fileSystem = object : com.lifeboard.shared.plugin.fs.PluginFileSystem by FakeFileSystem() {
+                override fun readArchive(archiveName: String): Map<String, ByteArray> =
+                    mapOf(JsPluginManifest.MANIFEST_NAME to manifest.toByteArray())
+            },
+        )
+    }
+
+    @Test
+    fun `重定向到白名单外的主机被拦截`() = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        try {
+            // 首跳走 localhost（在白名单），302 指到 127.0.0.1（不在白名单，模拟内网地址）
+            server.enqueue(
+                MockResponse().setResponseCode(302)
+                    .setHeader("Location", "http://127.0.0.1:${server.port}/secret"),
+            )
+            server.enqueue(MockResponse().setBody("内网数据"))
+            val backend = backendFor(listOf("localhost"))
+
+            val result = backend.fetch(
+                "com.demo.web",
+                PluginWebFetchRequest(url = "http://localhost:${server.port}/start"),
+            )
+
+            assertFalse(result.ok)
+            assertContains(result.error.orEmpty(), "白名单")
+            assertEquals(1, server.requestCount, "白名单外的那一跳不应发出")
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `白名单内的重定向照常跟随`() = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "/next"))
+            server.enqueue(MockResponse().setBody("ok-body"))
+            val backend = backendFor(listOf("localhost"))
+
+            val result = backend.fetch(
+                "com.demo.web",
+                PluginWebFetchRequest(url = "http://localhost:${server.port}/start"),
+            )
+
+            assertTrue(result.ok, result.error)
+            assertEquals(200, result.status)
+            assertEquals("ok-body", result.body)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `clearPlugin 后不再带旧 Cookie`() = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(MockResponse().setHeader("Set-Cookie", "sid=abc; Path=/"))
+            server.enqueue(MockResponse())
+            server.enqueue(MockResponse())
+            val backend = backendFor(listOf("localhost"))
+            val url = "http://localhost:${server.port}/"
+
+            backend.fetch("com.demo.web", PluginWebFetchRequest(url = url))
+            backend.fetch("com.demo.web", PluginWebFetchRequest(url = url))
+            backend.clearPlugin("com.demo.web")
+            backend.fetch("com.demo.web", PluginWebFetchRequest(url = url))
+
+            server.takeRequest()
+            assertEquals("sid=abc", server.takeRequest().getHeader("Cookie"))
+            assertNull(server.takeRequest().getHeader("Cookie"), "清数据后不应再带登录 Cookie")
+        } finally {
+            server.shutdown()
+        }
     }
 }

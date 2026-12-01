@@ -92,6 +92,24 @@ data class ProgressRingSpec(
     val subtitle: String? = null,
 ) : ChartSpec
 
+/**
+ * 构成条：按类别拆时长（如睡眠深/浅/REM/清醒），画成一条水平堆叠条。
+ *
+ * 与 [BarChartSpec] 的区别是「各段加起来等于整体」。`minutes` 为 0 的段宿主跳过。
+ *
+ * @property totalText 总计文案；为 null 时宿主按各段之和自动生成
+ */
+data class StageChartSpec(
+    val stages: List<StageSegment>,
+    val totalText: String? = null,
+) : ChartSpec
+
+/** 构成条的一段 */
+data class StageSegment(
+    val label: String,
+    val minutes: Double,
+)
+
 /** 图表上的一个数据点 */
 data class ChartPoint(
     val label: String,

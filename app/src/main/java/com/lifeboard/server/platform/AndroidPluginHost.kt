@@ -2,6 +2,7 @@ package com.lifeboard.server.platform
 
 import android.content.Context
 import android.net.Uri
+import com.lifeboard.app.rust.PluginWebRuntime
 import com.lifeboard.server.plugin.CredentialVault
 import com.lifeboard.server.plugin.InstallOutcome
 import com.lifeboard.server.plugin.PluginManager
@@ -167,10 +168,13 @@ class AndroidPluginHost(
 
     override suspend fun uninstall(pluginId: String, clearData: Boolean) = withContext(Dispatchers.IO) {
         PluginManager.uninstall(appContext, pluginId, clearData)
+        // 登录 Cookie 也是插件数据：清数据时一并丢弃网页后端里的会话
+        if (clearData) PluginWebRuntime.clearPlugin(pluginId)
     }
 
     override suspend fun clearPluginData(pluginId: String) = withContext(Dispatchers.IO) {
         PluginManager.clearPluginData(appContext, pluginId)
+        PluginWebRuntime.clearPlugin(pluginId)
     }
 
     override suspend fun uninstallPending(archiveName: String) = withContext(Dispatchers.IO) {

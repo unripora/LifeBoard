@@ -85,7 +85,8 @@ if not "!CODE!"=="0" (
 )
 
 call :step "Building shell (first run is slow, then incremental)"
-call cargo build --manifest-path "%TAURI%\Cargo.toml"
+rem custom-protocol: load the bundled web/dist instead of devUrl (same as cargo tauri build)
+call cargo build --manifest-path "%TAURI%\Cargo.toml" --features custom-protocol
 if errorlevel 1 (
     echo    [FAILED] Shell build failed. The first error line above is the reason.
     goto :fail
@@ -106,7 +107,7 @@ call :kill_old
 call :step "Launching shell"
 echo    A window will open; close it to quit.
 echo.
-call cargo run --manifest-path "%TAURI%\Cargo.toml"
+call cargo run --manifest-path "%TAURI%\Cargo.toml" --features custom-protocol
 set "CODE=!ERRORLEVEL!"
 echo.
 if "!CODE!"=="0" (

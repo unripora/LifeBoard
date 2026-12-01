@@ -247,6 +247,8 @@ pub struct WsHub {
     seq: AtomicU64,
     /// 与 `ReqwestHost` 共用的钉扎 CA（DER）。
     pinned_ca: Arc<Mutex<Option<Vec<u8>>>>,
+    /// 宿主起的长驻任务（订阅主循环、连接读写端），`cancel_all` 时统一 abort。
+    tasks: Mutex<Vec<tokio::task::AbortHandle>>,
     runtime: Option<tokio::runtime::Runtime>,
 }
 
@@ -264,12 +266,24 @@ impl WsHub {
             lives: Mutex::new(HashMap::new()),
             seq: AtomicU64::new(1),
             pinned_ca,
+            tasks: Mutex::new(Vec::new()),
             runtime: Some(runtime),
         })
     }
 
     fn rt(&self) -> &tokio::runtime::Runtime {
         self.runtime.as_ref().expect("WS 运行时已关闭")
+    }
+
+    /// 起一个长驻任务并登记句柄；顺手清掉已结束的旧句柄，避免越积越多。
+    fn spawn_tracked<F>(&self, future: F)
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let handle = self.rt().spawn(future).abort_handle();
+        let mut tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        tasks.retain(|task| !task.is_finished());
+        tasks.push(handle);
     }
 
     fn next_id(&self, prefix: &str) -> String {
@@ -440,6 +454,9 @@ impl WsHub {
                     .ok_or("watch 需要 url")?
                     .to_string();
                 let headers = header_pairs(args.get(1));
+                // TLS 配置在这里一次算好：订阅任务只持有所需字段，不持有 hub，
+                // 否则 hub ↔ 任务互相强引用，插件停用后订阅会永远重连。
+                let config = self.client_config().map(Arc::new);
                 let id = self.next_id("live");
                 let (tx, rx) = mpsc::unbounded_channel();
                 let conn = Arc::new(LiveConn {
@@ -462,11 +479,7 @@ impl WsHub {
                     }
                     lives.insert(id.clone(), conn.clone());
                 }
-                let hub = self.clone();
-                let live_id = id.clone();
-                self.rt().spawn(async move {
-                    hub.run_live(live_id, conn, url, headers, rx).await;
-                });
+                self.spawn_tracked(run_live(conn, config, url, headers, rx));
                 Ok(quote(&id))
             }
             "ctx.live.pause" | "ctx.live.resume" | "ctx.live.close" | "ctx.live.state" => {
@@ -634,7 +647,7 @@ impl WsHub {
 
         // 写端
         let write_conn = conn.clone();
-        self.rt().spawn(async move {
+        self.spawn_tracked(async move {
             while let Some(item) = rx.recv().await {
                 let message = match item {
                     Out::Text(text) => Message::Text(text.into()),
@@ -665,7 +678,7 @@ impl WsHub {
 
         // 读端
         let read_conn = conn.clone();
-        self.rt().spawn(async move {
+        self.spawn_tracked(async move {
             while let Some(item) = source.next().await {
                 match item {
                     Ok(Message::Text(text)) => {
@@ -733,208 +746,6 @@ impl WsHub {
         Ok(quote(&id))
     }
 
-    /// 实时订阅主循环：连上 → 投递事件 → 退避重连（无次数上限）。
-    async fn run_live(
-        self: Arc<Self>,
-        _id: String,
-        conn: Arc<LiveConn>,
-        url: String,
-        headers: Vec<(String, String)>,
-        mut rx: mpsc::UnboundedReceiver<Out>,
-    ) {
-        let config = match self.client_config() {
-            Ok(config) => Arc::new(config),
-            Err(error) => {
-                conn.dispatch(LiveEvent::Closed {
-                    code: 1000,
-                    reason: String::new(),
-                    clean: false,
-                    error: Some(error),
-                });
-                conn.closed.store(true, Ordering::SeqCst);
-                conn.set_state("closed");
-                return;
-            }
-        };
-        let mut attempt: u32 = 0;
-        let mut connected_once = false;
-        loop {
-            if conn.closed.load(Ordering::SeqCst) {
-                return;
-            }
-            let connector = Connector::Rustls(config.clone());
-            let connect = tokio::time::timeout(CONNECT_TIMEOUT, async {
-                let mut request = url
-                    .clone()
-                    .into_client_request()
-                    .map_err(|error| format!("WebSocket 地址或请求头无效：{error}"))?;
-                for (name, value) in &headers {
-                    let header = name
-                        .parse::<tokio_tungstenite::tungstenite::http::HeaderName>()
-                        .map_err(|_| format!("WebSocket 地址或请求头无效：{name}"))?;
-                    let value = value
-                        .parse::<tokio_tungstenite::tungstenite::http::HeaderValue>()
-                        .map_err(|_| format!("WebSocket 地址或请求头无效：{name}"))?;
-                    request.headers_mut().insert(header, value);
-                }
-                connect_async_tls_with_config(request, None, false, Some(connector))
-                    .await
-                    .map_err(|error| format!("WebSocket 连接失败：{error}"))
-            })
-            .await;
-            let stream = match connect {
-                Ok(Ok((stream, _))) => stream,
-                Ok(Err(error)) => {
-                    if error.contains("地址或请求头无效") {
-                        conn.dispatch(LiveEvent::Closed {
-                            code: 1000,
-                            reason: String::new(),
-                            clean: false,
-                            error: Some(error),
-                        });
-                        conn.closed.store(true, Ordering::SeqCst);
-                        conn.set_state("closed");
-                        return;
-                    }
-                    if !schedule_reconnect(&conn, &mut attempt).await {
-                        return;
-                    }
-                    continue;
-                }
-                Err(_) => {
-                    if !schedule_reconnect(&conn, &mut attempt).await {
-                        return;
-                    }
-                    continue;
-                }
-            };
-
-            attempt = 0;
-            conn.attempts.store(0, Ordering::SeqCst);
-            conn.set_state("open");
-            conn.dispatch(LiveEvent::Open {
-                reconnected: connected_once,
-            });
-            connected_once = true;
-
-            let (mut sink, mut source) = stream.split();
-            // 心跳：30 秒一次 Ping，用于发现半开连接
-            let ping_conn = conn.clone();
-            let ping = self.rt().spawn(async move {
-                let mut ticker = tokio::time::interval(LIVE_PING_INTERVAL);
-                loop {
-                    ticker.tick().await;
-                    if ping_conn.closed.load(Ordering::SeqCst)
-                        || ping_conn.out.send(Out::Ping).is_err()
-                    {
-                        break;
-                    }
-                }
-            });
-
-            let mut writer_open = true;
-            loop {
-                tokio::select! {
-                    outgoing = rx.recv(), if writer_open => {
-                        match outgoing {
-                            Some(Out::Text(text)) => {
-                                if sink.send(Message::Text(text.into())).await.is_err() {
-                                    writer_open = false;
-                                }
-                            }
-                            Some(Out::Binary(bytes)) => {
-                                if sink.send(Message::Binary(bytes.into())).await.is_err() {
-                                    writer_open = false;
-                                }
-                            }
-                            Some(Out::Ping) => {
-                                if sink.send(Message::Ping(Vec::new().into())).await.is_err() {
-                                    writer_open = false;
-                                }
-                            }
-                            Some(Out::Pong(payload)) => {
-                                if sink.send(Message::Pong(payload.into())).await.is_err() {
-                                    writer_open = false;
-                                }
-                            }
-                            Some(Out::Close(code, reason)) => {
-                                let code = if code == 1000 { CloseCode::Normal } else { CloseCode::Library(code) };
-                                let _ = sink.send(Message::Close(Some(CloseFrame { code, reason: reason.into() }))).await;
-                                break;
-                            }
-                            None => writer_open = false,
-                        }
-                    }
-                    incoming = source.next() => {
-                        match incoming {
-                            Some(Ok(Message::Text(text))) => {
-                                if text.len() > MAX_FRAME_BYTES {
-                                    conn.dispatch(LiveEvent::Closed {
-                                        code: 1000,
-                                        reason: String::new(),
-                                        clean: false,
-                                        error: Some(format!("单帧超过 {MAX_FRAME_BYTES} 字节，已关闭订阅")),
-                                    });
-                                    conn.closed.store(true, Ordering::SeqCst);
-                                    conn.set_state("closed");
-                                    ping.abort();
-                                    return;
-                                }
-                                conn.deliver(LiveEvent::Message(text.to_string()));
-                            }
-                            Some(Ok(Message::Binary(_))) => {}
-                            Some(Ok(Message::Ping(payload))) => {
-                                let _ = sink.send(Message::Pong(payload)).await;
-                            }
-                            Some(Ok(Message::Pong(_))) | Some(Ok(Message::Frame(_))) => {}
-                            Some(Ok(Message::Close(frame))) => {
-                                let (code, reason) = match frame {
-                                    Some(frame) => (u16::from(frame.code), frame.reason.to_string()),
-                                    None => (1000, String::new()),
-                                };
-                                if conn.closed.load(Ordering::SeqCst) {
-                                    conn.dispatch(LiveEvent::Closed { code, reason, clean: true, error: None });
-                                    ping.abort();
-                                    return;
-                                }
-                                // 对端主动断开：进入退避重连
-                                if !schedule_reconnect(&conn, &mut attempt).await {
-                                    ping.abort();
-                                    return;
-                                }
-                                ping.abort();
-                                break;
-                            }
-                            Some(Err(error)) => {
-                                let text = ws_error_text(&error);
-                                if !schedule_reconnect(&conn, &mut attempt).await {
-                                    conn.dispatch(LiveEvent::Closed {
-                                        code: 1006,
-                                        reason: String::new(),
-                                        clean: false,
-                                        error: Some(text),
-                                    });
-                                    ping.abort();
-                                    return;
-                                }
-                                ping.abort();
-                                break;
-                            }
-                            None => {
-                                if !schedule_reconnect(&conn, &mut attempt).await {
-                                    ping.abort();
-                                    return;
-                                }
-                                ping.abort();
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     /// 关闭该插件的全部连接与订阅（插件卸载/进程退出时调用）。
     pub fn cancel_all(&self) {
         let conns: Vec<Arc<WsConn>> = self
@@ -957,6 +768,15 @@ impl WsHub {
             conn.set_state("closed");
             conn.notify.notify_waiters();
         }
+        // 订阅主循环可能正睡在退避里或阻塞在 socket 上：直接 abort，不等它自己醒
+        let tasks: Vec<tokio::task::AbortHandle> = self
+            .tasks
+            .lock()
+            .map(|mut guard| guard.drain(..).collect())
+            .unwrap_or_default();
+        for task in tasks {
+            task.abort();
+        }
     }
 }
 
@@ -969,6 +789,209 @@ impl Drop for WsHub {
         }
     }
 }
+
+/// 实时订阅主循环：连上 → 投递事件 → 退避重连（无次数上限）。
+///
+/// 只持有订阅自身所需的字段（连接状态、TLS 配置、地址与请求头），
+/// 不持有 [`WsHub`]：hub 析构或 `cancel_all` 时能把它停下。
+async fn run_live(
+    conn: Arc<LiveConn>,
+    config: Result<Arc<rustls::ClientConfig>, String>,
+    url: String,
+    headers: Vec<(String, String)>,
+    mut rx: mpsc::UnboundedReceiver<Out>,
+) {
+    let config = match config {
+        Ok(config) => config,
+        Err(error) => {
+            conn.dispatch(LiveEvent::Closed {
+                code: 1000,
+                reason: String::new(),
+                clean: false,
+                error: Some(error),
+            });
+            conn.closed.store(true, Ordering::SeqCst);
+            conn.set_state("closed");
+            return;
+        }
+    };
+    let mut attempt: u32 = 0;
+    let mut connected_once = false;
+    loop {
+        if conn.closed.load(Ordering::SeqCst) {
+            return;
+        }
+        let connector = Connector::Rustls(config.clone());
+        let connect = tokio::time::timeout(CONNECT_TIMEOUT, async {
+            let mut request = url
+                .clone()
+                .into_client_request()
+                .map_err(|error| format!("WebSocket 地址或请求头无效：{error}"))?;
+            for (name, value) in &headers {
+                let header = name
+                    .parse::<tokio_tungstenite::tungstenite::http::HeaderName>()
+                    .map_err(|_| format!("WebSocket 地址或请求头无效：{name}"))?;
+                let value = value
+                    .parse::<tokio_tungstenite::tungstenite::http::HeaderValue>()
+                    .map_err(|_| format!("WebSocket 地址或请求头无效：{name}"))?;
+                request.headers_mut().insert(header, value);
+            }
+            connect_async_tls_with_config(request, None, false, Some(connector))
+                .await
+                .map_err(|error| format!("WebSocket 连接失败：{error}"))
+        })
+        .await;
+        let stream = match connect {
+            Ok(Ok((stream, _))) => stream,
+            Ok(Err(error)) => {
+                if error.contains("地址或请求头无效") {
+                    conn.dispatch(LiveEvent::Closed {
+                        code: 1000,
+                        reason: String::new(),
+                        clean: false,
+                        error: Some(error),
+                    });
+                    conn.closed.store(true, Ordering::SeqCst);
+                    conn.set_state("closed");
+                    return;
+                }
+                if !schedule_reconnect(&conn, &mut attempt).await {
+                    return;
+                }
+                continue;
+            }
+            Err(_) => {
+                if !schedule_reconnect(&conn, &mut attempt).await {
+                    return;
+                }
+                continue;
+            }
+        };
+
+        attempt = 0;
+        conn.attempts.store(0, Ordering::SeqCst);
+        conn.set_state("open");
+        conn.dispatch(LiveEvent::Open {
+            reconnected: connected_once,
+        });
+        connected_once = true;
+
+        let (mut sink, mut source) = stream.split();
+        // 心跳：30 秒一次 Ping，用于发现半开连接（随运行时一起关闭）
+        let ping_conn = conn.clone();
+        let ping = tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(LIVE_PING_INTERVAL);
+            loop {
+                ticker.tick().await;
+                if ping_conn.closed.load(Ordering::SeqCst)
+                    || ping_conn.out.send(Out::Ping).is_err()
+                {
+                    break;
+                }
+            }
+        });
+
+        let mut writer_open = true;
+        loop {
+            tokio::select! {
+                outgoing = rx.recv(), if writer_open => {
+                    match outgoing {
+                        Some(Out::Text(text)) => {
+                            if sink.send(Message::Text(text.into())).await.is_err() {
+                                writer_open = false;
+                            }
+                        }
+                        Some(Out::Binary(bytes)) => {
+                            if sink.send(Message::Binary(bytes.into())).await.is_err() {
+                                writer_open = false;
+                            }
+                        }
+                        Some(Out::Ping) => {
+                            if sink.send(Message::Ping(Vec::new().into())).await.is_err() {
+                                writer_open = false;
+                            }
+                        }
+                        Some(Out::Pong(payload)) => {
+                            if sink.send(Message::Pong(payload.into())).await.is_err() {
+                                writer_open = false;
+                            }
+                        }
+                        Some(Out::Close(code, reason)) => {
+                            let code = if code == 1000 { CloseCode::Normal } else { CloseCode::Library(code) };
+                            let _ = sink.send(Message::Close(Some(CloseFrame { code, reason: reason.into() }))).await;
+                            break;
+                        }
+                        None => writer_open = false,
+                    }
+                }
+                incoming = source.next() => {
+                    match incoming {
+                        Some(Ok(Message::Text(text))) => {
+                            if text.len() > MAX_FRAME_BYTES {
+                                conn.dispatch(LiveEvent::Closed {
+                                    code: 1000,
+                                    reason: String::new(),
+                                    clean: false,
+                                    error: Some(format!("单帧超过 {MAX_FRAME_BYTES} 字节，已关闭订阅")),
+                                });
+                                conn.closed.store(true, Ordering::SeqCst);
+                                conn.set_state("closed");
+                                ping.abort();
+                                return;
+                            }
+                            conn.deliver(LiveEvent::Message(text.to_string()));
+                        }
+                        Some(Ok(Message::Binary(_))) => {}
+                        Some(Ok(Message::Ping(payload))) => {
+                            let _ = sink.send(Message::Pong(payload)).await;
+                        }
+                        Some(Ok(Message::Pong(_))) | Some(Ok(Message::Frame(_))) => {}
+                        Some(Ok(Message::Close(frame))) => {
+                            let (code, reason) = match frame {
+                                Some(frame) => (u16::from(frame.code), frame.reason.to_string()),
+                                None => (1000, String::new()),
+                            };
+                            if conn.closed.load(Ordering::SeqCst) {
+                                conn.dispatch(LiveEvent::Closed { code, reason, clean: true, error: None });
+                                ping.abort();
+                                return;
+                            }
+                            // 对端主动断开：进入退避重连
+                            if !schedule_reconnect(&conn, &mut attempt).await {
+                                ping.abort();
+                                return;
+                            }
+                            ping.abort();
+                            break;
+                        }
+                        Some(Err(error)) => {
+                            let text = ws_error_text(&error);
+                            if !schedule_reconnect(&conn, &mut attempt).await {
+                                conn.dispatch(LiveEvent::Closed {
+                                    code: 1006,
+                                    reason: String::new(),
+                                    clean: false,
+                                    error: Some(text),
+                                });
+                                ping.abort();
+                                return;
+                            }
+                            ping.abort();
+                            break;
+                        }
+                        None => {
+                            if !schedule_reconnect(&conn, &mut attempt).await {
+                                ping.abort();
+                                return;
+                            }
+                            ping.abort();
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
 
 async fn schedule_reconnect(conn: &Arc<LiveConn>, attempt: &mut u32) -> bool {
     if conn.closed.load(Ordering::SeqCst) {
@@ -990,27 +1013,38 @@ fn backoff_ms(attempt: u32) -> u64 {
     (1000u64 << shift).min(MAX_BACKOFF_MS)
 }
 
+/// 等下一帧。
+///
+/// 先登记 `notified` 并 `enable()`，再查队列：`notify_waiters` 只唤醒已登记的等待者，
+/// 若先查队列再登记，中间到达的帧会丢掉这次唤醒，`recv` 一直挂起。
 async fn wait_frame(conn: Arc<WsConn>) -> Result<String, String> {
     loop {
+        let notified = conn.notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
         if let Some(frame) = conn.pop_frame() {
             return Ok(frame.to_json());
         }
         if conn.closed.load(Ordering::SeqCst) {
             return Err("连接已关闭".to_string());
         }
-        conn.notify.notified().await;
+        notified.await;
     }
 }
 
+/// 等下一个订阅事件；唤醒顺序同 [`wait_frame`]。
 async fn wait_event(conn: Arc<LiveConn>) -> Result<String, String> {
     loop {
+        let notified = conn.notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
         if let Some(event) = conn.pop_event() {
             return Ok(event.to_json());
         }
         if conn.closed.load(Ordering::SeqCst) {
             return Err("订阅已关闭".to_string());
         }
-        conn.notify.notified().await;
+        notified.await;
     }
 }
 

@@ -105,7 +105,10 @@ export function EChart({
   }, [])
 
   useEffect(() => {
-    chart.current?.setOption(option)
+    // option 每次都是完整描述：notMerge 整体替换，避免换图表类型（如折线→饼图）
+    // 后残留旧的坐标轴 / visualMap。本组件无 echarts.connect 联动与 dataZoom 等
+    // 需跨更新保留的交互状态，整体替换只损失「同系列平滑过渡」动画，可接受。
+    chart.current?.setOption(option, { notMerge: true })
   }, [option])
 
   return <div ref={host} className={className} style={style} />

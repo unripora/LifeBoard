@@ -143,7 +143,11 @@ impl PluginInvoker for DesktopInvoker {
             .iter()
             .map(|(key, value)| (key.clone(), Value::String(value.clone())))
             .collect();
-        let args = json!([Value::Object(inputs), json!({ "intent": intent })]);
+        // 核心传大写意图，插件契约是小写（与 Kotlin `LoginIntent.name.lowercase()` 一致）
+        let args = json!([
+            Value::Object(inputs),
+            json!({ "intent": intent.to_ascii_lowercase() })
+        ]);
         let value = match self.call(plugin_id, "login", args) {
             Ok(value) => value,
             Err(message) => return LoginResult::Failure { message },

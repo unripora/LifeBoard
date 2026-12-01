@@ -41,6 +41,11 @@ windows-core = "0.62"
 # 读取/写入 java.util.prefs 同款注册表节点（设置与插件信任），也用于读系统代理
 winreg = "0.56"
 
+[features]
+# 打开后从内置的 frontendDist（web/dist）加载页面；不开则是 dev 模式、加载 devUrl。
+# `cargo tauri build` 会自动打开它；直接用 cargo build/run 时必须显式 `--features custom-protocol`。
+custom-protocol = ["tauri/custom-protocol"]
+
 [profile.release]
 panic = "abort"
 codegen-units = 1

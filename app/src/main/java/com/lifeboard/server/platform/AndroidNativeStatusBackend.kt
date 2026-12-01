@@ -82,7 +82,8 @@ class AndroidNativeStatusBackend(private val context: Context) : NativeStatusBac
             key = KEY_LSPOSED,
             title = "LSPosed 模块",
             description = if (granted) {
-                "已捕获到系统通知 hook 上报，模块在 system_server 中正常工作"
+                // 接收器 exported 且无权限（D.6），上报来源无法证实，只如实说「收到过」
+                "曾收到过系统通知 hook 上报（来源未校验，仅供参考）"
             } else {
                 "未检测到 hook 上报：模块未启用、未重启生效，或最近没有收到通知"
             },

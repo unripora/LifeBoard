@@ -82,8 +82,8 @@ export const useWidgets = create<WidgetsStore>((set, get) => ({
         errors: { ...state.errors, [key]: null },
       }))
     } catch (error) {
+      // 失败保留上一棵树：偶发错误不该清空卡片，更不能让轮询因树变 null 而永久停止
       set((state) => ({
-        trees: { ...state.trees, [key]: null },
         loading: { ...state.loading, [key]: false },
         errors: {
           ...state.errors,

@@ -232,6 +232,9 @@ pub fn load(path: &Path) -> Result<PluginPackage, String> {
 }
 
 /// 从目录加载（开发态：`js-plugins/dsh` 这类布局）。
+///
+/// 收集规则与 ZIP 模式同一份（[`is_safe_entry_name`] + [`is_packaged_entry`]），
+/// 保证「目录直接加载」与「打成包后加载」算出同一个内容哈希。
 pub fn load_dir(root: &Path) -> Result<PluginPackage, String> {
     let manifest_path = root.join("manifest.json");
     let manifest_text = std::fs::read_to_string(&manifest_path)
@@ -246,6 +249,9 @@ pub fn load_dir(root: &Path) -> Result<PluginPackage, String> {
 }
 
 /// 从 `.jsplugin`（ZIP）加载。
+///
+/// 与 Kotlin `DesktopPluginFileSystem.readArchive` 一致：不安全路径与非打包条目
+/// 直接跳过，不进内存、不参与哈希。
 pub fn load_zip(path: &Path) -> Result<PluginPackage, String> {
     let file = std::fs::File::open(path).map_err(|error| format!("打开插件包失败：{error}"))?;
     let mut archive = zip::ZipArchive::new(file).map_err(|error| format!("解析 ZIP 失败：{error}"))?;
@@ -257,7 +263,10 @@ pub fn load_zip(path: &Path) -> Result<PluginPackage, String> {
         if entry.is_dir() {
             continue;
         }
-        let name = entry.name().trim_start_matches('/').to_string();
+        let name = entry.name().to_string();
+        if !is_safe_entry_name(&name) || !is_packaged_entry(&name) {
+            continue;
+        }
         let mut bytes = Vec::new();
         entry
             .read_to_end(&mut bytes)
@@ -289,12 +298,18 @@ fn build_package(manifest: PluginManifest, files: BTreeMap<String, Vec<u8>>) -> 
 }
 
 /// 与 Kotlin `computeContentHash` 一致：按文件名排序，`path\0content\0`，不含 manifest.json。
+///
+/// 排序按 Kotlin `String.compareTo` 的 UTF-16 码元序（`BTreeMap` 是 UTF-8 字节序，
+/// 二者只在 BMP 私用区与增补平面字符混排时不同，这里显式按 UTF-16 排以免分歧）；
+/// 路径按 UTF-8 编码喂入，与 Kotlin `String.toByteArray()` 默认编码一致。
 pub fn content_hash(files: &BTreeMap<String, Vec<u8>>) -> String {
+    let mut entries: Vec<(&String, &Vec<u8>)> = files
+        .iter()
+        .filter(|(path, _)| path.as_str() != "manifest.json")
+        .collect();
+    entries.sort_by(|(left, _), (right, _)| left.encode_utf16().cmp(right.encode_utf16()));
     let mut digest = sha2::Sha256::new();
-    for (path, bytes) in files {
-        if path == "manifest.json" {
-            continue;
-        }
+    for (path, bytes) in entries {
         digest.update(path.as_bytes());
         digest.update([0]);
         digest.update(bytes);
@@ -305,6 +320,43 @@ pub fn content_hash(files: &BTreeMap<String, Vec<u8>>) -> String {
         .iter()
         .map(|value| format!("{value:02x}"))
         .collect()
+}
+
+/// 允许随包保留的网页资源扩展名（与 Kotlin `PluginFileSystem.WEB_ASSET_EXTENSIONS` 一致）。
+const WEB_ASSET_EXTENSIONS: [&str; 14] = [
+    "html", "htm", "css", "js", "mjs", "svg", "png", "jpg", "jpeg", "gif", "webp", "woff",
+    "woff2", "json",
+];
+
+/// 是否属于随包保留的条目：manifest、包根脚本与 `web/**` 静态资源。
+///
+/// 与 Kotlin `PluginFileSystem.isPackagedEntry` 逐条对应；安装、加载与哈希共用。
+pub fn is_packaged_entry(name: &str) -> bool {
+    if name == "manifest.json" {
+        return true;
+    }
+    if name.ends_with(".js") && !name.starts_with("web/") {
+        return true;
+    }
+    if !name.starts_with("web/") {
+        return false;
+    }
+    // Kotlin `substringAfterLast('.', "")`：没有点时扩展名为空
+    let extension = name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_lowercase())
+        .unwrap_or_default();
+    WEB_ASSET_EXTENSIONS.contains(&extension.as_str())
+}
+
+/// 条目路径是否安全（与 Kotlin `PluginFileSystem.isSafeEntryName` 一致）：
+/// 拒绝空白、绝对路径、任何 `..` 与冒号。
+pub fn is_safe_entry_name(name: &str) -> bool {
+    !name.trim().is_empty()
+        && !name.starts_with('/')
+        && !name.starts_with('\\')
+        && !name.contains("..")
+        && !name.contains(':')
 }
 
 fn collect_dir(
@@ -326,7 +378,7 @@ fn collect_dir(
                 continue;
             }
             collect_dir(root, &path, out)?;
-        } else if name == "manifest.json" || name.ends_with(".js") {
+        } else if is_safe_entry_name(&name) && is_packaged_entry(&name) {
             let bytes =
                 std::fs::read(&path).map_err(|error| format!("读取 {name} 失败：{error}"))?;
             out.insert(name, bytes);
@@ -447,5 +499,121 @@ mod tests {
         assert_eq!(normalize_allowlist_entry("example.com:8443"), None);
         let raw = "AB:CD".to_string() + &"ef".repeat(30);
         assert_eq!(normalize_fingerprint(&raw), Some("abcd".to_string() + &"ef".repeat(30)));
+    }
+
+    #[test]
+    fn 打包条目过滤与_kotlin_规则一致() {
+        assert!(is_packaged_entry("manifest.json"));
+        assert!(is_packaged_entry("main.js"));
+        assert!(is_packaged_entry("lib/util.js"));
+        assert!(is_packaged_entry("web/index.html"));
+        assert!(is_packaged_entry("web/app.JS"));
+        assert!(is_packaged_entry("web/img/logo.PNG"));
+        assert!(!is_packaged_entry("README.md"));
+        assert!(!is_packaged_entry("main.ts"));
+        assert!(!is_packaged_entry("web/run.exe"));
+        assert!(!is_packaged_entry("web/noext"));
+        assert!(!is_packaged_entry("assets/a.png"));
+        for bad in ["", " ", "/abs.js", "\\abs.js", "../x.js", "a/../b.js", "C:x.js"] {
+            assert!(!is_safe_entry_name(bad), "{bad:?} 不应通过");
+        }
+    }
+
+    /// 已知答案：与 Kotlin `computeContentHash` 同一拼接方式，
+    /// 由独立实现（.NET SHA256 对 `main.js\0a\0web/index.html\0b\0` 的 UTF-8 字节）算出。
+    #[test]
+    fn 内容哈希与独立实现的已知答案一致() {
+        let mut files = BTreeMap::new();
+        files.insert("web/index.html".to_string(), b"b".to_vec());
+        files.insert("main.js".to_string(), b"a".to_vec());
+        files.insert("manifest.json".to_string(), b"{}".to_vec());
+        assert_eq!(
+            content_hash(&files),
+            "96a7d8e77ab1506e216f1c0a90b6ed333a5c2b1753dc9b20560a0a5b073132cd"
+        );
+    }
+
+    #[test]
+    fn 排序按_utf16_码元而不是_utf8_字节() {
+        // U+FF61（BMP 高位）与 U+1F600（增补平面）：UTF-8 字节序与 UTF-16 码元序相反
+        let bmp = "\u{FF61}.js".to_string();
+        let astral = "\u{1F600}.js".to_string();
+        assert!(bmp.as_bytes() < astral.as_bytes());
+        assert!(astral.encode_utf16().lt(bmp.encode_utf16()));
+
+        let mut files = BTreeMap::new();
+        files.insert(bmp.clone(), b"1".to_vec());
+        files.insert(astral.clone(), b"2".to_vec());
+        // 期望：按 UTF-16 序 astral 在前
+        let mut digest = sha2::Sha256::new();
+        for (path, bytes) in [(&astral, b"2"), (&bmp, b"1")] {
+            digest.update(path.as_bytes());
+            digest.update([0]);
+            digest.update(bytes);
+            digest.update([0]);
+        }
+        let expected: String = digest.finalize().iter().map(|v| format!("{v:02x}")).collect();
+        assert_eq!(content_hash(&files), expected);
+    }
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("lb-package-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// 同一份内容：ZIP 带杂项条目、目录带杂项文件，两种模式哈希必须相同，
+    /// 且等于只含打包条目时的哈希（杂项不参与）。
+    #[test]
+    fn 目录与_zip_两种模式只按打包条目计算哈希() {
+        use std::io::Write;
+        let manifest = r#"{"id":"demo","entry":"main.js"}"#;
+        let packaged: [(&str, &[u8]); 4] = [
+            ("manifest.json", manifest.as_bytes()),
+            ("main.js", b"export const a = 1;"),
+            ("web/index.html", b"<html></html>"),
+            ("web/style.css", b"body{}"),
+        ];
+        let extras: [(&str, &[u8]); 3] = [
+            ("README.md", b"doc"),
+            ("web/tool.exe", b"MZ"),
+            ("notes.txt", b"x"),
+        ];
+
+        // 目录模式
+        let dir = temp_dir("dir");
+        for (name, bytes) in packaged.iter().chain(extras.iter()) {
+            let path = dir.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+        let from_dir = load_dir(&dir).unwrap();
+
+        // ZIP 模式（含不安全条目，必须被跳过）
+        let zip_root = temp_dir("zip");
+        let zip_path = zip_root.join("demo.jsplugin");
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        for (name, bytes) in extras.iter().chain(packaged.iter()) {
+            writer.start_file(*name, options).unwrap();
+            writer.write_all(bytes).unwrap();
+        }
+        writer.start_file("../evil.js", options).unwrap();
+        writer.write_all(b"evil").unwrap();
+        writer.finish().unwrap();
+        let from_zip = load_zip(&zip_path).unwrap();
+
+        let mut only_packaged = BTreeMap::new();
+        for (name, bytes) in packaged {
+            only_packaged.insert(name.to_string(), bytes.to_vec());
+        }
+        let expected = content_hash(&only_packaged);
+        assert_eq!(from_dir.content_hash, expected, "目录模式混入了非打包条目");
+        assert_eq!(from_zip.content_hash, expected, "ZIP 模式混入了非打包条目");
+        assert!(from_zip.modules.iter().all(|(name, _)| name == "main.js"));
+
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(zip_root);
     }
 }

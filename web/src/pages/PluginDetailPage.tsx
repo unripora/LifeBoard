@@ -73,6 +73,7 @@ export function PluginDetailPage() {
   const { pluginId = '' } = useParams<{ pluginId: string }>()
   const navigate = useNavigate()
 
+  const storePluginId = usePluginDetail((s) => s.pluginId)
   const info = usePluginDetail((s) => s.info)
   const root = usePluginDetail((s) => s.root)
   const raw = usePluginDetail((s) => s.raw)
@@ -80,6 +81,7 @@ export function PluginDetailPage() {
   const rawLoading = usePluginDetail((s) => s.rawLoading)
   const busy = usePluginDetail((s) => s.busy)
   const missing = usePluginDetail((s) => s.missing)
+  const detailError = usePluginDetail((s) => s.error)
   const message = usePluginDetail((s) => s.message)
   const range = usePluginDetail((s) => s.range)
   const customFrom = usePluginDetail((s) => s.customFrom)
@@ -87,10 +89,12 @@ export function PluginDetailPage() {
 
   // M7：详情页的「插件自定义」同样优先用插件自己的网页
   const page = usePluginWeb((s) => s.pages[pluginId])
+  const pageChecked = usePluginWeb((s) => s.checked[pluginId])
   const loadPage = usePluginWeb((s) => s.load)
+  // 缓存失效（启停/覆盖安装等）后 checked 回到 false，随之重新拉取
   useEffect(() => {
-    void loadPage(pluginId)
-  }, [pluginId, loadPage])
+    if (!pageChecked) void loadPage(pluginId)
+  }, [pluginId, pageChecked, loadPage])
 
   const load = usePluginDetail((s) => s.load)
   const refresh = usePluginDetail((s) => s.refresh)
@@ -171,7 +175,26 @@ export function PluginDetailPage() {
     void saveOrder('custom', next)
   }
 
-  if (loading) return <div className="lb-hint">正在读取插件详情…</div>
+  // store 还停在上一个插件（切换后 effect 尚未跑）时也按加载中处理，避免串显旧插件
+  if (loading || storePluginId !== pluginId) {
+    return <div className="lb-hint">正在读取插件详情…</div>
+  }
+
+  // 首次读取就失败（没有任何旧数据可显示）：给错误与重试，不误判为「已卸载」
+  if (!missing && !info && detailError) {
+    return (
+      <div>
+        <PageTitle>插件详情</PageTitle>
+        <div className="lb-form-error">{detailError}</div>
+        <button className="lb-btn" onClick={() => void load(pluginId)}>
+          重试
+        </button>{' '}
+        <Link className="lb-btn" to="/plugins">
+          返回插件列表
+        </Link>
+      </div>
+    )
+  }
 
   if (missing || !info) {
     return (
@@ -372,8 +395,8 @@ export function PluginDetailPage() {
                   <NodeView
                     node={root}
                     busy={busy}
-                    onAction={(actionId, value) => void runAction(actionId, value)}
-                    onSessionSubmit={(key, text) => void runSessionSubmit(key, text)}
+                    onAction={(actionId, value) => void runAction(pluginId, actionId, value)}
+                    onSessionSubmit={(key, text) => void runSessionSubmit(pluginId, key, text)}
                   />
                 ) : (
                   <div className="lb-hint">插件还没有声明任何展示内容。</div>
@@ -392,7 +415,7 @@ export function PluginDetailPage() {
             <div className="lb-block">
               <div className="lb-block-title">操作</div>
               <div className="lb-detail-actions">
-                <button className="lb-btn" disabled={!info.trusted} onClick={() => void revoke()}>
+                <button className="lb-btn" disabled={!info.trusted} onClick={() => void revoke(pluginId)}>
                   停止使用
                 </button>
                 <button className="lb-btn" onClick={() => setConfirmClear(true)}>
@@ -429,7 +452,7 @@ export function PluginDetailPage() {
                 className="lb-btn lb-btn-danger"
                 onClick={() => {
                   setConfirmClear(false)
-                  void clearData()
+                  void clearData(pluginId)
                 }}
               >
                 清除数据
@@ -462,7 +485,7 @@ export function PluginDetailPage() {
                 className="lb-btn"
                 onClick={() => {
                   setConfirmUninstall(false)
-                  void uninstall(false).then((ok) => {
+                  void uninstall(pluginId, false).then((ok) => {
                     if (ok) navigate('/plugins')
                   })
                 }}
@@ -473,7 +496,7 @@ export function PluginDetailPage() {
                 className="lb-btn lb-btn-danger"
                 onClick={() => {
                   setConfirmUninstall(false)
-                  void uninstall(true).then((ok) => {
+                  void uninstall(pluginId, true).then((ok) => {
                     if (ok) navigate('/plugins')
                   })
                 }}

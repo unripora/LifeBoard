@@ -20,6 +20,9 @@ interface ChartsStore {
   refresh: (tabId: string) => Promise<void>
 }
 
+/** 请求序号：只有最新一次 `refresh` 的响应能落进 store */
+let requestSeq = 0
+
 export const useCharts = create<ChartsStore>((set, get) => ({
   tabId: null,
   data: {},
@@ -33,11 +36,20 @@ export const useCharts = create<ChartsStore>((set, get) => ({
   },
 
   async refresh(tabId) {
-    set({ loading: true })
+    // 发起时就记下目标页签并递增序号：快速切页签时旧页签晚到的响应直接丢弃，
+    // 不会把 tabId 改回旧页签。换页签时先清空上一页读数，避免串页。
+    const seq = ++requestSeq
+    if (get().tabId !== tabId) {
+      set({ tabId, data: {}, loading: true, error: null })
+    } else {
+      set({ loading: true })
+    }
     try {
       const result = await bridge.call('panel.chart.data', { tabId })
+      if (seq !== requestSeq) return
       set({ tabId, data: result, loading: false, error: null })
     } catch (error) {
+      if (seq !== requestSeq) return
       set({
         tabId,
         data: {},

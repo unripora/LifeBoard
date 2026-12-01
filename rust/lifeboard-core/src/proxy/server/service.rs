@@ -18,6 +18,22 @@ pub(super) struct Shared {
     pub(super) backend: Arc<dyn ProxyBackend>,
 }
 
+impl Shared {
+    /// `/fetch` 用的生效白名单：`None` 表示插件未安装或 manifest 不可读。
+    ///
+    /// 与 [`ProxyService::allowlist`] 同一口径：store 覆盖值优先，无覆盖回落 manifest。
+    pub(super) fn effective_allowlist(&self, plugin_id: &str) -> Option<Vec<String>> {
+        let manifest = self.backend.manifest_allowlist(plugin_id)?;
+        let override_entries = self.store.lock().unwrap().allowlist_override(plugin_id);
+        Some(pick_effective(override_entries, manifest))
+    }
+}
+
+/// 覆盖值优先，其次 manifest（两处白名单视图共用）。
+fn pick_effective(override_entries: Option<Vec<String>>, manifest: Vec<String>) -> Vec<String> {
+    override_entries.unwrap_or(manifest)
+}
+
 struct Running {
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
@@ -159,7 +175,7 @@ impl ProxyService {
             .manifest_allowlist(plugin_id)
             .unwrap_or_default();
         let override_entries = self.with_store(|store| store.allowlist_override(plugin_id));
-        let effective = override_entries.clone().unwrap_or_else(|| manifest.clone());
+        let effective = pick_effective(override_entries.clone(), manifest.clone());
         AllowlistInfo {
             plugin_id: plugin_id.to_string(),
             manifest,
@@ -207,11 +223,13 @@ impl ProxyService {
     ) -> ProxyStatus {
         let (running, actual_port, running_host) = {
             let runtime = self.runtime.lock().unwrap();
-            (
-                runtime.running.is_some(),
-                runtime.actual_port,
-                runtime.running_host.clone(),
-            )
+            // 监听线程遇致命错误会自行置 stop：此时即使句柄还在，也不再算运行中
+            let alive = runtime
+                .running
+                .as_ref()
+                .map(|running| !running.stop.load(Ordering::SeqCst))
+                .unwrap_or(false);
+            (alive, runtime.actual_port, runtime.running_host.clone())
         };
         let host = running_host.unwrap_or_else(|| config.host.clone());
         let base_url = if running {

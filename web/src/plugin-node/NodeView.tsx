@@ -325,8 +325,11 @@ export function WidgetCard({
   // M7：先问宿主有没有网页入口。有就用 iframe 渲染整页，没有才回落到节点树。
   const page = usePluginWeb((s) => s.pages[pluginId])
   const pageChecked = usePluginWeb((s) => s.checked[pluginId])
+  const pageError = usePluginWeb((s) => s.errors[pluginId])
   const loadPage = usePluginWeb((s) => s.load)
-  const useTree = pageChecked && !(page?.available && page.html)
+  // 网页入口查询失败时暂时回落到节点树（下次挂载或缓存失效后会重试）
+  const pageSettled = pageChecked || !!pageError
+  const useTree = pageSettled && !(page?.available && page.html)
 
   const tree = useWidgets((s) => s.trees[key])
   const loading = useWidgets((s) => s.loading[key])
@@ -340,9 +343,11 @@ export function WidgetCard({
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
 
+  // 挂载时、以及缓存被失效（插件安装/启停/变更）后 checked 回到 false 时重新拉取；
+  // 上次失败（只记 errors 不标 checked）的插件在卡片重新挂载时也会重试
   useEffect(() => {
-    void loadPage(pluginId)
-  }, [pluginId, loadPage])
+    if (!pageChecked) void loadPage(pluginId)
+  }, [pluginId, pageChecked, loadPage])
 
   useEffect(() => {
     if (!useTree) return
@@ -396,7 +401,7 @@ export function WidgetCard({
     }
   }
 
-  if (!pageChecked) {
+  if (!pageSettled) {
     return (
       <Card>
         <div className="lb-card-muted">正在读取插件页面…</div>

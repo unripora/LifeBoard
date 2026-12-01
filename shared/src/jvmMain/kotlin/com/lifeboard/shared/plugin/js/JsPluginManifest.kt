@@ -123,17 +123,20 @@ data class JsPluginManifest(
          *
          * manifest 解析与「插件详情页覆盖白名单」共用这一份规则：
          * 只接受主机名或以 `*.` 开头的子域通配，不接受协议、端口、路径。
+         *
+         * 与 Rust `proxy::policy::normalize_allowlist_entry` 逐条对齐：去掉 `*.` 前缀后的
+         * 域名不能为空，不能含空白、`/`、`\`、`:`，也不能以 `.` 开头或结尾
+         * （`.example.com`、`example.com.`、`*..example.com` 都拒绝）。
+         * 两端规则不一致会出现同一份 manifest 在一端能装、另一端拒载。
          */
         fun normalizeAllowlistEntry(raw: String): String? {
-            val value = raw.trim()
-            if (value.isEmpty()) return null
-            val normalized = value.lowercase()
-            if (normalized.contains('/') || normalized.contains(':') ||
-                normalized.contains(' ') || normalized.contains('?')
-            ) {
+            val normalized = raw.trim().lowercase()
+            if (normalized.isEmpty() || normalized.any { it.isWhitespace() }) return null
+            val domain = normalized.removePrefix("*.")
+            if (domain.isEmpty() || domain.contains('/') || domain.contains('\\') || domain.contains(':')) {
                 return null
             }
-            if (normalized.startsWith("*.") && normalized.length <= 2) return null
+            if (domain.startsWith('.') || domain.endsWith('.')) return null
             return normalized
         }
 

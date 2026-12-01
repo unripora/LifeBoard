@@ -12,6 +12,8 @@
  * 页面脚本可能在宿主发 `hello` 之前就调用 `lifeboard.call`。所以这里先缓存
  * 调用，等 `hello` 带上 channelId 后再统一发出，避免作者遇到「偶发挂起」。
  */
+import { FRAME_CALL_TIMEOUT_MS } from './protocol'
+
 export const FRAME_RUNTIME = `
 (function () {
   var channel = null;
@@ -78,9 +80,21 @@ export const FRAME_RUNTIME = `
   window.lifeboard = {
     call: function (method, params) {
       return new Promise(function (resolve, reject) {
+        var requestId = null;
+        // 超时从调用时起算（含等待 hello 的排队时间）：宿主漏回、iframe 被换掉时
+        // 插件拿到明确错误，pending 表也不会只增不减
+        var timer = setTimeout(function () {
+          var index = queued.indexOf(send);
+          if (index >= 0) queued.splice(index, 1);
+          if (requestId !== null) pending.delete(requestId);
+          reject(new Error('调用超时（' + Math.round(${FRAME_CALL_TIMEOUT_MS} / 1000) + 's 未返回）：' + method));
+        }, ${FRAME_CALL_TIMEOUT_MS});
         function send() {
-          var requestId = String(++seq);
-          pending.set(requestId, { resolve: resolve, reject: reject });
+          requestId = String(++seq);
+          pending.set(requestId, {
+            resolve: function (value) { clearTimeout(timer); resolve(value); },
+            reject: function (error) { clearTimeout(timer); reject(error); },
+          });
           post({ type: 'call', requestId: requestId, method: method, params: params == null ? null : params });
         }
         if (channel) send();

@@ -1,4 +1,4 @@
-﻿//! 插件仓库：扫描、安装、信任、卸载（实现核心 `PluginHost`）。
+//! 插件仓库：扫描、安装、信任、卸载（实现核心 `PluginHost`）。
 //!
 //! 与 Kotlin `DesktopPluginRepository` 对齐：全量重扫的结果缓存一份，
 //! 只在安装/信任/卸载/手动刷新时重建；安装不等于信任，覆盖安装必须重新确认。
@@ -38,8 +38,8 @@ impl PluginRegistry {
         let mut broken = Vec::new();
 
         for archive_name in files::list_archives(files::JS_SUFFIX) {
-            let path = files::archive_path(&archive_name);
-            let package = match package::load(&path) {
+            let loaded = files::archive_path(&archive_name).and_then(|path| package::load(&path));
+            let package = match loaded {
                 Ok(package) => package,
                 Err(reason) => {
                     broken.push(PendingPlugin {
@@ -185,8 +185,21 @@ impl PluginRegistry {
             };
         }
 
+        // manifest id 会拼成包文件名与解压目录名：分隔符、`..`、盘符一律拒绝
+        if !files::is_safe_plugin_id(&package.manifest.id) {
+            let _ = std::fs::remove_file(&staged);
+            return PluginInstallResult::Failed {
+                reason: format!("manifest id 非法：\"{}\"", package.manifest.id),
+            };
+        }
         let target_name = format!("{}{}", package.manifest.id, files::JS_SUFFIX);
-        let target = files::archive_path(&target_name);
+        let target = match files::archive_path(&target_name) {
+            Ok(target) => target,
+            Err(reason) => {
+                let _ = std::fs::remove_file(&staged);
+                return PluginInstallResult::Failed { reason };
+            }
+        };
         if target.is_file() {
             if let Ok(existing) = package::load(&target) {
                 self.set_staged(Some(StagedConflict {
@@ -224,16 +237,19 @@ impl PluginRegistry {
         if !staged.path.is_file() {
             return false;
         }
-        let target_name = match package::load(&staged.path) {
-            Ok(package) => format!("{}{}", package.manifest.id, files::JS_SUFFIX),
-            Err(_) => {
+        let plugin_id = match package::load(&staged.path) {
+            Ok(package) if files::is_safe_plugin_id(&package.manifest.id) => package.manifest.id,
+            _ => {
                 let _ = std::fs::remove_file(&staged.path);
                 return false;
             }
         };
+        let target_name = format!("{plugin_id}{}", files::JS_SUFFIX);
         let _ = staged.target_name;
         let ok = commit(&staged.path, &target_name);
         if ok {
+            // 覆盖后旧运行时仍在跑旧代码：停掉，下次调用按新包重建
+            self.drop_worker(&plugin_id);
             self.refresh();
         }
         ok
@@ -264,8 +280,7 @@ impl PluginRegistry {
         let Some(archive) = archive else {
             return false;
         };
-        let path = files::archive_path(&archive);
-        let Ok(package) = package::load(&path) else {
+        let Ok(package) = files::archive_path(&archive).and_then(|path| package::load(&path)) else {
             return false;
         };
         let info = package_info_of(&package, archive);
@@ -296,7 +311,9 @@ impl PluginRegistry {
         };
         self.drop_worker(plugin_id);
         files::delete_archive(&entry.archive_name);
-        files::delete_dir(&files::plugins_root().join(stem(&entry.archive_name)));
+        if let Ok(dir) = files::archive_dir(&entry.archive_name) {
+            files::delete_dir(&dir);
+        }
         self.trust().revoke_package(&entry.package_name);
         self.trust().forget_installed(&entry.package_name);
         self.lock_state().revoked.remove(&entry.package_name);
@@ -317,9 +334,23 @@ impl PluginRegistry {
     }
 
     /// 删除一个还没信任（或加载失败）的包。
+    ///
+    /// `archive_name` 来自页面，必须是当前盘面 pending/broken 列表里的条目，
+    /// 否则拒绝：不在列表里的名字一律不拼路径、不删任何东西。
     pub fn uninstall_pending(&self, archive_name: &str) -> bool {
+        let listed = self
+            .pending()
+            .iter()
+            .chain(self.broken().iter())
+            .any(|item| item.archive_name == archive_name);
+        if !listed {
+            return false;
+        }
+        let Ok(dir) = files::archive_dir(archive_name) else {
+            return false;
+        };
         let removed = files::delete_archive(archive_name);
-        files::delete_dir(&files::plugins_root().join(stem(archive_name)));
+        files::delete_dir(&dir);
         self.refresh();
         removed
     }

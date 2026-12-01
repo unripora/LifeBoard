@@ -14,6 +14,8 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State, Webview};
 
 const BRIDGE_EVENT: &str = "lifeboard:bridge";
+/// 核心未就绪时 `bridge_call` 最多等待的时长。
+const CORE_READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 fn ensure_main(webview: &Webview) -> Result<(), String> {
     if webview.label() == "main" {
@@ -25,7 +27,7 @@ fn ensure_main(webview: &Webview) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn bridge_call(
-    host: State<'_, HostState>,
+    app: AppHandle,
     webview: Webview,
     method: String,
     params: Option<Value>,
@@ -34,15 +36,19 @@ pub async fn bridge_call(
     if method.starts_with("shell.") || method.starts_with("core.") {
         return Err(format!("禁止从页面调用管理方法：{method}"));
     }
-    let host = host
-        .current()
-        .ok_or_else(|| "核心尚未启动".to_string())?;
-    let started = std::time::Instant::now();
     let method_for_log = method.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || host.call(&method, params.as_ref()))
-        .await
-        .map_err(|error| format!("核心调度失败：{error}"));
-    let elapsed = started.elapsed();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        // 窗口先于核心创建：首批调用等装配结束（失败立即带原因返回），不直接报错
+        let host = app
+            .state::<HostState>()
+            .wait_ready(CORE_READY_TIMEOUT)?;
+        let started = std::time::Instant::now();
+        let value = host.call(&method, params.as_ref());
+        Ok::<_, String>((value, started.elapsed()))
+    })
+    .await
+    .map_err(|error| format!("核心调度失败：{error}"))??;
+    let (value, elapsed) = result;
     // 慢调用落到壳日志：插件页/详情页卡顿时能直接看出是哪个桥方法、耗了多久
     if elapsed.as_millis() >= 200 {
         crate::log_line(&format!(
@@ -50,7 +56,7 @@ pub async fn bridge_call(
             elapsed.as_millis()
         ));
     }
-    result
+    Ok(value)
 }
 
 /// 平台能力快照（D10）。
@@ -122,10 +128,18 @@ pub async fn core_retry(
     webview: Webview,
 ) -> Result<(), String> {
     ensure_main(&webview)?;
+    host.begin();
     let opened = tauri::async_runtime::spawn_blocking(core_host::open)
         .await
-        .map_err(|error| format!("核心调度失败：{error}"))?;
-    host.replace(opened?);
+        .map_err(|error| format!("核心调度失败：{error}"))
+        .and_then(|result| result);
+    match opened {
+        Ok(opened) => host.replace(opened),
+        Err(error) => {
+            host.fail(&error);
+            return Err(error);
+        }
+    }
     crate::emit_core_ready(&app);
     Ok(())
 }

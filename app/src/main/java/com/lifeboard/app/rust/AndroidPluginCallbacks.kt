@@ -7,6 +7,7 @@ import com.lifeboard.plugin.api.LoginOptions
 import com.lifeboard.plugin.api.LoginResult
 import com.lifeboard.plugin.api.PluginHealth
 import com.lifeboard.shared.bridge.PluginNodeJson
+import com.lifeboard.shared.log.AppLogger
 import com.lifeboard.shared.platform.CollectOutcome
 import com.lifeboard.shared.platform.PendingPlugin
 import com.lifeboard.shared.platform.PickedFile
@@ -63,36 +64,39 @@ class AndroidHostPluginHost(
 
     override fun engineAvailable(): Boolean = host.engineAvailable()
 
-    override fun refreshJson(): String = runBlocking {
+    override fun refreshJson(): String = guarded("refresh", { EMPTY_ARRAY }) {
         callbackJson.encodeToString(
             ListSerializer(PluginSummary.serializer()),
             host.refresh(),
         )
     }
 
-    override fun pendingJson(): String = runBlocking {
+    override fun pendingJson(): String = guarded("pending", { EMPTY_ARRAY }) {
         callbackJson.encodeToString(
             ListSerializer(PendingPlugin.serializer()),
             host.pending(),
         )
     }
 
-    override fun brokenJson(): String = runBlocking {
+    override fun brokenJson(): String = guarded("broken", { EMPTY_ARRAY }) {
         callbackJson.encodeToString(
             ListSerializer(PendingPlugin.serializer()),
             host.broken(),
         )
     }
 
-    override fun install(path: String): String = runBlocking {
+    override fun install(path: String): String = guarded(
+        "install",
+        { reason -> installResultJson(PluginInstallResult.Failed(reason)) },
+    ) {
         installResultJson(host.install(decodePickedFile(path)))
     }
 
     override fun confirmOverwrite(packageName: String): Boolean =
-        runBlocking { host.confirmOverwrite(packageName) }
+        guarded("confirmOverwrite", { false }) { host.confirmOverwrite(packageName) }
 
     override fun discardStaged() {
-        runBlocking { host.discardStaged() }
+        guarded("discardStaged", { }) { host.discardStaged() }
     }
 
     override fun trust(packageName: String, signatureHashes: List<String>): Boolean =
@@ -117,29 +121,37 @@ class AndroidHostPluginInvoker(
 ) : HostPluginInvoker {
 
     override fun healthJson(pluginId: String): String? =
-        runBlocking { healthToJson(invoker.health(pluginId)) }
+        guarded("health", { reason -> healthToJson(PluginHealth.Broken(reason)) }) {
+            healthToJson(invoker.health(pluginId))
+        }
 
     override fun authStateJson(pluginId: String): String? =
-        runBlocking { invoker.authState(pluginId)?.let(::authToJson) }
+        guarded("authState", { null }) { invoker.authState(pluginId)?.let(::authToJson) }
 
     override fun detailUiJson(pluginId: String): String? =
-        runBlocking { PluginNodeJson.encode(invoker.detailUi(pluginId))?.toString() }
+        guarded("detailUi", { null }) {
+            PluginNodeJson.encode(invoker.detailUi(pluginId))?.toString()
+        }
 
     override fun collectNowJson(pluginId: String): String =
-        collectToJson(runBlocking { invoker.collectNow(pluginId) })
+        guarded("collectNow", { reason -> collectToJson(CollectOutcome.Failed(reason)) }) {
+            collectToJson(invoker.collectNow(pluginId))
+        }
 
     override fun loginJson(pluginId: String, intent: String, valuesJson: String): String =
-        runBlocking {
+        guarded("login", { reason -> loginToJson(LoginResult.Failure(reason)) }) {
             val values = parseValues(valuesJson)
             loginToJson(invoker.login(pluginId, values, LoginOptions(intentToLogin(intent))))
         }
 
     override fun logout(pluginId: String) {
-        runBlocking { invoker.logout(pluginId) }
+        guarded("logout", { }) { invoker.logout(pluginId) }
     }
 
     override fun actionJson(pluginId: String, actionId: String, value: String?): String =
-        runBlocking { actionToJson(invoker.onAction(pluginId, actionId, value)) }
+        guarded("action", ::actionFailureJson) {
+            actionToJson(invoker.onAction(pluginId, actionId, value))
+        }
 
     /**
      * 会话输入不在 [PluginInvoker] 上（它属于卡片后端），核心当前也走
@@ -154,7 +166,7 @@ class AndroidHostPluginDetail(
 ) : HostPluginDetail {
 
     override fun rawRecordsJson(pluginId: String, from: String?, to: String): String =
-        runBlocking {
+        guarded("rawRecords", { EMPTY_RAW_PAGE }) {
             val page = store.rawRecords(pluginId, from, to)
             buildJsonObject {
                 put(
@@ -198,7 +210,7 @@ class AndroidHostPluginWeb(
     private val backend: PluginWebBackend,
 ) : HostPluginWeb {
 
-    override fun pageJson(pluginId: String): String? = runBlocking {
+    override fun pageJson(pluginId: String): String? = guarded("webPage", { null }) {
         backend.page(pluginId)?.let { page ->
             buildJsonObject {
                 put("entry", page.entry)
@@ -207,8 +219,12 @@ class AndroidHostPluginWeb(
         }
     }
 
-    override fun fetchJson(pluginId: String, requestJson: String): String =
-        runBlocking { fetchToJson(backend.fetch(pluginId, parseRequest(requestJson))) }
+    override fun fetchJson(pluginId: String, requestJson: String): String = guarded(
+        "webFetch",
+        { reason -> fetchToJson(PluginWebFetchResult(ok = false, status = 0, error = reason)) },
+    ) {
+        fetchToJson(backend.fetch(pluginId, parseRequest(requestJson)))
+    }
 }
 
 /** 插件卡片。 */
@@ -216,7 +232,7 @@ class AndroidHostPluginWidgets(
     private val backend: PluginWidgetsBackend,
 ) : HostPluginWidgets {
 
-    override fun listWidgetsJson(): String = runBlocking {
+    override fun listWidgetsJson(): String = guarded("listWidgets", { EMPTY_ARRAY }) {
         buildJsonArray {
             backend.listWidgets().forEach { entry ->
                 add(
@@ -233,20 +249,54 @@ class AndroidHostPluginWidgets(
     }
 
     override fun treeJson(pluginId: String, widgetId: String): String? =
-        runBlocking { PluginNodeJson.encode(backend.tree(pluginId, widgetId))?.toString() }
+        guarded("widgetTree", { null }) {
+            PluginNodeJson.encode(backend.tree(pluginId, widgetId))?.toString()
+        }
 
     override fun actionJson(pluginId: String, actionId: String, value: String?): String =
-        runBlocking { actionToJson(backend.action(pluginId, actionId, value)) }
+        guarded("widgetAction", ::actionFailureJson) {
+            actionToJson(backend.action(pluginId, actionId, value))
+        }
 
     override fun submitSession(pluginId: String, key: String, text: String): Boolean =
-        runBlocking { backend.submitSession(pluginId, key, text) }
+        guarded("submitSession", { false }) { backend.submitSession(pluginId, key, text) }
 }
 
 // ───────── JSON 编码辅助 ─────────
 
-private fun success(block: suspend () -> Unit): Boolean = runCatching {
-    runBlocking { block() }
-}.isSuccess
+/** 回调降级时的空列表 / 空原始数据页，形状与核心 `plugin_json` 的解析约定一致 */
+private const val EMPTY_ARRAY = "[]"
+private const val EMPTY_RAW_PAGE = """{"groups":[]}"""
+
+/**
+ * UniFFI 同步回调的统一异常闸门（D.3）。
+ *
+ * 回调里抛出的异常会穿过 FFI 变成 Rust 侧 panic / `InternalException`，
+ * 进而让桥调用协程崩掉、前端 Promise 永不返回。所以每个回调都在这里兜住：
+ * 记日志后返回该回调约定的降级值（[fallback] 收到失败原因，用于拼进降级 JSON）。
+ *
+ * `runBlocking` 内被取消抛出的 `CancellationException` 同样按失败处理：
+ * 回调是同步边界，外面没有协程可以继续传播取消。
+ */
+private fun <T> guarded(name: String, fallback: (String) -> T, block: suspend () -> T): T =
+    try {
+        runBlocking { block() }
+    } catch (e: Exception) {
+        AppLogger.error("插件回调 $name 失败，已降级返回", e)
+        fallback(e.message ?: e.javaClass.simpleName)
+    }
+
+private fun success(block: suspend () -> Unit): Boolean =
+    guarded("success", { false }) {
+        block()
+        true
+    }
+
+/** 动作回调失败：按「提示一句」回给核心，前端能看到原因 */
+private fun actionFailureJson(reason: String): String = buildJsonObject {
+    put("done", false)
+    put("message", reason)
+}.toString()
 
 private fun installResultJson(result: PluginInstallResult): String = when (result) {
     is PluginInstallResult.Installed -> buildJsonObject {

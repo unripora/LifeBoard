@@ -7,6 +7,7 @@ import type {
   PluginPageDto,
   PluginRowDto,
 } from '../bridge/types'
+import { usePluginWeb } from './pluginWeb'
 
 /**
  * 插件列表页状态（M5c-1）。
@@ -132,6 +133,8 @@ export const usePlugins = create<PluginsStore>((set, get) => {
           set({ conflict: result, installing: false })
           return
         }
+        // 安装结果只带包名、不保证等于 pluginId：整体失效网页入口缓存，代价只是重问一次
+        usePluginWeb.getState().invalidate()
         await reload(result.message ?? undefined)
         set({ installing: false })
       } catch (error) {
@@ -142,6 +145,7 @@ export const usePlugins = create<PluginsStore>((set, get) => {
     async resolveOverwrite(confirm) {
       try {
         await bridge.call('plugin.overwrite', { confirm })
+        if (confirm) usePluginWeb.getState().invalidate()
         set({
           conflict: null,
           message: confirm ? '已覆盖安装，确认指纹后才会启用' : '已取消覆盖安装',
@@ -155,6 +159,7 @@ export const usePlugins = create<PluginsStore>((set, get) => {
     async trust(archiveName) {
       try {
         const ok = await bridge.call('plugin.trust', { archiveName })
+        if (ok) usePluginWeb.getState().invalidate()
         await reload(ok ? '已信任，插件开始加载' : '信任失败，请刷新后重试')
       } catch (error) {
         set({ message: `信任失败：${errorText(error)}` })
@@ -184,6 +189,7 @@ export const usePlugins = create<PluginsStore>((set, get) => {
       }))
       try {
         const ok = await bridge.call('plugin.enabled', { pluginId: row.pluginId, enabled })
+        if (ok) usePluginWeb.getState().invalidate(row.pluginId)
         await reload(
           ok
             ? enabled
@@ -200,6 +206,7 @@ export const usePlugins = create<PluginsStore>((set, get) => {
     async uninstall(row, clearData) {
       try {
         await bridge.call('plugin.uninstall', { pluginId: row.pluginId, clearData })
+        usePluginWeb.getState().invalidate(row.pluginId)
         set({ confirmUninstall: null })
         await reload(
           clearData

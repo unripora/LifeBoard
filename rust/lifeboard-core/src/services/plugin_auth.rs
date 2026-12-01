@@ -62,6 +62,8 @@ pub fn auth(
         );
     }
 
+    // 核心向 PluginInvoker 传大写意图（OPEN/SUBMIT/RESTART/ABANDON），
+    // 转成插件侧小写契约由各宿主的 invoker 负责（Android 的 intentToLogin 依赖大写）。
     match invoker.login(plugin_id, intent, values) {
         LoginResult::NeedInput {
             prompt,

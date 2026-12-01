@@ -36,6 +36,15 @@ object PluginWebRuntime {
             ).also { backend = it }
         }
 
+    /**
+     * 清掉某插件在共享网页后端里的登录态（CookieJar + 派生 client）。
+     *
+     * 由插件宿主在「卸载并清数据」「清除插件数据」时调用；后端尚未创建时无事可做。
+     */
+    fun clearPlugin(pluginId: String) {
+        backend?.clearPlugin(pluginId)
+    }
+
     /** 代理配置与审计的持久化；与 [backend] 使用同一份生效白名单。 */
     fun proxyStore(context: Context): PluginProxyStore =
         proxyStore ?: synchronized(this) {

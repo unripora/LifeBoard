@@ -1,7 +1,7 @@
 // 小米运动健康 JS 插件 —— 契约实现
 //
 // 这是整个插件唯一的入口。宿主通过 callFunction 调用本模块的导出函数：
-//   login(inputs) / logout() / authState() / fetch(date) / health() / detailUi() / onAction(actionId)
+//   login(inputs, options) / logout() / authState() / fetch(date) / health() / detailUi() / onAction(actionId, value)
 //
 // ## 三条必须守住的线
 //

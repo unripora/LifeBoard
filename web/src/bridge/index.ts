@@ -2204,20 +2204,50 @@ function androidNativeOf(target: Window): AndroidNative | undefined {
   return (target as AndroidWindow).lifeboardNative
 }
 
-/** 在途请求表：id → Promise 的收尾函数 */
+/** 在途请求表：id → Promise 的收尾函数与超时定时器 */
 const pendingCalls = new Map<
   string,
-  { resolve: (value: unknown) => void; reject: (error: Error) => void }
+  {
+    resolve: (value: unknown) => void
+    reject: (error: Error) => void
+    timer?: ReturnType<typeof setTimeout>
+  }
 >()
 let callSeq = 0
+
+/**
+ * 安卓桥调用超时。
+ *
+ * 宿主若因崩溃、页面重载或漏回调没调 `__lifeboardResolve`，在途请求会永久挂起、
+ * 调用方的 loading 永不结束，pendingCalls 也只增不减。普通方法 60s 足够；
+ * 需要用户在系统界面里操作（选文件、登录、导出另存）的方法耗时不可控，不设超时；
+ * 主动采集、插件动作、网络代理可能较慢，放宽到 5 分钟。
+ */
+const ANDROID_CALL_TIMEOUT_MS = 60_000
+const ANDROID_LONG_CALL_TIMEOUT_MS = 5 * 60_000
+const ANDROID_NO_TIMEOUT = new Set(['plugin.install', 'plugin.auth', 'log.export'])
+const ANDROID_LONG_CALLS = new Set([
+  'plugin.sync',
+  'plugin.action',
+  'plugin.session.submit',
+  'http.fetch',
+])
+
+function androidTimeoutOf(method: string): number | null {
+  if (ANDROID_NO_TIMEOUT.has(method)) return null
+  if (ANDROID_LONG_CALLS.has(method)) return ANDROID_LONG_CALL_TIMEOUT_MS
+  return ANDROID_CALL_TIMEOUT_MS
+}
 
 function ensureAndroidChannel() {
   const target = window as AndroidWindow
   if (target.__lifeboardResolve) return
   target.__lifeboardResolve = (id, response) => {
     const pending = pendingCalls.get(id)
+    // 已超时清理过的请求：晚到结果直接忽略
     if (!pending) return
     pendingCalls.delete(id)
+    if (pending.timer) clearTimeout(pending.timer)
     try {
       const parsed = JSON.parse(response) as
         | { ok: true; result: unknown }
@@ -2265,8 +2295,23 @@ const androidBridge: NativeBridge = {
     return new Promise((resolve, reject) => {
       ensureAndroidChannel()
       const id = String(++callSeq)
-      pendingCalls.set(id, { resolve, reject })
-      target.call(token, id, method, JSON.stringify(params ?? null))
+      const timeoutMs = androidTimeoutOf(method)
+      const timer =
+        timeoutMs === null
+          ? undefined
+          : setTimeout(() => {
+              if (!pendingCalls.delete(id)) return
+              reject(new Error(`安卓桥调用超时（${Math.round(timeoutMs / 1000)}s 未返回）`))
+            }, timeoutMs)
+      pendingCalls.set(id, { resolve, reject, timer })
+      try {
+        target.call(token, id, method, JSON.stringify(params ?? null))
+      } catch (error) {
+        // 同步抛错（序列化失败、注入对象异常）也要清理在途表
+        pendingCalls.delete(id)
+        if (timer) clearTimeout(timer)
+        reject(error instanceof Error ? error : new Error(String(error)))
+      }
     })
   },
 

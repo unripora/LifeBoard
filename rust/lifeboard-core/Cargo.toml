@@ -28,6 +28,8 @@ chrono = "0.4"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 # 采集规则的时间正则：与 Kotlin Regex 语义对齐，不自己写正则引擎
 regex = "1"
+# 代理 URL 校验：与 reqwest 同一个 WHATWG 解析器，避免「校验与实际请求解析不一致」的 SSRF
+url = "2"
 
 [target.'cfg(windows)'.dependencies]
 # 桌面直接加载 js-engine 已构建的 quickjs-ng 桥（同一份 C 源码），不重复造引擎

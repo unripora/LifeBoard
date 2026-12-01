@@ -76,11 +76,13 @@ fn main() {
                     }
                     Ok(Err(error)) => {
                         log_line(&format!("setup: Rust 核心装配失败：{error}"));
+                        handle.state::<core_host::HostState>().fail(&error);
                         commands::emit_core_failed(&handle, &error);
                     }
                     Err(error) => {
                         let message = format!("Rust 核心装配任务失败：{error}");
                         log_line(&format!("setup: {message}"));
+                        handle.state::<core_host::HostState>().fail(&message);
                         commands::emit_core_failed(&handle, &message);
                     }
                 }

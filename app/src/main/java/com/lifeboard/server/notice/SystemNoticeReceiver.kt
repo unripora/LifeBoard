@@ -38,8 +38,8 @@ class SystemNoticeReceiver : BroadcastReceiver() {
         val text = intent.getStringExtra(EXTRA_TEXT) ?: ""
         if (title.isBlank() && text.isBlank()) return
 
-        // 能收到这条广播，就说明模块的 hook 确实在 system_server 里跑过（M9）。
-        // 记下来供「系统能力」页展示 LSPosed 激活证据
+        // 收到这条广播只说明「有人发过上报」：接收器 exported 且无权限保护，
+        // 任意应用都能伪造（D.6），所以只记作「最近一次上报」，不当作激活证明（M9）
         runCatching { XposedHookStatus.recordReport(context) }
 
         val content = buildString {

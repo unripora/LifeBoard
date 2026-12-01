@@ -4,6 +4,7 @@
 //! 「读 manifest 白名单 + 真正出站请求」的后端，以及配置落盘位置。
 
 use crate::platform::files;
+use crate::plugins::web::{allowlist_redirect_policy, describe_error, read_body_capped};
 use crate::plugins::PluginRegistry;
 use lifeboard_core::proxy::{FetchRequest, FetchResult, ProxyBackend, ProxyService, ProxyStore};
 use std::collections::BTreeMap;
@@ -55,8 +56,10 @@ impl ProxyBackend for ReqwestProxyBackend {
             .timeout_ms
             .unwrap_or(DEFAULT_TIMEOUT_MS)
             .clamp(1_000, 120_000);
+        // 每一跳重定向都用核心给出的生效白名单（覆盖值优先）重新校验
         let client = match reqwest::blocking::Client::builder()
             .timeout(std::time::Duration::from_millis(timeout))
+            .redirect(allowlist_redirect_policy(request.allowlist.clone()))
             .build()
         {
             Ok(client) => client,
@@ -97,13 +100,10 @@ impl ProxyBackend for ReqwestProxyBackend {
                             || value.contains("octet-stream"))
                     })
                     .unwrap_or(true);
-                let bytes = match response.bytes() {
+                let bytes = match read_body_capped(response, MAX_RESPONSE_BYTES) {
                     Ok(bytes) => bytes,
-                    Err(error) => return failed(&format!("读取响应体失败：{error}")),
+                    Err(message) => return failed(&message),
                 };
-                if bytes.len() > MAX_RESPONSE_BYTES {
-                    return failed("响应体超过 10 MiB 上限");
-                }
                 let body = if textual {
                     String::from_utf8_lossy(&bytes).into_owned()
                 } else {
@@ -126,7 +126,7 @@ impl ProxyBackend for ReqwestProxyBackend {
                     error: None,
                 }
             }
-            Err(error) => failed(&error.to_string()),
+            Err(error) => failed(&describe_error(&error)),
         }
     }
 }

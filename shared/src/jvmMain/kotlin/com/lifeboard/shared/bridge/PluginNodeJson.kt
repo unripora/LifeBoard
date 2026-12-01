@@ -28,6 +28,7 @@ import com.lifeboard.plugin.api.SelectNode
 import com.lifeboard.plugin.api.SheetNode
 import com.lifeboard.plugin.api.SliderNode
 import com.lifeboard.plugin.api.SpacerNode
+import com.lifeboard.plugin.api.StageChartSpec
 import com.lifeboard.plugin.api.StatusCardNode
 import com.lifeboard.plugin.api.TableNode
 import com.lifeboard.plugin.api.TextNode
@@ -451,6 +452,25 @@ object PluginNodeJson {
             put("fraction", spec.fraction.coerceIn(0f, 1f))
             put("centerText", spec.centerText)
             putNullable("subtitle", spec.subtitle)
+        }
+
+        // 字段与插件契约一致（Rust 运行时原样透传给 Web）：kind/stages/totalText
+        is StageChartSpec -> buildJsonObject {
+            put("kind", "stage")
+            put(
+                "stages",
+                buildJsonArray {
+                    spec.stages.forEach { stage ->
+                        add(
+                            buildJsonObject {
+                                put("label", stage.label)
+                                put("minutes", stage.minutes)
+                            },
+                        )
+                    }
+                },
+            )
+            spec.totalText?.let { put("totalText", it) }
         }
 
         else -> buildJsonObject { put("kind", "unknown") }

@@ -45,32 +45,23 @@ pub fn allowed_origin(origin: Option<&str>) -> Option<String> {
     }
 }
 
-/// 解析外链，只接受 http/https 且有 host。
+/// 解析外链，只接受 http/https 且有 host，返回 `(scheme, host)`。
 ///
-/// 不引入完整 URL 解析库：这里只做安全边界需要的三件事——scheme、host、
-/// 去掉 userinfo/端口。更复杂的合法性交给后端 HTTP 客户端。
+/// 必须与后端 HTTP 客户端（reqwest，WHATWG URL 规则）用同一个解析器：
+/// 手写解析曾把 `https://evil.com\@api.example.com/` 判成 api.example.com，
+/// 而 WHATWG 把 `\` 当 `/`，真实请求发往 evil.com。
+/// 带 userinfo（`user:pass@`）的 URL 一律拒绝：它没有正当用途，只会制造歧义。
 pub fn parse_http_target(url: &str) -> Option<(String, String)> {
-    let lower = url.to_lowercase();
-    let (scheme, rest) = if let Some(rest) = lower.strip_prefix("https://") {
-        ("https", rest)
-    } else if let Some(rest) = lower.strip_prefix("http://") {
-        ("http", rest)
-    } else {
-        return None;
-    };
-    let authority = rest
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or_default();
-    let host_port = authority.rsplit('@').next().unwrap_or(authority);
-    let host = host_port
-        .rsplit_once(':')
-        .map(|(host, _port)| host)
-        .unwrap_or(host_port);
-    if host.is_empty() {
+    let parsed = url::Url::parse(url.trim()).ok()?;
+    let scheme = parsed.scheme();
+    if scheme != "http" && scheme != "https" {
         return None;
     }
-    Some((scheme.to_string(), host.to_string()))
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    let host = parsed.host_str().filter(|host| !host.is_empty())?;
+    Some((scheme.to_string(), host.to_lowercase()))
 }
 
 /// 只接受域名或 `*.域名`；拒绝带 scheme/路径/空白的条目。

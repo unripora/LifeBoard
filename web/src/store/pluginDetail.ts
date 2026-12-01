@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { bridge } from '../bridge'
 import type { PluginNodeDto, PluginRawDto, PluginRowDto } from '../bridge/types'
 import { usePlugins } from './plugins'
+import { usePluginWeb } from './pluginWeb'
 
 /** 详情页时间段（与 Compose 的 RawRange 对齐，「全部」= from 为 null） */
 export type RawRangeKey = 'TODAY' | 'YESTERDAY' | 'LAST7' | 'LAST30' | 'ALL' | 'CUSTOM'
@@ -53,8 +54,10 @@ interface PluginDetailStore {
   loading: boolean
   rawLoading: boolean
   busy: boolean
-  /** 插件已不在盘上（信息为 null），页面据此回列表 */
+  /** 插件已不在盘上（宿主明确返回信息为 null），页面据此回列表 */
   missing: boolean
+  /** 最近一次读取详情失败的原因；成功后清空。失败不等于插件不存在 */
+  error: string | null
   message: string | null
   range: RawRangeKey
   customFrom: string
@@ -64,36 +67,51 @@ interface PluginDetailStore {
   /** 静默重拉详情节点（不闪 loading）：有绑定节点时页面按轮询调用 */
   refresh: (pluginId: string) => Promise<void>
   selectRange: (range: RawRangeKey, from?: string, to?: string) => Promise<void>
-  runAction: (actionId: string, value?: string) => Promise<void>
-  runSessionSubmit: (key: string, text: string) => Promise<void>
-  revoke: () => Promise<void>
-  clearData: () => Promise<void>
-  uninstall: (clearData: boolean) => Promise<boolean>
+  /**
+   * 以下操作都显式传入页面路由里的 pluginId：与 store 当前插件不一致时直接放弃，
+   * 杜绝旧插件晚到响应改写 store 后把操作作用到错误插件上。
+   */
+  runAction: (pluginId: string, actionId: string, value?: string) => Promise<void>
+  runSessionSubmit: (pluginId: string, key: string, text: string) => Promise<void>
+  revoke: (pluginId: string) => Promise<void>
+  clearData: (pluginId: string) => Promise<void>
+  uninstall: (pluginId: string, clearData: boolean) => Promise<boolean>
   consumeMessage: () => void
 }
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 export const usePluginDetail = create<PluginDetailStore>((set, get) => {
-  /** 单块失败不该拖垮整页：信息失败才算「插件不存在」 */
+  /** 操作目标必须是当前正在展示的插件 */
+  const isCurrent = (pluginId: string) => !!pluginId && get().pluginId === pluginId
+  /**
+   * 拉详情信息与节点树。
+   *
+   * - 响应回来时若页面已切到别的插件（`get().pluginId` 变了），整包丢弃，
+   *   否则旧插件的晚到响应会把当前页覆盖成别的插件。
+   * - 只有宿主明确返回 `info === null` 才判「插件不存在」；调用失败（超时、偶发错误）
+   *   保留上一份数据、只记录错误，轮询照常继续，下次成功即恢复。
+   */
   async function loadDetail(pluginId: string) {
     try {
       const detail = await bridge.call('plugin.detail', { pluginId })
+      if (get().pluginId !== pluginId) return
       set({
-        pluginId,
         info: detail.info,
         root: detail.root,
         loading: false,
         missing: detail.info === null,
+        error: null,
       })
     } catch (error) {
-      set({
+      if (get().pluginId !== pluginId) return
+      const text = `读取插件信息失败：${errorText(error)}`
+      set((state) => ({
         loading: false,
-        info: null,
-        root: null,
-        missing: true,
-        message: `读取插件信息失败：${errorText(error)}`,
-      })
+        error: text,
+        // 只在首次失败时弹提示：轮询持续失败不反复刷屏
+        message: state.error ? state.message : text,
+      }))
     }
   }
 
@@ -104,8 +122,10 @@ export const usePluginDetail = create<PluginDetailStore>((set, get) => {
     set({ rawLoading: true })
     try {
       const raw = await bridge.call('plugin.detail.raw', { pluginId, from, to })
+      if (get().pluginId !== pluginId) return
       set({ raw, rawLoading: false })
     } catch (error) {
+      if (get().pluginId !== pluginId) return
       set({ raw: null, rawLoading: false, message: `读取原始数据失败：${errorText(error)}` })
     }
   }
@@ -119,18 +139,25 @@ export const usePluginDetail = create<PluginDetailStore>((set, get) => {
     rawLoading: false,
     busy: false,
     missing: false,
+    error: null,
     message: null,
     range: 'LAST7',
     customFrom: daysAgo(6),
     customTo: ymd(new Date()),
 
     async load(pluginId) {
-      set({ loading: true, pluginId, missing: false })
+      // 换了插件先清空上一插件的内容，避免加载期间或失败后串显旧插件
+      if (get().pluginId !== pluginId) {
+        set({ info: null, root: null, raw: null, message: null })
+      }
+      set({ loading: true, pluginId, missing: false, error: null })
       await loadDetail(pluginId)
       await loadRaw()
     },
 
     async refresh(pluginId) {
+      // 页面已切走的轮询直接忽略
+      if (get().pluginId !== pluginId) return
       await loadDetail(pluginId)
     },
 
@@ -143,9 +170,8 @@ export const usePluginDetail = create<PluginDetailStore>((set, get) => {
       await loadRaw()
     },
 
-    async runAction(actionId, value) {
-      const pluginId = get().pluginId
-      if (!pluginId) return
+    async runAction(pluginId, actionId, value) {
+      if (!isCurrent(pluginId)) return
       set({ busy: true })
       try {
         const result = await bridge.call('plugin.action', { pluginId, actionId, value })
@@ -157,9 +183,8 @@ export const usePluginDetail = create<PluginDetailStore>((set, get) => {
       }
     },
 
-    async runSessionSubmit(key, text) {
-      const pluginId = get().pluginId
-      if (!pluginId || !text.trim()) return
+    async runSessionSubmit(pluginId, key, text) {
+      if (!isCurrent(pluginId) || !text.trim()) return
       set({ busy: true })
       try {
         const result = await bridge.call('plugin.session.submit', { pluginId, key, text })
@@ -170,12 +195,12 @@ export const usePluginDetail = create<PluginDetailStore>((set, get) => {
       }
     },
 
-    async revoke() {
-      const { pluginId } = get()
-      if (!pluginId) return
+    async revoke(pluginId) {
+      if (!isCurrent(pluginId)) return
       try {
         await bridge.call('plugin.enabled', { pluginId, enabled: false })
         set({ message: '已停止使用，插件不再调度' })
+        usePluginWeb.getState().invalidate(pluginId)
         void usePlugins.getState().load()
         await loadDetail(pluginId)
       } catch (error) {
@@ -183,9 +208,8 @@ export const usePluginDetail = create<PluginDetailStore>((set, get) => {
       }
     },
 
-    async clearData() {
-      const { pluginId } = get()
-      if (!pluginId) return
+    async clearData(pluginId) {
+      if (!isCurrent(pluginId)) return
       try {
         await bridge.call('plugin.clearData', { pluginId })
         set({ message: '已清除插件数据' })
@@ -197,11 +221,11 @@ export const usePluginDetail = create<PluginDetailStore>((set, get) => {
       }
     },
 
-    async uninstall(clearData) {
-      const { pluginId } = get()
-      if (!pluginId) return false
+    async uninstall(pluginId, clearData) {
+      if (!isCurrent(pluginId)) return false
       try {
         await bridge.call('plugin.uninstall', { pluginId, clearData })
+        usePluginWeb.getState().invalidate(pluginId)
         void usePlugins.getState().load()
         return true
       } catch (error) {

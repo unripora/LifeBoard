@@ -6,12 +6,12 @@
  * 都能装、都能显示，而不是二选一。
  */
 
-export async function fetch(date, ctx) {
+export async function fetch(date) {
   // 示例插件不采集数据；明确告诉宿主「这天没有记录」，而不是抛错
   return { status: 'empty', reason: '示例插件不采集数据' }
 }
 
-export async function detailUi(ctx) {
+export async function detailUi() {
   return {
     type: 'column',
     card: true,
@@ -24,7 +24,7 @@ export async function detailUi(ctx) {
   }
 }
 
-export async function onAction(actionId, ctx) {
+export async function onAction(actionId) {
   return { type: 'showMessage', text: `示例插件已收到动作：${actionId}` }
 }
 

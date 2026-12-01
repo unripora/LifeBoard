@@ -4,6 +4,7 @@
 //! 因此运行时永远不跨线程移动，对外只暴露 `Send + Sync` 的 [`RuntimeWorker`]，
 //! 内部用 `mpsc` 把调用投给插件线程并阻塞等待回复。
 
+use super::ws::WsHub;
 use lifeboard_core::plugins::ctx::{AsyncHost, CtxBackend};
 use lifeboard_core::plugins::lifecycle::PluginRuntimePolicy;
 use lifeboard_core::plugins::package::PluginPackage;
@@ -35,6 +36,8 @@ pub struct RuntimeWorker {
     seq: AtomicU64,
     collect_date: Arc<Mutex<String>>,
     cancel: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+    /// 该插件的 WS / LIVE 连接表：关闭运行时时显式断开，不依赖析构顺序。
+    ws_hub: Option<Arc<WsHub>>,
     join: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -45,6 +48,7 @@ impl RuntimeWorker {
         async_host: Option<Box<dyn AsyncHost + Send>>,
         policy: PluginRuntimePolicy,
         collect_date: Arc<Mutex<String>>,
+        ws_hub: Option<Arc<WsHub>>,
     ) -> Result<Arc<Self>, String> {
         let plugin_id = package.manifest.id.clone();
         let (sender, receiver) = channel::<Message>();
@@ -99,6 +103,7 @@ impl RuntimeWorker {
                 seq: AtomicU64::new(0),
                 collect_date,
                 cancel,
+                ws_hub,
                 join: Mutex::new(Some(join)),
             })),
             Ok(Err(error)) => {
@@ -145,11 +150,15 @@ impl RuntimeWorker {
     }
 
     /// 置取消标记：正在等待宿主异步结果的调用会尽快返回，避免关闭被卡住。
+    /// 同时断开该插件全部 WS 连接与实时订阅（停用/卸载/覆盖后不再重连）。
     fn cancel_now(&self) {
         if let Ok(slot) = self.cancel.lock() {
             if let Some(flag) = slot.as_ref() {
                 flag.store(true, Ordering::SeqCst);
             }
+        }
+        if let Some(hub) = &self.ws_hub {
+            hub.cancel_all();
         }
     }
 }

@@ -11,6 +11,8 @@ import com.lifeboard.plugin.api.LineChartSpec
 import com.lifeboard.plugin.api.ProgressRingSpec
 import com.lifeboard.plugin.api.SelectOption
 import com.lifeboard.plugin.api.Spacing
+import com.lifeboard.plugin.api.StageChartSpec
+import com.lifeboard.plugin.api.StageSegment
 import com.lifeboard.plugin.api.TableColumn
 import com.lifeboard.plugin.api.UnsupportedNode
 import com.lifeboard.shared.plugin.json.PluginJsonArray
@@ -98,7 +100,20 @@ internal object JsNodePayloadParser {
             centerText = o.optString("centerText"),
             subtitle = o.optStringOrNull("subtitle"),
         )
+        "stage" -> StageChartSpec(
+            stages = o.optJSONArray("stages").toStageSegments(),
+            totalText = o.optStringOrNull("totalText")?.takeIf { it.isNotBlank() },
+        )
         else -> null
+    }
+
+    /** 解析构成条的段：`[{ label, minutes }]`；结构不完整的条目丢弃 */
+    private fun PluginJsonArray?.toStageSegments(): List<StageSegment> {
+        if (this == null) return emptyList()
+        return (0 until length()).mapNotNull { i ->
+            val o = optJSONObject(i) ?: return@mapNotNull null
+            StageSegment(label = o.optString("label"), minutes = o.optDouble("minutes", 0.0))
+        }
     }
 
     private fun PluginJsonArray?.toChartPoints(): List<ChartPoint> {

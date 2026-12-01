@@ -11,12 +11,17 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
 const MAX_HEADER_BYTES: usize = 64 * 1024;
+/// 请求体上限：`/fetch` 只收一段 JSON，1 MiB 足够；超出回 413，不读入内存
+pub(super) const MAX_BODY_BYTES: usize = 1024 * 1024;
+/// 同时处理的连接上限；超出直接关闭新连接，避免每连接一线程被打爆
+const MAX_CONNECTIONS: usize = 64;
+const IO_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(super) fn accept_loop(
     listener: TcpListener,
@@ -24,26 +29,89 @@ pub(super) fn accept_loop(
     bound_host: String,
     stop: Arc<AtomicBool>,
 ) {
+    let active = Arc::new(AtomicUsize::new(0));
     while !stop.load(Ordering::SeqCst) {
         match listener.accept() {
             Ok((mut stream, addr)) => {
+                // 监听 socket 是非阻塞的；Windows 下 accept 出的连接会继承该属性，
+                // 不改回阻塞，后续 read/write_all 会因 WouldBlock 直接失败
+                if stream.set_nonblocking(false).is_err() {
+                    continue;
+                }
+                if active.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
+                    active.fetch_sub(1, Ordering::SeqCst);
+                    eprintln!("[lifeboard-core] 代理并发连接已达上限 {MAX_CONNECTIONS}，关闭来自 {addr} 的连接");
+                    continue;
+                }
+                let guard = ConnectionGuard(Arc::clone(&active));
                 let shared = Arc::clone(&shared);
                 let host = bound_host.clone();
                 thread::spawn(move || {
-                    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-                    if let Some(mut request) = read_request(&mut stream) {
-                        request.remote = addr.ip().to_string();
-                        let response = handle_request(&shared, &host, &request);
-                        let _ = write_response(&mut stream, response);
-                    }
+                    let _guard = guard;
+                    let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+                    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+                    let response = match read_request(&mut stream) {
+                        Some(ReadOutcome::Request(mut request)) => {
+                            request.remote = addr.ip().to_string();
+                            handle_request(&shared, &host, &request)
+                        }
+                        Some(ReadOutcome::TooLarge(request)) => json_response(
+                            413,
+                            json!({ "ok": false, "error": format!("请求体超过 {} KiB 上限", MAX_BODY_BYTES / 1024) }),
+                            cors_headers(&request),
+                        ),
+                        None => return,
+                    };
+                    let _ = write_response(&mut stream, response);
                 });
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(30));
             }
-            Err(_) => break,
+            Err(error) if is_transient_accept_error(&error) => {
+                eprintln!("[lifeboard-core] 代理 accept 暂时性错误，继续监听：{error}");
+                thread::sleep(Duration::from_millis(100));
+            }
+            Err(error) => {
+                // 致命错误：置 stop 让服务状态如实变为「未运行」，而不是静默退出
+                eprintln!("[lifeboard-core] 代理 accept 致命错误，监听已退出：{error}");
+                stop.store(true, Ordering::SeqCst);
+                break;
+            }
         }
     }
+}
+
+/// 连接计数守卫：处理线程结束（含 panic）时归还名额。
+struct ConnectionGuard(Arc<AtomicUsize>);
+
+impl Drop for ConnectionGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// 不影响监听 socket 本身的错误：单个连接被对端中断、被信号打断、
+/// 或文件句柄/缓冲区暂时耗尽（等其它连接释放后可恢复）。
+fn is_transient_accept_error(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    if matches!(
+        error.kind(),
+        ErrorKind::Interrupted
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::ConnectionReset
+            | ErrorKind::ConnectionRefused
+            | ErrorKind::TimedOut
+            | ErrorKind::OutOfMemory
+    ) {
+        return true;
+    }
+    // EMFILE/ENFILE/ENOBUFS（Unix）与 WSAEMFILE/WSAENOBUFS（Windows）
+    let transient_codes: &[i32] = if cfg!(windows) { &[10024, 10055] } else { &[23, 24, 105] };
+    error
+        .raw_os_error()
+        .map(|code| transient_codes.contains(&code))
+        .unwrap_or(false)
 }
 
 struct HttpRequest {
@@ -133,7 +201,8 @@ fn handle_fetch(shared: &Shared, request: &HttpRequest, cors: BTreeMap<String, S
         );
     };
 
-    let allowlist = match shared.backend.effective_allowlist(&plugin_id) {
+    // 覆盖值（plugin.proxy.allowlist.set）优先，与白名单视图同一口径
+    let allowlist = match shared.effective_allowlist(&plugin_id) {
         Some(list) => list,
         None => {
             return reject(
@@ -174,6 +243,7 @@ fn handle_fetch(shared: &Shared, request: &HttpRequest, cors: BTreeMap<String, S
             headers: payload.headers,
             body: payload.body,
             timeout_ms: payload.timeout_ms,
+            allowlist,
         },
     );
     audit(shared, &plugin_id, &method, &url, 200, result.ok, result.error.as_deref());
@@ -257,7 +327,13 @@ fn json_response(status: u16, value: Value, cors: BTreeMap<String, String>) -> H
     HttpResponse { status, headers, body: value.to_string().into_bytes() }
 }
 
-fn read_request(stream: &mut TcpStream) -> Option<HttpRequest> {
+/// 读请求的结果：正常请求，或请求体超限（只带请求头，用于回 413 的 CORS）。
+enum ReadOutcome {
+    Request(HttpRequest),
+    TooLarge(HttpRequest),
+}
+
+fn read_request(stream: &mut TcpStream) -> Option<ReadOutcome> {
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 4096];
     let header_end = loop {
@@ -293,6 +369,16 @@ fn read_request(stream: &mut TcpStream) -> Option<HttpRequest> {
         .get("content-length")
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(0);
+    // 令牌校验之前就要读体，必须先按 Content-Length 卡上限，不能照单全收
+    if length > MAX_BODY_BYTES {
+        return Some(ReadOutcome::TooLarge(HttpRequest {
+            method,
+            path,
+            headers,
+            body: Vec::new(),
+            remote: String::new(),
+        }));
+    }
     while buffer.len() < header_end + length {
         let read = stream.read(&mut chunk).ok()?;
         if read == 0 {
@@ -301,7 +387,7 @@ fn read_request(stream: &mut TcpStream) -> Option<HttpRequest> {
         buffer.extend_from_slice(&chunk[..read]);
     }
     let body = buffer[header_end..buffer.len().min(header_end + length)].to_vec();
-    Some(HttpRequest { method, path, headers, body, remote: String::new() })
+    Some(ReadOutcome::Request(HttpRequest { method, path, headers, body, remote: String::new() }))
 }
 
 fn write_response(stream: &mut TcpStream, response: HttpResponse) -> std::io::Result<()> {
@@ -331,6 +417,7 @@ fn reason_phrase(status: u16) -> &'static str {
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        413 => "Payload Too Large",
         _ => "OK",
     }
 }

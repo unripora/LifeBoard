@@ -7,6 +7,8 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** 代理服务收到的一次请求；只覆盖本项目需要的 HTTP/1.1 子集 */
@@ -49,6 +51,15 @@ internal class MiniHttpServer(
     private var serverSocket: ServerSocket? = null
     private var acceptThread: Thread? = null
 
+    /**
+     * 并发连接上限。每连接一个线程且不设上限时，一批慢连接（每条最多挂 15 秒）
+     * 就能把线程数拖到失控；超出名额的连接直接关闭，不排队。
+     */
+    private val permits = Semaphore(MAX_CONNECTIONS)
+
+    /** 在途连接；stop 时逐个关闭，避免停服后还有线程在读写旧连接 */
+    private val active: MutableSet<Socket> = ConcurrentHashMap.newKeySet()
+
     /** @return 实际监听端口（传 0 时由系统分配） */
     @Synchronized
     fun start(): Int {
@@ -67,7 +78,26 @@ internal class MiniHttpServer(
                 } catch (_: Exception) {
                     if (!running.get()) break else continue
                 }
-                Thread({ serve(client) }, "lifeboard-proxy-conn").apply { isDaemon = true }.start()
+                if (!permits.tryAcquire()) {
+                    runCatching { client.close() }
+                    continue
+                }
+                active += client
+                try {
+                    Thread({
+                        try {
+                            serve(client)
+                        } finally {
+                            active -= client
+                            permits.release()
+                        }
+                    }, "lifeboard-proxy-conn").apply { isDaemon = true }.start()
+                } catch (_: Throwable) {
+                    // 线程起不来（资源耗尽）：归还名额并关闭连接，接收循环继续
+                    active -= client
+                    permits.release()
+                    runCatching { client.close() }
+                }
             }
         }, "lifeboard-proxy-accept")
         thread.isDaemon = true
@@ -85,6 +115,9 @@ internal class MiniHttpServer(
         serverSocket = null
         acceptThread?.let { runCatching { it.join(500) } }
         acceptThread = null
+        // 关掉在途连接：阻塞在 read 上的连接线程会立刻抛异常退出并归还名额
+        active.toList().forEach { runCatching { it.close() } }
+        active.clear()
     }
 
     private fun serve(socket: Socket) {
@@ -222,5 +255,6 @@ internal class MiniHttpServer(
         const val MAX_LINE_CHARS = 8 * 1024
         const val MAX_HEADER_LINES = 100
         const val SOCKET_TIMEOUT_MS = 15_000
+        const val MAX_CONNECTIONS = 32
     }
 }

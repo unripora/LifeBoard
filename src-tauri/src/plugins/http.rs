@@ -620,15 +620,8 @@ impl ReqwestHost {
                         }
                     }
                 });
-                let bytes = response
-                    .bytes()
-                    .map_err(|error| format!("读取响应体失败：{error}"))?;
-                if bytes.len() > MAX_RESPONSE_BYTES {
-                    return Err(format!(
-                        "响应体超过 {} MiB 上限",
-                        MAX_RESPONSE_BYTES / 1024 / 1024
-                    ));
-                }
+                // 按 Content-Length 预判 + 流式读取，超过上限即中止，不先整体读入内存
+                let bytes = super::web::read_body_capped(response, MAX_RESPONSE_BYTES)?;
                 let textual = is_textual_content(&header_object);
                 let body_text = if textual {
                     String::from_utf8_lossy(&bytes).into_owned()

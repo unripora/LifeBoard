@@ -32,6 +32,7 @@ import com.lifeboard.plugin.api.ChartPoint
 import com.lifeboard.plugin.api.ChartSpec
 import com.lifeboard.plugin.api.LineChartSpec
 import com.lifeboard.plugin.api.ProgressRingSpec
+import com.lifeboard.plugin.api.StageChartSpec
 import kotlin.math.max
 
 /**
@@ -50,7 +51,65 @@ fun ChartRenderer(spec: ChartSpec, modifier: Modifier = Modifier) {
         is LineChartSpec -> LineChart(spec, modifier)
         is BarChartSpec -> BarChart(spec, modifier)
         is ProgressRingSpec -> ProgressRing(spec, modifier)
+        is StageChartSpec -> StageChart(spec, modifier)
     }
+}
+
+/** 构成条：一条水平堆叠条 + 每段图例；0 分钟的段跳过，与 Web 端口径一致 */
+@Composable
+private fun StageChart(spec: StageChartSpec, modifier: Modifier = Modifier) {
+    val stages = spec.stages.filter { it.minutes > 0 }
+    if (stages.isEmpty()) {
+        EmptyChart(modifier)
+        return
+    }
+    val total = stages.sumOf { it.minutes }
+    val palette = listOf(Color(0xFF4F5BD5), Color(0xFF4F8CFF), Color(0xFFA37ACC), Color(0xFFF2A350))
+
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(modifier = Modifier.fillMaxWidth().height(14.dp).clip(RoundedCornerShape(7.dp))) {
+            stages.forEachIndexed { index, stage ->
+                Box(
+                    modifier = Modifier
+                        .weight(stage.minutes.toFloat())
+                        .fillMaxHeight()
+                        .background(palette[index % palette.size]),
+                )
+            }
+        }
+        stages.forEachIndexed { index, stage ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(palette[index % palette.size]),
+                )
+                Text(
+                    "${stage.label} ${formatMinutes(stage.minutes)}（${Math.round(stage.minutes / total * 100)}%）",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Text(
+            spec.totalText ?: "总计 ${formatMinutes(total)}",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/** 分钟数格式化为「x 小时 y 分」，与 Web 端 `formatMinutes` 一致 */
+private fun formatMinutes(minutes: Double): String {
+    if (minutes <= 0 || minutes.isNaN() || minutes.isInfinite()) return "0 分钟"
+    val total = Math.round(minutes)
+    val hours = total / 60
+    val mins = total % 60
+    return if (hours > 0) "$hours 小时 $mins 分" else "$mins 分钟"
 }
 
 /**

@@ -32,6 +32,7 @@ import com.lifeboard.shared.platform.PluginHost
 import com.lifeboard.shared.plugin.session.PluginInvokerSessionEndpoint
 import com.lifeboard.shared.plugin.session.PluginSessionController
 import com.lifeboard.shared.plugin.session.PluginSessionRegistry
+import com.lifeboard.shared.service.runCatchingCancellable
 import com.lifeboard.shared.ui.plugin.detail.BoundValue
 import com.lifeboard.shared.ui.plugin.detail.PluginBindingRegistry
 import com.lifeboard.shared.ui.plugin.detail.PluginNodeTree
@@ -78,7 +79,7 @@ class SharedPluginWidgetsBackend(
         for (summary in snapshot.installed) {
             if (!summary.trusted) continue
             // 首次调用要把 QuickJS 运行时拉起来，3 秒可能不够；单个插件最多等 6 秒
-            val root = runCatching {
+            val root = runCatchingCancellable {
                 withTimeoutOrNull(6_000) { invoker.detailUi(summary.pluginId) }
             }.getOrNull() ?: continue
             for ((_, widget) in collectWidgets(root)) {
@@ -95,7 +96,8 @@ class SharedPluginWidgetsBackend(
     }
 
     override suspend fun tree(pluginId: String, widgetId: String): PluginNode? {
-        val root = runCatching {
+        // 取消原样抛出：调用方协程已取消时不能把它当成「拿不到界面」继续往下走
+        val root = runCatchingCancellable {
             withContext(Dispatchers.IO) {
                 withTimeoutOrNull(6_000) { invoker.detailUi(pluginId) }
             }

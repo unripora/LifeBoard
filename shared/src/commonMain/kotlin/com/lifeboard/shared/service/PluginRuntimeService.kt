@@ -5,6 +5,7 @@ import com.lifeboard.plugin.api.PluginNode
 import com.lifeboard.shared.platform.PluginWebBackend
 import com.lifeboard.shared.platform.PluginWebFetchRequest
 import com.lifeboard.shared.platform.PluginWidgetsBackend
+import kotlinx.coroutines.CancellationException
 
 /**
  * 插件运行时能力（从 `ApplicationServices` 拆出，M-pre 技术债偿还）。
@@ -54,7 +55,7 @@ class PluginRuntimeService(
      */
     suspend fun pluginWebPage(pluginId: String): PluginWebPageDto {
         val backend = web ?: return PluginWebPageDto(false, message = "插件网页能力未装配")
-        val page = runCatching { backend.page(pluginId) }.getOrElse {
+        val page = runCatchingCancellable { backend.page(pluginId) }.getOrElse {
             return PluginWebPageDto(false, message = it.message ?: "读取插件页面失败")
         } ?: return PluginWebPageDto(false, message = "这个插件没有网页入口")
         return PluginWebPageDto(available = true, entry = page.entry, html = page.html)
@@ -70,7 +71,7 @@ class PluginRuntimeService(
         request: PluginWebFetchRequest,
     ): HttpFetchResultDto {
         val backend = web ?: return HttpFetchResultDto(false, error = "插件网页能力未装配")
-        val result = runCatching { backend.fetch(pluginId, request) }.getOrElse {
+        val result = runCatchingCancellable { backend.fetch(pluginId, request) }.getOrElse {
             return HttpFetchResultDto(false, error = it.message ?: "网络请求失败")
         }
         return HttpFetchResultDto(
@@ -91,7 +92,7 @@ class PluginRuntimeService(
      */
     suspend fun pluginAction(pluginId: String, actionId: String, value: String?): ActionResultDto {
         val backend = widgets ?: return ActionResultDto(false, "插件能力未装配")
-        val result = runCatching { backend.action(pluginId, actionId, value) }
+        val result = runCatchingCancellable { backend.action(pluginId, actionId, value) }
             .getOrElse { return ActionResultDto(false, it.message ?: "插件动作执行失败") }
         return when (result) {
             is ActionResult.ShowMessage -> ActionResultDto(true, result.text)
@@ -105,7 +106,21 @@ class PluginRuntimeService(
      */
     suspend fun sessionSubmit(pluginId: String, key: String, text: String): ActionResultDto {
         val backend = widgets ?: return ActionResultDto(false, "插件能力未装配")
-        val ok = runCatching { backend.submitSession(pluginId, key, text) }.getOrDefault(false)
+        val ok = runCatchingCancellable { backend.submitSession(pluginId, key, text) }.getOrDefault(false)
         return if (ok) ActionResultDto(true, null) else ActionResultDto(false, "会话未连接或暂不支持发送")
     }
+}
+
+/**
+ * 与 `runCatching` 相同，但取消原样抛出。
+ *
+ * `runCatching` 会把 [CancellationException] 也收成失败值：调用方协程已被取消，
+ * 却继续往下走并返回一条「失败」结果，破坏结构化并发（与 `BridgeDispatcher.dispatch` 同一做法）。
+ */
+internal inline fun <T> runCatchingCancellable(block: () -> T): Result<T> = try {
+    Result.success(block())
+} catch (cancel: CancellationException) {
+    throw cancel
+} catch (error: Throwable) {
+    Result.failure(error)
 }

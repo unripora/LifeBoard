@@ -164,10 +164,14 @@ impl PluginRuntime {
     }
 
     /// 直接执行一段脚本（诊断与测试用）。
+    ///
+    /// 脚本只执行一次，随后推进一次微任务队列；返回值是这次执行的结果。
+    /// 需要等 Promise 时，脚本应把结果写进全局变量，再单独读该变量，
+    /// 不能靠重复执行脚本（会重复产生副作用）。
     pub fn evaluate(&self, code: &str) -> Result<String, String> {
-        self.engine.evaluate(code, "lifeboard:probe")?;
+        let output = self.engine.evaluate(code, "lifeboard:probe")?;
         self.pump();
-        Ok(self.engine.evaluate(code, "lifeboard:probe")?)
+        Ok(output)
     }
 
     /// 是否有函数名属于异步分组（供调用方提示）。
@@ -433,6 +437,24 @@ mod tests {
         .expect("加载失败");
         let error = runtime.call("go", "[]", "t#g").unwrap_err();
         assert!(error.contains("未装配异步宿主"), "实际：{error}");
+    }
+
+    #[test]
+    fn 诊断执行脚本只跑一次() {
+        let backend = OfflineBackend::new(temp_root("evalonce"));
+        let pkg = package("export function noop(){ return 1; }");
+        let runtime = PluginRuntime::start(
+            &pkg,
+            Box::new(backend),
+            None,
+            PluginRuntimePolicy::declared(PluginLifecycle::OnDemand),
+        )
+        .expect("加载失败");
+        let first = runtime
+            .evaluate("globalThis.__n = (globalThis.__n || 0) + 1; globalThis.__n")
+            .unwrap();
+        assert_eq!(first, "1", "脚本被重复执行");
+        assert_eq!(runtime.evaluate("globalThis.__n").unwrap(), "1");
     }
 
     #[test]

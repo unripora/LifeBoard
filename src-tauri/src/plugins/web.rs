@@ -12,6 +12,60 @@ use std::sync::Arc;
 
 const MAX_RESPONSE_BYTES: usize = 10 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS: u64 = 15_000;
+/// 与 reqwest 默认策略相同的最大跳数
+const MAX_REDIRECTS: usize = 10;
+
+/// 跟随重定向，但每一跳都重新校验 scheme 与域名白名单。
+///
+/// reqwest 默认策略会无条件跟随 3xx，白名单只拦得住首个 URL：
+/// 白名单内的站点一个 302 就能把请求带到内网或任意域名（SSRF）。
+pub(crate) fn allowlist_redirect_policy(allowlist: Vec<String>) -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= MAX_REDIRECTS {
+            return attempt.error(format!("重定向次数超过 {MAX_REDIRECTS} 次"));
+        }
+        let url = attempt.url();
+        let scheme_ok = url.scheme() == "http" || url.scheme() == "https";
+        let host = url.host_str().unwrap_or("").to_string();
+        if scheme_ok && host_allowed(&host, &allowlist) {
+            attempt.follow()
+        } else {
+            attempt.error(format!("重定向目标不在白名单：{host}"))
+        }
+    })
+}
+
+/// 读取响应体，超过 `max` 字节即中止。
+///
+/// 先按 Content-Length 预判，再用 `take(max + 1)` 流式读取：
+/// 不会先把超大（或无 Content-Length 的）响应整个读进内存再判断。
+pub(crate) fn read_body_capped(
+    response: reqwest::blocking::Response,
+    max: usize,
+) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let too_large = || format!("响应体超过 {} MiB 上限", max / 1024 / 1024);
+    if response.content_length().map(|len| len > max as u64).unwrap_or(false) {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    response
+        .take(max as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("读取响应体失败：{error}"))?;
+    if bytes.len() > max {
+        return Err(too_large());
+    }
+    Ok(bytes)
+}
+
+/// reqwest 错误连同底层原因（如重定向被白名单拦截的说明）一起展示。
+pub(crate) fn describe_error(error: &reqwest::Error) -> String {
+    match std::error::Error::source(error) {
+        Some(source) => format!("{error}（{source}）"),
+        None => error.to_string(),
+    }
+}
 
 /// 插件网页/受控网络后端。
 pub struct DesktopWeb {
@@ -63,6 +117,9 @@ impl PluginWeb for DesktopWeb {
             .unwrap_or(DEFAULT_TIMEOUT_MS);
         let client = match reqwest::blocking::Client::builder()
             .timeout(std::time::Duration::from_millis(timeout))
+            .redirect(allowlist_redirect_policy(
+                entry.package.manifest.http_allowlist.clone(),
+            ))
             .build()
         {
             Ok(client) => client,
@@ -103,13 +160,10 @@ impl PluginWeb for DesktopWeb {
                             || value.contains("octet-stream"))
                     })
                     .unwrap_or(true);
-                let bytes = match response.bytes() {
+                let bytes = match read_body_capped(response, MAX_RESPONSE_BYTES) {
                     Ok(bytes) => bytes,
-                    Err(error) => return failure(&format!("读取响应体失败：{error}")),
+                    Err(message) => return failure(&message),
                 };
-                if bytes.len() > MAX_RESPONSE_BYTES {
-                    return failure("响应体超过 10 MiB 上限");
-                }
                 let body = if textual {
                     String::from_utf8_lossy(&bytes).into_owned()
                 } else {
@@ -132,7 +186,7 @@ impl PluginWeb for DesktopWeb {
                     error: None,
                 }
             }
-            Err(error) => failure(&error.to_string()),
+            Err(error) => failure(&describe_error(&error)),
         }
     }
 }
@@ -145,5 +199,71 @@ fn failure(message: &str) -> PluginWebResult {
         body: String::new(),
         body_base64: None,
         error: Some(message.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{allowlist_redirect_policy, describe_error, read_body_capped};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    /// 起一个只回固定响应的本地服务，返回端口。
+    fn serve_once(response: String) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        port
+    }
+
+    #[test]
+    fn 重定向到白名单外域名被拦截() {
+        let port = serve_once(
+            "HTTP/1.1 302 Found\r\nLocation: http://localhost:1/secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .into(),
+        );
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .redirect(allowlist_redirect_policy(vec!["127.0.0.1".into()]))
+            .build()
+            .unwrap();
+        let error = client
+            .get(format!("http://127.0.0.1:{port}/"))
+            .send()
+            .expect_err("白名单外的重定向必须失败");
+        assert!(error.is_redirect(), "{error}");
+        assert!(describe_error(&error).contains("localhost"), "{}", describe_error(&error));
+    }
+
+    #[test]
+    fn 响应体超限按content_length预判与流式中止() {
+        let client = reqwest::blocking::Client::builder().no_proxy().build().unwrap();
+        // 声明长度超限：不读体直接拒绝
+        let port = serve_once(
+            "HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n".into(),
+        );
+        let response = client.get(format!("http://127.0.0.1:{port}/")).send().unwrap();
+        assert!(read_body_capped(response, 10).unwrap_err().contains("上限"));
+
+        // 无 Content-Length（读到连接关闭）：流式读到上限即中止
+        let port = serve_once(format!(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{}",
+            "x".repeat(64)
+        ));
+        let response = client.get(format!("http://127.0.0.1:{port}/")).send().unwrap();
+        assert!(read_body_capped(response, 10).unwrap_err().contains("上限"));
+
+        // 未超限：原样返回
+        let port = serve_once(
+            "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello".into(),
+        );
+        let response = client.get(format!("http://127.0.0.1:{port}/")).send().unwrap();
+        assert_eq!(read_body_capped(response, 10).unwrap(), b"hello");
     }
 }

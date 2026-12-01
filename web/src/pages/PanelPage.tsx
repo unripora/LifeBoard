@@ -133,7 +133,7 @@ export function PanelPage() {
               面板数据未装配（当前环境无面板后端），卡片只显示布局。
             </div>
           )}
-          {overviewError && (
+          {overviewError && overviewTabId === tab.tabId && (
             <div className="lb-form-error" style={{ marginTop: 8 }}>
               读数加载失败：{overviewError}
             </div>

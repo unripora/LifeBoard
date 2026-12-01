@@ -16,11 +16,13 @@ import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import java.io.IOException
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -99,7 +101,19 @@ class SharedPluginWebBackend(
             return failure("域名不在白名单：${url.host}")
         }
 
-        return withContext(Dispatchers.IO) { execute(pluginId, url, request) }
+        return withContext(Dispatchers.IO) { execute(pluginId, url, request, allowlist) }
+    }
+
+    /**
+     * 丢弃某插件的网络会话：CookieJar 与派生 client。
+     *
+     * 在「清除插件全部数据」时调用（卸载且清数据、详情页清数据），
+     * 与 [PluginHost.clearPluginData] 的约定一致：登录态属于插件数据，
+     * 清完之后不能还带着旧 Cookie 访问站点。
+     */
+    fun clearPlugin(pluginId: String) {
+        cookieJars.remove(pluginId)
+        pluginClients.remove(pluginId)
     }
 
     // ───────── 页面 ─────────
@@ -199,6 +213,7 @@ class SharedPluginWebBackend(
         pluginId: String,
         url: HttpUrl,
         request: PluginWebFetchRequest,
+        allowlist: List<String>,
     ): PluginWebFetchResult {
         val method = request.method.trim().uppercase().ifBlank { "GET" }
         val mediaType = request.headers.entries
@@ -228,6 +243,10 @@ class SharedPluginWebBackend(
             .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .writeTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            // 白名单只校验首个 URL 不够：允许的站点回一个 302 指向内网地址，
+            // OkHttp 会自动跟过去（SSRF）。保留自动跟随（插件依赖登录跳转），
+            // 但每一跳发出前都按同一份白名单再判一次，不命中直接中止整次请求
+            .addNetworkInterceptor(redirectGuard(allowlist))
             .build()
 
         return runCatching { effective.newCall(builder.build()).execute().use(::toResult) }
@@ -349,6 +368,24 @@ class SharedPluginWebBackend(
                     else -> target == rule
                 }
             }
+        }
+
+        /**
+         * 每一跳（含重定向）的白名单校验。
+         *
+         * 用 network interceptor 而不是关掉 followRedirects：关掉后插件会直接收到 3xx，
+         * 与现有「返回最终响应」的语义不符。抛 [IOException] 会让整次调用失败，
+         * 由 [execute] 折成 `ok=false`，插件看到的是可读原因而不是内网响应。
+         */
+        internal fun redirectGuard(allowlist: List<String>): Interceptor = Interceptor { chain ->
+            val url = chain.request().url
+            if (url.scheme != "http" && url.scheme != "https") {
+                throw IOException("重定向目标协议不受支持：${url.scheme}")
+            }
+            if (!isHostAllowed(url.host, allowlist)) {
+                throw IOException("重定向目标不在白名单：${url.host}")
+            }
+            chain.proceed(chain.request())
         }
 
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()

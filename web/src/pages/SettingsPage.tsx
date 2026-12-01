@@ -32,8 +32,11 @@ type SettingsSubPage = 'root' | 'collection' | 'system' | 'proxy' | 'about' | 'l
  * `settings.get/set` 联动，本次不动。
  */
 export function SettingsPage() {
-  const { mode, palette, setMode, setPalette } = useAppearance()
+  const { mode, palette, setMode, setPalette, error: appearanceError, clearError } = useAppearance()
   const [subPage, setSubPage] = useState<SettingsSubPage>('root')
+  // 写设置失败的提示（代理、界面版本）；外观的错误由 appearance store 自己记录
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
   // 只有 Android 保留 Compose 回滚壳；桌面/无头没有这个入口（D10）
   const rollbackAvailable = useCapability('ui_shell.composeRollback') === 'available'
   // 界面壳偏好（M10）：null 表示还在读；默认 web
@@ -47,9 +50,15 @@ export function SettingsPage() {
       .catch(() => setUiShell('web'))
   }, [rollbackAvailable])
 
+  // 以下写操作都是「落库成功才改界面」，失败时界面保持原值，只需给出提示
   async function chooseShell(value: string) {
-    await bridge.call('settings.set', { key: 'ui_shell', value })
-    setUiShell(value)
+    setSaveError(null)
+    try {
+      await bridge.call('settings.set', { key: 'ui_shell', value })
+      setUiShell(value)
+    } catch (error) {
+      setSaveError(`保存界面版本失败：${errorText(error)}`)
+    }
   }
 
   // 插件采集的出站代理：跟随系统 / 直连 / 手动。
@@ -72,12 +81,22 @@ export function SettingsPage() {
   }, [])
 
   async function chooseProxyMode(value: string) {
-    await bridge.call('settings.set', { key: 'proxy_mode', value })
-    setProxyMode(value)
+    setSaveError(null)
+    try {
+      await bridge.call('settings.set', { key: 'proxy_mode', value })
+      setProxyMode(value)
+    } catch (error) {
+      setSaveError(`保存代理模式失败：${errorText(error)}`)
+    }
   }
 
   async function saveProxyUrl() {
-    await bridge.call('settings.set', { key: 'proxy_url', value: proxyUrl.trim() })
+    setSaveError(null)
+    try {
+      await bridge.call('settings.set', { key: 'proxy_url', value: proxyUrl.trim() })
+    } catch (error) {
+      setSaveError(`保存代理地址失败：${errorText(error)}`)
+    }
   }
 
   if (subPage === 'collection') return <CollectionPanel onBack={() => setSubPage('root')} />
@@ -89,6 +108,21 @@ export function SettingsPage() {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       <PageTitle>设置</PageTitle>
+
+      {(saveError || appearanceError) && (
+        <div className="lb-toast" role="alert">
+          <span>{saveError ?? appearanceError}</span>
+          <button
+            className="lb-btn lb-btn-ghost"
+            onClick={() => {
+              setSaveError(null)
+              clearError()
+            }}
+          >
+            知道了
+          </button>
+        </div>
+      )}
 
       <Card>
         <Entry

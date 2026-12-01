@@ -83,6 +83,9 @@ pub struct FetchRequest {
     pub headers: BTreeMap<String, String>,
     pub body: Option<String>,
     pub timeout_ms: Option<u64>,
+    /// 核心已据此校验首个 URL 的生效白名单（覆盖值优先）；
+    /// 后端跟随重定向时必须对每一跳用同一份名单重新校验
+    pub allowlist: Vec<String>,
 }
 
 /// 转发结果；`ok` 表示网络层成功，HTTP 状态属于业务信息。

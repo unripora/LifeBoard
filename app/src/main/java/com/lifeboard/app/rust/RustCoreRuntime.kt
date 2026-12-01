@@ -5,6 +5,8 @@ import com.lifeboard.server.db.DatabaseProviders
 import com.lifeboard.shared.log.AppLogger
 import com.lifeboard.shared.platform.FilePicker
 import com.lifeboard.shared.platform.PlatformDependencies
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import uniffi.lifeboard_core.CoreConfig
 import uniffi.lifeboard_core.CoreHandle
 import uniffi.lifeboard_core.HostPlugins
@@ -113,7 +115,34 @@ object RustCoreRuntime {
         }
     }
 
-    /** 调一个桥方法；未启动返回 `null`，由调用方给统一的不可用回包。 */
-    fun call(method: String, paramsJson: String?): String? =
-        handle?.bridgeCall(method, paramsJson)
+    /**
+     * 调一个桥方法；未启动返回 `null`，由调用方给统一的不可用回包。
+     *
+     * FFI 调用本身可能抛异常（回调异常转成的 `InternalException`、Rust panic 等），
+     * 这里统一折成与业务失败一致的 `CORE_ERROR` 信封，保证前端 Promise 一定有回包、
+     * 调用协程不会因未捕获异常把进程带崩（D.3）。
+     */
+    fun call(method: String, paramsJson: String?): String? {
+        val core = handle ?: return null
+        return try {
+            core.bridgeCall(method, paramsJson)
+        } catch (e: Exception) {
+            AppLogger.error("Rust 核心调用 $method 失败", e)
+            errorEnvelope(CODE_CORE_ERROR, e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    /** 与 Kotlin 桥 / Rust 桥一致的失败信封：`{"ok":false,"error":{code,message}}` */
+    private fun errorEnvelope(code: String, message: String): String = buildJsonObject {
+        put("ok", false)
+        put(
+            "error",
+            buildJsonObject {
+                put("code", code)
+                put("message", message)
+            },
+        )
+    }.toString()
+
+    private const val CODE_CORE_ERROR = "CORE_ERROR"
 }
