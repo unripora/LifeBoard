@@ -47,6 +47,8 @@ object JsHostFunctions {
         "ctx.report",
         // 插件主动发本地通知（宿主统一限频、同 tag 覆盖）
         "ctx.notify",
+        // 调起平台扫码（QCBookLog）：返回条码字符串，取消返回 null
+        "ctx.barcode.scan",
         // 历史指标的时间桶聚合查询（宿主按本地时区分桶、补零）
         "ctx.metricSeries",
         // 宿主侧历史回补任务（逐日采集、任务环进度、可取消）；

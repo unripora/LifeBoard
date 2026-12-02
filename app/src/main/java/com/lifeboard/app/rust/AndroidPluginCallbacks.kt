@@ -62,7 +62,9 @@ class AndroidHostPluginHost(
     private val host: PluginHost,
 ) : HostPluginHost {
 
-    override fun engineAvailable(): Boolean = host.engineAvailable()
+    override fun engineAvailable(): Boolean = guarded("engineAvailable", { false }) {
+        host.engineAvailable()
+    }
 
     override fun refreshJson(): String = guarded("refresh", { EMPTY_ARRAY }) {
         callbackJson.encodeToString(
@@ -281,9 +283,11 @@ private const val EMPTY_RAW_PAGE = """{"groups":[]}"""
 private fun <T> guarded(name: String, fallback: (String) -> T, block: suspend () -> T): T =
     try {
         runBlocking { block() }
-    } catch (e: Exception) {
-        AppLogger.error("插件回调 $name 失败，已降级返回", e)
-        fallback(e.message ?: e.javaClass.simpleName)
+    } catch (t: Throwable) {
+        // 不能把取消或其它 Throwable 穿过无 throws 声明的 UniFFI 回调；
+        // 统一返回该回调的失败态，且所有 JSON fallback 都明确不是成功。
+        AppLogger.error("插件回调 $name 失败，已降级返回", t)
+        fallback(t.message ?: t.javaClass.simpleName)
     }
 
 private fun success(block: suspend () -> Unit): Boolean =

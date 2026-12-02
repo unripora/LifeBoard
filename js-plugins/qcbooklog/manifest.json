@@ -1,0 +1,26 @@
+{
+  "id": "com.lifeboard.plugin.qcbooklog",
+  "name": "图书管理",
+  "version": "1.0.0",
+  "versionCode": 1,
+  "apiVersion": 5,
+  "entry": "main.js",
+  "lifecycle": "onDemand",
+  "description": "读取 QCBookLog 的阅读总览、近期添加、近期阅读与阅读趋势，支持扫码入库与删除。",
+  "author": "LifeBoard",
+  "defaultTabName": "图书",
+  "credentialSpec": [
+    {
+      "name": "baseUrl",
+      "displayName": "后端地址",
+      "required": true,
+      "secret": false
+    },
+    {
+      "name": "passcode",
+      "displayName": "访问口令",
+      "required": true,
+      "secret": true
+    }
+  ]
+}

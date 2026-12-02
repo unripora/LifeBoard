@@ -92,6 +92,11 @@ internal object JsPluginLoader {
                     AndroidSettingsStore(app, "plugin_trust"),
                 ),
                 notifierProvider = { pluginNotifier },
+                // 扫码（QCBookLog M4）：loader 是进程级单例，扫码实现随界面绑定/解绑，
+                // 两者都只认注册表，不互相持有
+                barcodeProvider = { continuous ->
+                    com.lifeboard.app.BarcodeScannerRegistry.scan(continuous)
+                },
             ).apply {
                 // 运行时生命周期开关：**默认关闭**，与改造前行为一致。
                 // 开启需要专项测试与真机验证通过（见任务 P_plan 的 B7/9.2）。

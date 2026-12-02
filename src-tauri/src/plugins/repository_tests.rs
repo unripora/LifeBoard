@@ -98,6 +98,36 @@ fn write_archive(dir: &Path, id: &str, version: &str, version_code: i64) -> Path
     path
 }
 
+/// 与 [`write_archive`] 相同，但不写入 manifest 声明的入口脚本。
+fn write_archive_without_entry(dir: &Path, id: &str, version: &str, version_code: i64) -> PathBuf {
+    let path = dir.join(format!("{id}-{version}-broken.jsplugin"));
+    let file = std::fs::File::create(&path).unwrap();
+    let mut writer = zip::ZipWriter::new(file);
+    let options = SimpleFileOptions::default();
+    let manifest = serde_json::json!({
+        "schemaVersion": 1,
+        "id": id,
+        "name": format!("插件{id}"),
+        "version": version,
+        "versionCode": version_code,
+        "entry": "main.js",
+        "apiVersion": 1,
+        "lifecycle": "onDemand",
+        "httpAllowlist": ["api.example.com"],
+        "metrics": [{
+            "metricKey": "steps",
+            "bucket": "day",
+            "displayName": "步数",
+            "unit": "步",
+            "aggregate": "sum"
+        }]
+    });
+    writer.start_file("manifest.json", options).unwrap();
+    writer.write_all(manifest.to_string().as_bytes()).unwrap();
+    writer.finish().unwrap();
+    path
+}
+
 #[test]
 fn 安装到卸载全流程与摘要字段对齐() {
     let _guard = ENV_LOCK.lock().unwrap();
@@ -160,6 +190,52 @@ fn 安装到卸载全流程与摘要字段对齐() {
     assert!(repo.uninstall("demo", true));
     assert!(repo.refresh().is_empty());
     assert!(!archive.exists());
+}
+
+/// 确认覆盖时要重放安装期的全部校验：暂存文件在等待确认期间可能被换成一个
+/// 入口脚本缺失的包，落盘后运行时永远起不来。
+#[test]
+fn 确认覆盖拒绝缺少入口脚本的暂存包() {
+    let _guard = ENV_LOCK.lock().unwrap();
+    let root = unique_home("lifeboard_overwrite_entry");
+    let plugins_root = root.join(".lifeboard").join("js-plugins");
+    let incoming_dir = root.join("incoming");
+    std::fs::create_dir_all(&incoming_dir).unwrap();
+    // 已安装 1.0.0；待覆盖 2.0.0 合法包
+    let _installed = write_archive(&plugins_root, "demo", "1.0.0", 1);
+    let incoming = write_archive(&incoming_dir, "demo", "2.0.0", 2);
+
+    let db = Arc::new(lifeboard_core::db::Db::open(root.join("lifeboard.db")).unwrap());
+    let settings: Arc<dyn SettingsStore> = Arc::new(MemorySettings::default());
+    let registry = PluginRegistry::new(db, settings, Arc::new(PlainCodec));
+    let repo = PluginRepository::new(registry);
+
+    match repo.install(incoming.to_string_lossy().as_ref()) {
+        PluginInstallResult::Conflict { .. } => {}
+        other => panic!("应返回冲突，实际：{other:?}"),
+    }
+
+    // 模拟「确认前暂存文件被换掉」：同一 id，但包里没有 manifest 声明的入口脚本
+    let staging = root.join(".lifeboard").join("staging");
+    let staged = std::fs::read_dir(&staging)
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .find(|path| path.is_file())
+        .expect("应存在暂存文件");
+    let bad = write_archive_without_entry(&incoming_dir, "demo", "2.0.0", 2);
+    std::fs::copy(&bad, &staged).unwrap();
+
+    assert!(
+        !repo.confirm_overwrite("demo"),
+        "缺少入口脚本的暂存包不能落盘"
+    );
+    assert!(!staged.exists(), "被拒绝的暂存文件要清理掉");
+
+    // 未信任的包在 pending 里，refresh 只返回已信任包
+    let pending = repo.pending();
+    assert_eq!(pending.len(), 1, "被拒绝的覆盖不能写坏已安装包");
+    assert_eq!(pending[0].version_name, "1.0.0", "原包不能被错误覆盖");
 }
 
 /// `uninstall_pending` 的 archiveName 来自页面：穿越名必须被拒，目录外的文件不能被删。

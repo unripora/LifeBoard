@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -66,6 +67,15 @@ object TaskCenter {
     private val _tasks = MutableStateFlow<List<BackgroundTask>>(emptyList())
     val tasks: StateFlow<List<BackgroundTask>> = _tasks.asStateFlow()
 
+    /**
+     * 正在跑的任务 id → 协程。
+     *
+     * 只有 [launch] 登记的任务能被取消：[begin] 的调用方自己持着协程，
+     * 这里拿不到句柄。用并发表是因为 [cancel] 可能来自桥的 IO 线程，
+     * 而登记发生在任意调用方线程。
+     */
+    private val jobs = ConcurrentHashMap<Long, Job>()
+
     /** 有任务在跑时顶栏图标要转 */
     fun isRunning(): Boolean = _tasks.value.any { it.running }
 
@@ -103,7 +113,7 @@ object TaskCenter {
         block: suspend CoroutineScope.() -> Unit,
     ): Job {
         val handle = begin(title, detail)
-        return appScope.launch {
+        val job = appScope.launch {
             try {
                 block()
                 handle.finish()
@@ -124,7 +134,25 @@ object TaskCenter {
                 handle.fail(error.message ?: error::class.simpleName ?: "失败")
             }
         }
+        jobs[handle.id] = job
+        // 已完成的调用会立即执行回调：既清掉登记，也兜住「协程刚建就被取消、
+        // 任务体一行都没跑」的情况，否则那条任务会永远显示进行中
+        job.invokeOnCompletion { cause ->
+            jobs.remove(handle.id)
+            if (cause is CancellationException) handle.fail("已取消")
+        }
+        return job
     }
+
+    /**
+     * 取消一个由 [launch] 发起的任务，返回是否找到该任务。
+     *
+     * 只置取消标志，任务在下一个挂起点退出；调用方传的 id 来自 `app.tasks` 快照。
+     */
+    fun cancel(id: Long): Boolean = jobs[id]?.let { job ->
+        job.cancel()
+        true
+    } ?: false
 
     private fun finish(id: Long, error: String?) {
         _tasks.update { list ->
@@ -152,7 +180,7 @@ object TaskCenter {
     }
 
     /** 一个任务的句柄。重复结束无副作用，方便写在多层 `runCatching` 里 */
-    class TaskHandle internal constructor(private val id: Long) {
+    class TaskHandle internal constructor(internal val id: Long) {
 
         private var done = false
 

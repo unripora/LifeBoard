@@ -1,7 +1,5 @@
 package com.lifeboard.shared.service
 
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
 import com.lifeboard.plugin.api.ActionResult
 import com.lifeboard.plugin.api.PluginNode
 import com.lifeboard.shared.platform.AppInfo
@@ -564,9 +562,6 @@ internal class FakeWidgetsBackend(
         actions += actionId
         return actionHandler(actionId)
     }
-
-    @Composable
-    override fun Render(pluginId: String, widgetId: String, modifier: Modifier) = Unit
 }
 
 /** 自动刷新周期的内存实现（M5d）：记录写入，供断言「存」与「重排」是同一次动作 */

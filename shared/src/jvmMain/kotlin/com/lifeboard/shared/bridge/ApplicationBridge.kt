@@ -48,6 +48,7 @@ class ApplicationBridge(
         dispatcher.registerPanelMethods(services)
         dispatcher.registerPluginMethods(services, eventBus, proxy)
         dispatcher.registerAppSettingsMethods(services)
+        dispatcher.registerBarcodeMethods(services)
         dispatcher.registerTaskMethods(services)
         dispatcher.registerPluginOrderMethods(services)
         dispatcher.registerRulesMethods(services)

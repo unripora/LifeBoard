@@ -160,6 +160,14 @@ object BridgeContract {
     /** 跳某项对应的系统设置页；不支持跳转的项返回 false */
     const val APP_NATIVE_OPEN = "app.native.open"
 
+    /**
+     * 扫码（QCBookLog M1）。
+     *
+     * 打开平台扫码界面，返回 `{code}`；用户取消时 `code` 为 null。
+     * 权限被拒等失败走桥的统一错误响应，不在结果里造假值。
+     */
+    const val BARCODE_SCAN = "barcode.scan"
+
     /** 数据源状态卡「去授权」：actionKey 由探测器发出，宿主原样转交 */
     const val PANEL_SOURCE_HEALTH_OPEN = "panel.sourceHealth.open"
 
@@ -322,6 +330,7 @@ object BridgeContract {
         APP_ICON,
         APP_NATIVE_STATUS,
         APP_NATIVE_OPEN,
+        BARCODE_SCAN,
         PANEL_SOURCE_HEALTH_OPEN,
         LOG_PAGE,
         LOG_EXPORT,

@@ -145,3 +145,54 @@ fn login_json(
         "message": message,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::plugin::{ActionResult, AuthState, PluginHealth};
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct IntentCapture(Mutex<Vec<String>>);
+
+    impl PluginInvoker for IntentCapture {
+        fn health(&self, _: &str) -> Option<PluginHealth> {
+            unreachable!()
+        }
+        fn auth_state(&self, _: &str) -> Option<AuthState> {
+            unreachable!()
+        }
+        fn detail_ui(&self, _: &str) -> Option<Value> {
+            unreachable!()
+        }
+        fn collect_now(&self, _: &str) -> CollectOutcome {
+            unreachable!()
+        }
+        fn login(&self, _: &str, intent: &str, _: &BTreeMap<String, String>) -> LoginResult {
+            self.0.lock().unwrap().push(intent.to_string());
+            LoginResult::Success
+        }
+        fn logout(&self, _: &str) {
+            unreachable!()
+        }
+        fn action(&self, _: &str, _: &str, _: Option<&str>) -> ActionResult {
+            unreachable!()
+        }
+        fn submit_session(&self, _: &str, _: &str, _: &str) -> bool {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn 登录意图原样传给宿主避免Android误判为提交() {
+        let invoker = IntentCapture::default();
+        for intent in ["OPEN", "SUBMIT", "RESTART", "ABANDON"] {
+            let result = auth(Some(&invoker), "test", "测试插件", intent, &BTreeMap::new());
+            assert_eq!(result["state"], "SUCCESS");
+        }
+        assert_eq!(
+            *invoker.0.lock().unwrap(),
+            vec!["OPEN", "SUBMIT", "RESTART", "ABANDON"],
+        );
+    }
+}

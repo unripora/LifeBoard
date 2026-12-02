@@ -34,6 +34,11 @@
   --on-secondary-container: #0f2c59;
   --tertiary: #7a4e2b;
   --background: #f5f7fa;
+  --chart-1: var(--primary);
+  --chart-2: #489fb5;
+  --chart-3: #7a4e2b;
+  --chart-4: #b3261e;
+  --chart-5: #6c5cae;
   --on-background: #0f2c59;
   --surface: #ffffff;
   --on-surface: #0f2c59;
@@ -59,6 +64,11 @@
   --on-secondary-container: #d6e8ef;
   --tertiary: #e0b589;
   --background: #0f1b33;
+  --chart-1: var(--primary);
+  --chart-2: #8fb8c9;
+  --chart-3: #e0b589;
+  --chart-4: #f2b8b5;
+  --chart-5: #9a8fd8;
   --on-background: #e0e8f5;
   --surface: #1a2b4a;
   --on-surface: #e0e8f5;
@@ -84,6 +94,11 @@
   --on-secondary-container: #3a3128;
   --tertiary: #9a6b7e;
   --background: #f0f4f2;
+  --chart-1: var(--primary);
+  --chart-2: #9a6b7e;
+  --chart-3: #9a8b7a;
+  --chart-4: #b3261e;
+  --chart-5: #6f8f8a;
   --on-background: #2e4a22;
   --surface: #faf7f0;
   --on-surface: #2e4a22;
@@ -109,6 +124,11 @@
   --on-secondary-container: #e8e0d4;
   --tertiary: #d9cce8;
   --background: #1a201c;
+  --chart-1: var(--primary);
+  --chart-2: #d9cce8;
+  --chart-3: #c2b8a8;
+  --chart-4: #f2b8b5;
+  --chart-5: #8fa8b8;
   --on-background: #e8e4da;
   --surface: #242c27;
   --on-surface: #e8e4da;
@@ -134,6 +154,11 @@
   --on-secondary-container: #232b33;
   --tertiary: #82917d;
   --background: #f2eee9;
+  --chart-1: var(--primary);
+  --chart-2: #5c6d7b;
+  --chart-3: #82917d;
+  --chart-4: #b3261e;
+  --chart-5: #a37acc;
   --on-background: #3d4a5a;
   --surface: #fffbf7;
   --on-surface: #3d4a5a;
@@ -159,6 +184,11 @@
   --on-secondary-container: #d8dfe6;
   --tertiary: #a8baa2;
   --background: #1e252d;
+  --chart-1: var(--primary);
+  --chart-2: #9ba8b4;
+  --chart-3: #a8baa2;
+  --chart-4: #f2b8b5;
+  --chart-5: #d7a8d0;
   --on-background: #e0d8cc;
   --surface: #2a3139;
   --on-surface: #e0d8cc;
@@ -1858,10 +1888,24 @@ body {
   font-weight: 600;
 }
 
-.lb-detail-plugin {
+/* 详情页「插件自定义」：每个顶层节点独立成卡，块与块之间留白分界 */
+.lb-plugin-group {
+  margin: 14px 0;
+}
+
+.lb-plugin-sections {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 12px;
+}
+
+/* 宿主补的外壳，与插件自带卡片的观感保持一致（不重复套壳） */
+.lb-plugin-section,
+.lb-plugin-sections > .lb-node-card {
+  padding: 12px 14px;
+  border: 1px solid var(--outline-variant);
+  border-radius: 12px;
+  background: var(--surface);
 }
 
 .lb-kv {
@@ -2483,4 +2527,379 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* ───────── 自定义样式预览（遮罩 + 底部抽屉） ─────────
+ * 遮罩与编辑区使用独立的 `lb-pv-*` 类名：即使用户 CSS 把 `.lb-btn` 改坏，
+ * 预览的关闭/应用按钮仍然可用，避免把自己锁死。
+ */
+.lb-pv {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px 16px;
+  background: rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(3px);
+}
+
+.lb-pv-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.lb-pv-title {
+  flex: none;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.lb-pv-tabs {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.lb-pv-tab {
+  padding: 5px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.32);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.lb-pv-tab:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.lb-pv-tab-active,
+.lb-pv-tab-active:hover {
+  border-color: #fff;
+  background: #fff;
+  color: #111;
+  font-weight: 600;
+}
+
+.lb-pv-badge {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.45);
+  color: rgba(255, 255, 255, 0.85);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.lb-pv-btn {
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.92);
+  color: #111;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.lb-pv-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.lb-pv-btn-primary {
+  background: #2f6fed;
+  color: #fff;
+}
+
+.lb-pv-stagewrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  border-radius: 16px;
+  background: var(--background);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.4);
+}
+
+/* 预览内容只读：inert 由 JS 落到 DOM，pointer-events 再兜一层 */
+.lb-pv-stage {
+  min-height: 100%;
+  padding: 18px;
+  color: var(--on-background);
+  pointer-events: none;
+}
+
+.lb-pv-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px 12px;
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--on-surface);
+}
+
+.lb-pv-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.lb-pv-count {
+  color: var(--on-surface-variant);
+  font-weight: 400;
+}
+
+.lb-pv-textarea {
+  width: 100%;
+  min-height: 140px;
+  max-height: 40vh;
+  padding: 8px 10px;
+  border: 1px solid var(--outline);
+  border-radius: 8px;
+  background: var(--background);
+  color: var(--on-background);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.lb-pv-error {
+  color: var(--error);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+/* ───────── 稳定布局与文本工具类（CSS API v1） ─────────
+ * 见 docs/CSS-API.md：这些类供页面替代内联样式，属于对外稳定接口，
+ * 只增不改名。新增页面请优先复用，不要另写等价的匿名 div + 内联样式。
+ */
+.lb-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.lb-stack-sm {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.lb-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.lb-row-wrap {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.lb-items-baseline {
+  align-items: baseline;
+}
+
+.lb-grow {
+  flex: 1;
+  min-width: 0;
+}
+
+.lb-mt-2 { margin-top: 8px; }
+.lb-mt-3 { margin-top: 12px; }
+.lb-mt-4 { margin-top: 16px; }
+.lb-mb-2 { margin-bottom: 8px; }
+.lb-mb-3 { margin-bottom: 12px; }
+.lb-my-2 { margin: 8px 0; }
+.lb-pt-2 { padding-top: 8px; }
+.lb-ml-2 { margin-left: 8px; }
+
+.lb-stack-2 {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lb-stack-xs {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.lb-section-heading {
+  margin-bottom: 6px;
+  font-weight: 600;
+}
+
+.lb-section-heading-lg {
+  margin-bottom: 8px;
+  font-weight: 600;
+}
+
+.lb-text-strong {
+  font-weight: 600;
+}
+
+.lb-text-md {
+  font-size: 13px;
+}
+
+.lb-text-sm {
+  font-size: 12px;
+}
+
+.lb-text-primary {
+  color: var(--primary);
+}
+
+.lb-text-error {
+  color: var(--error);
+}
+
+.lb-list-toggle {
+  width: 100%;
+  padding: 8px 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.lb-metric-row {
+  padding: 6px 0 6px 20px;
+}
+
+.lb-metric-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--outline-variant);
+}
+
+.lb-metric-dot-on {
+  background: var(--primary);
+}
+
+.lb-rule-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--outline-variant);
+}
+
+.lb-rule-title {
+  font-size: 13px;
+  font-weight: 550;
+}
+
+.lb-textarea {
+  width: 100%;
+  min-height: 80px;
+}
+
+.lb-clamp-2 {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.lb-divider-top {
+  padding-top: 8px;
+  border-top: 1px solid var(--outline-variant);
+}
+
+/* 通用卡片与页面标题：所有页面共用，用户改这两条即可统一卡片观感 */
+.lb-card {
+  background: var(--surface);
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--radius-card);
+  padding: 16px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.04);
+}
+
+.lb-page-title {
+  margin: 0 0 8px;
+  font-size: 20px;
+  font-weight: 650;
+}
+
+.lb-muted-md {
+  color: var(--on-surface-variant);
+  font-size: 13px;
+}
+
+.lb-error-md {
+  color: var(--error);
+  font-size: 13px;
+}
+
+.lb-link {
+  color: var(--primary);
+}
+
+.lb-btn-pill {
+  border-radius: var(--radius-pill);
+}
+
+.lb-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.lb-stat-cell {
+  text-align: center;
+}
+
+.lb-stat-value {
+  font-size: 18px;
+  font-weight: 650;
+  line-height: 1.3;
+}
+
+.lb-chart-summary {
+  width: 100%;
+  height: 180px;
+  margin-top: 8px;
+}
+
+.lb-progress-sm {
+  height: 6px;
+}
+
+.lb-trend-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  height: 80px;
+  margin-top: 12px;
+}
+
+.lb-trend-bar {
+  flex: 1;
+  min-width: 0;
+  border-radius: 3px;
+  background: var(--primary);
+  opacity: 0.75;
 }

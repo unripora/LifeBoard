@@ -19,6 +19,12 @@ import com.lifeboard.shared.service.TaskSaveResultDto
 import com.lifeboard.shared.service.TaskSourceDto
 import com.lifeboard.shared.service.WindowDto
 
+/** 每个数据源一期的可用分桶，避免用户选出采集不到的组合。任务编辑服务共用同一份口径 */
+internal val SOURCE_BUCKETS: Map<SourceType, List<MetricBucket>> = mapOf(
+    SourceType.SCREEN_TIME to listOf(MetricBucket.DURATION_MINUTES),
+    SourceType.MANUAL to listOf(MetricBucket.FLAG),
+)
+
 /**
  * 任务编辑与任务交互的服务层（M5b-C）。
  *

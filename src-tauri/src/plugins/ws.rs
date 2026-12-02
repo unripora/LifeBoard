@@ -991,7 +991,9 @@ async fn run_live(
                 }
             }
         }
+        ping.abort();
     }
+}
 
 async fn schedule_reconnect(conn: &Arc<LiveConn>, attempt: &mut u32) -> bool {
     if conn.closed.load(Ordering::SeqCst) {
@@ -1119,6 +1121,42 @@ mod tests {
 
     fn hub() -> Arc<WsHub> {
         WsHub::new("test.plugin", Arc::new(Mutex::new(None)))
+    }
+
+    #[test]
+    fn 实时订阅不会延长宿主寿命() {
+        // 保持 TCP 监听但不完成握手，让订阅任务在宿主释放时仍处于等待中。
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let hub = hub();
+        let weak = Arc::downgrade(&hub);
+        hub.live_call(
+            "ctx.live.watch",
+            &[json!(format!("ws://{}/live", listener.local_addr().unwrap())), json!({})],
+        )
+        .unwrap();
+        drop(hub);
+        assert!(weak.upgrade().is_none(), "订阅任务不能强引用宿主");
+    }
+
+    #[test]
+    fn 停机取消仍在等待的订阅任务() {
+        struct Stopped(std::sync::mpsc::Sender<()>);
+        impl Drop for Stopped {
+            fn drop(&mut self) {
+                let _ = self.0.send(());
+            }
+        }
+        let hub = hub();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (stopped_tx, stopped_rx) = std::sync::mpsc::channel();
+        hub.spawn_tracked(async move {
+            let _stopped = Stopped(stopped_tx);
+            started_tx.send(()).unwrap();
+            std::future::pending::<()>().await;
+        });
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        hub.cancel_all();
+        stopped_rx.recv_timeout(Duration::from_secs(5)).expect("停机必须取消等待中的任务");
     }
 
     #[test]

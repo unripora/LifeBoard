@@ -129,12 +129,12 @@ export function PanelPage() {
       ) : (
         <>
           {current && !current.available && (
-            <div className="lb-form-error" style={{ marginTop: 8 }}>
+            <div className="lb-form-error lb-mt-2">
               面板数据未装配（当前环境无面板后端），卡片只显示布局。
             </div>
           )}
           {overviewError && overviewTabId === tab.tabId && (
-            <div className="lb-form-error" style={{ marginTop: 8 }}>
+            <div className="lb-form-error lb-mt-2">
               读数加载失败：{overviewError}
             </div>
           )}
@@ -344,20 +344,20 @@ function PanelGrid({
       </div>
 
       {error && (
-        <div className="lb-form-error" style={{ marginTop: 8 }}>
+        <div className="lb-form-error lb-mt-2">
           {error}
         </div>
       )}
       {notice && (
-        <div className="lb-card-muted" style={{ marginTop: 8 }}>
+        <div className="lb-card-muted lb-mt-2">
           {notice}
         </div>
       )}
 
       {all === 0 && !editing ? (
-        <div style={{ marginTop: 16 }}>
+        <div className="lb-mt-4">
           <Card>
-            <div style={{ fontWeight: 600, marginBottom: 6 }}>这个页签还没有卡片</div>
+            <div className="lb-section-heading">这个页签还没有卡片</div>
             <Muted>点「编辑布局」后添加卡片。</Muted>
           </Card>
         </div>
@@ -638,7 +638,7 @@ function PanelCard({
     default:
       return (
         <Card>
-          <div style={{ fontWeight: 600 }}>未知卡片类型</div>
+          <div className="lb-text-strong">未知卡片类型</div>
           <Muted>{card.type}</Muted>
         </Card>
       )
@@ -696,9 +696,9 @@ function cardSpan(card: PanelCardDto): number {
 /** 该页签的 Web 实现还没接上（用户自建页签之外的未知内置路由） */
 function PendingPageNotice({ tabName, route }: { tabName: string; route: string }) {
   return (
-    <div style={{ marginTop: 16 }}>
+    <div className="lb-mt-4">
       <Card>
-        <div style={{ fontWeight: 600, marginBottom: 6 }}>「{tabName}」页尚未接入 Web 版</div>
+        <div className="lb-section-heading">「{tabName}」页尚未接入 Web 版</div>
         <Muted>
           页签数据与布局已保留（路由 <code>{route}</code>），页面内容随 M5 页面迁移补齐。
         </Muted>
@@ -711,10 +711,10 @@ function PendingPageNotice({ tabName, route }: { tabName: string; route: string 
 function UnknownTab({ tabId, first }: { tabId: string; first: PanelTabDto }) {
   return (
     <Card>
-      <div style={{ fontWeight: 600, marginBottom: 6 }}>页签不存在</div>
+      <div className="lb-section-heading">页签不存在</div>
       <Muted>找不到页签「{tabId}」，它可能已被删除。</Muted>
-      <div style={{ marginTop: 10, fontSize: 13 }}>
-        <Link to={tabPath(first)} style={{ color: 'var(--primary)' }}>
+      <div className="lb-mt-3 lb-text-md">
+        <Link to={tabPath(first)} className="lb-link">
           回到第一个页签
         </Link>
       </div>
@@ -725,12 +725,12 @@ function UnknownTab({ tabId, first }: { tabId: string; first: PanelTabDto }) {
 function EmptyTabs({ onRestore }: { onRestore: () => void }) {
   return (
     <Card>
-      <div style={{ fontWeight: 600, marginBottom: 6 }}>没有可显示的页签</div>
+      <div className="lb-section-heading">没有可显示的页签</div>
       <Muted>
         页签可能被删空，或全部被隐藏了。恢复默认只会重新打开内置页签，
         不会删除你的卡片与自建页签。
       </Muted>
-      <div style={{ marginTop: 10 }}>
+      <div className="lb-mt-3">
         <button className="lb-btn lb-btn-primary" onClick={onRestore}>
           恢复默认页签
         </button>
@@ -740,9 +740,9 @@ function EmptyTabs({ onRestore }: { onRestore: () => void }) {
 }
 
 function Muted({ children }: { children: ReactNode }) {
-  return <div style={{ color: 'var(--on-surface-variant)', fontSize: 13 }}>{children}</div>
+  return <div className="lb-muted-md">{children}</div>
 }
 
 function ErrorText({ message }: { message: string }) {
-  return <div style={{ color: 'var(--error)', fontSize: 13 }}>加载失败：{message}</div>
+  return <div className="lb-error-md">加载失败：{message}</div>
 }

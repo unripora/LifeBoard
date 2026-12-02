@@ -109,7 +109,7 @@ class RemoteConnectionService : Service() {
         private const val NOTIFICATION_ID = 2001
         private const val REQUEST_OPEN = 2002
         private const val REQUEST_STOP = 2003
-        private const val MAIN_ACTIVITY = "com.lifeboard.app.MainActivity"
+        private const val MAIN_ACTIVITY = "com.lifeboard.app.WebShellActivity"
 
         const val ACTION_START = "com.lifeboard.action.START_REMOTE_CONNECTION"
         const val ACTION_STOP = "com.lifeboard.action.STOP_REMOTE_CONNECTION"

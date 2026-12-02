@@ -69,8 +69,7 @@ export function SystemPanel({ onBack }: { onBack: () => void }) {
           <div className="lb-settings-title">
             权限与采集状态
             <button
-              className="lb-btn lb-btn-ghost lb-btn-mini"
-              style={{ marginLeft: 8 }}
+              className="lb-btn lb-btn-ghost lb-btn-mini lb-ml-2"
               onClick={() => void load()}
               disabled={loading}
             >

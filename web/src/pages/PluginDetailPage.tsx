@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { PageTitle } from '../components/Card'
 import { DragHandle, SortableList } from '../components/SortableList'
 import { PluginNetworkBlock } from '../components/settings/PluginNetworkBlock'
-import { NodeView } from '../plugin-node/NodeView'
+import { PluginSections } from '../plugin-node/PluginSections'
 import { PluginFrame } from '../plugin-iframe/PluginFrame'
 import { bridge } from '../bridge'
 import type { PluginNodeDto } from '../bridge/types'
@@ -72,6 +72,9 @@ function normalizeOrder(saved: string[]): BlockId[] {
 export function PluginDetailPage() {
   const { pluginId = '' } = useParams<{ pluginId: string }>()
   const navigate = useNavigate()
+  const currentPluginId = useRef(pluginId)
+  currentPluginId.current = pluginId
+  const orderSaveSeq = useRef(0)
 
   const storePluginId = usePluginDetail((s) => s.pluginId)
   const info = usePluginDetail((s) => s.info)
@@ -111,7 +114,15 @@ export function PluginDetailPage() {
   const [orderOpen, setOrderOpen] = useState(false)
   const [orderMode, setOrderMode] = useState<'default' | 'custom'>('default')
   const [order, setOrder] = useState<BlockId[]>([...BLOCKS])
+  const [orderError, setOrderError] = useState<string | null>(null)
   const [orderDragging, setOrderDragging] = useState(false)
+
+  useEffect(() => {
+    orderSaveSeq.current += 1
+    setOrderMode('default')
+    setOrder([...BLOCKS])
+    setOrderError(null)
+  }, [pluginId])
 
   useEffect(() => {
     if (pluginId) void load(pluginId)
@@ -151,18 +162,30 @@ export function PluginDetailPage() {
     return () => window.clearTimeout(timer)
   }, [message, consumeMessage])
 
-  /** 保存顺序：先改本地让按钮立刻响应，写库失败也不至于卡住点击 */
+  /** 保存顺序：先乐观更新；失败时回滚并提示，避免展示未落库的偏好 */
   async function saveOrder(mode: 'default' | 'custom', next: BlockId[]) {
+    const previousMode = orderMode
+    const previousOrder = order
+    const requestSeq = ++orderSaveSeq.current
+    const targetPluginId = pluginId
+    setOrderError(null)
     setOrderMode(mode)
     setOrder(next)
     try {
       await bridge.call('plugin.detail.order.set', {
-        pluginId,
+        pluginId: targetPluginId,
         mode,
         order: next.join(','),
       })
-    } catch {
-      // 写失败不回滚：下次进入会读到已保存的顺序，界面自然回到真实状态
+    } catch (error) {
+      if (
+        requestSeq === orderSaveSeq.current &&
+        currentPluginId.current === targetPluginId
+      ) {
+        setOrderMode(previousMode)
+        setOrder(previousOrder)
+        setOrderError(`保存区块顺序失败：${error instanceof Error ? error.message : String(error)}`)
+      }
     }
   }
 
@@ -239,6 +262,7 @@ export function PluginDetailPage() {
           <div className="lb-hint">
             默认按插件的自然顺序；自定义可调整插件信息、全部数据、插件自定义与操作的先后。
           </div>
+          {orderError && <div className="lb-form-error" role="alert">{orderError}</div>}
           <div className="lb-range-chips" style={{ marginTop: 8 }}>
             <button
               className={`lb-chip${orderMode === 'default' ? ' lb-chip-active' : ''}`}
@@ -381,19 +405,21 @@ export function PluginDetailPage() {
         }
 
         if (block === 'plugin') {
+          // 插件自带网页时整页交给它自己画；只有节点树形态才由宿主分节
+          const pageHtml = page?.available ? page.html : null
           return (
-            <div className="lb-block lb-detail-plugin" key="plugin">
+            <div key="plugin" className={pageHtml ? 'lb-block' : 'lb-plugin-group'}>
               <div className="lb-block-title">插件自定义</div>
               {info.trusted ? (
-                page?.available && page.html ? (
+                pageHtml ? (
                   <PluginFrame
                     pluginId={pluginId}
-                    html={page.html}
-                    title={page.entry ?? undefined}
+                    html={pageHtml}
+                    title={page?.entry ?? undefined}
                   />
                 ) : root ? (
-                  <NodeView
-                    node={root}
+                  <PluginSections
+                    root={root}
                     busy={busy}
                     onAction={(actionId, value) => void runAction(pluginId, actionId, value)}
                     onSessionSubmit={(key, text) => void runSessionSubmit(pluginId, key, text)}
@@ -486,7 +512,7 @@ export function PluginDetailPage() {
                 onClick={() => {
                   setConfirmUninstall(false)
                   void uninstall(pluginId, false).then((ok) => {
-                    if (ok) navigate('/plugins')
+                    if (ok && currentPluginId.current === pluginId) navigate('/plugins')
                   })
                 }}
               >
@@ -497,7 +523,7 @@ export function PluginDetailPage() {
                 onClick={() => {
                   setConfirmUninstall(false)
                   void uninstall(pluginId, true).then((ok) => {
-                    if (ok) navigate('/plugins')
+                    if (ok && currentPluginId.current === pluginId) navigate('/plugins')
                   })
                 }}
               >

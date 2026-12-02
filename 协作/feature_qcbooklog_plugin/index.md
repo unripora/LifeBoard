@@ -3,9 +3,9 @@
 > **类型**：feature
 > **优先级**：P1
 > **负责人**：AreaSongWcc
-> **状态**：🟡 进行中（R1/I/P 完成，待批准执行）
+> **状态**：🟡 进行中（E 执行）
 > **开始时间**：2026-12-01
-> **预计完成**：待 P 阶段确认
+> **预计完成**：待 R2 确认
 
 ## 🎯 目标
 
@@ -26,29 +26,29 @@
 
 | 维度 | 状态 | 详情 |
 |------|------|------|
-| 整体进度 | 🟡 10% | 6 个里程碑，R1/I/P 完成 |
-| 当前阶段 | P 规划完成 | 等待批准进入 E |
-| 当前文档 | [P_plan.md](./P_plan.md) | 点击跳转 |
+| 整体进度 | 🟡 92% | 安卓真机 + PC 桌面端主流程均通过；扫码仅安卓，PC 按要求降级 |
+| 当前阶段 | E 收尾 | 剩真实 ISBN 扫码入库与最新前端构建下的提示回归 |
+| 当前文档 | [E_execution.md](./E_execution.md) | 点击跳转 |
 
 | 阶段 | 状态 | 文档链接 |
 |------|------|----------|
 | R1 调研 | ✅ | [R1_research.md](./R1_research.md) |
 | I 设计 | ✅ | [I_solutions.md](./I_solutions.md) |
 | P 规划 | ✅ | [P_plan.md](./P_plan.md) |
-| E 执行 | 🔵 | 待创建 |
+| E 执行 | 🟡 | [P_plan.md](./P_plan.md) |
 | R2 验收 | 🔵 | - |
 
 ## 📋 子任务概览
 
 | ID | 任务名称 | 状态 | 优先级 | 文档 |
 |----|---------|------|--------|------|
-| M0 | 能力契约与接口确认 | 🔵 | P0 | [P_plan.md#m0](./P_plan.md#m0-能力契约与接口确认) |
-| M1 | 宿主原生扫码（Android） | 🔵 | P0 | [P_plan.md#m1](./P_plan.md#m1-宿主原生扫码) |
-| M2 | 宿主 tab 内分页（Web） | 🔵 | P1 | [P_plan.md#m2](./P_plan.md#m2-tab-内分页) |
-| M3 | QCBookLog 插件骨架 | 🔵 | P0 | [P_plan.md#m3](./P_plan.md#m3-插件骨架) |
-| M4 | 四块数据卡片与扫码入库 | 🔵 | P0 | [P_plan.md#m4](./P_plan.md#m4-四块卡片) |
-| M5 | 删除 Compose 残留 | 🔵 | P1 | [P_plan.md#m5](./P_plan.md#m5-删除-compose-残留) |
-| M6 | 回归验收与 R2 | 🔵 | P0 | [P_plan.md#m6](./P_plan.md#m6-回归与-r2) |
+| M0 | 能力契约与接口确认 | ✅ | P0 | [R1_research.md#六](./R1_research.md) |
+| M1 | 宿主原生扫码（Android） | ✅ | P0 | [P_plan.md#m1](./P_plan.md#m1-宿主原生扫码) |
+| M2 | 宿主 tab 内分页（Web） | 🚫 后置 | P1 | 与图书卡片无强依赖，本期不做 |
+| M3 | QCBookLog 插件骨架 | ✅ | P0 | `js-plugins/qcbooklog/` |
+| M4 | 四块数据卡片与扫码入库 | ✅ | P0 | 真机验证通过（扫码界面 + 删除 + 刷新） |
+| M5 | 删除 Compose 残留 | ✅ | P1 | 入口切 WebShellActivity，shared 66 个 Compose 文件删除 |
+| M6 | 回归验收与 R2 | 🟡 | P0 | 自动化全绿；真机主流程通过，剩真实 ISBN 入库 |
 
 ## 📝 关键决策
 
@@ -75,5 +75,17 @@
 
 | 时间 | 操作 | 说明 |
 |------|------|------|
-| 12-01 | ✅ R1/I/P 完成 | 调研、方案、计划落盘，等待批准 |
-| 12-01 | 🟡 开始任务 | 登记到 MasterPlan 进行中 |
+| 12-02 | ✅ 修 PC 端提示丢失 | Rust `invoker.action()` 兼容 `showMessage.text`，桌面端扫码降级提示可见 |
+| 12-02 | ✅ 桌面 dev 流程已验证 | `scripts/desktop-dev.ps1`：页面走 5173、改前端免重编、改 Rust 增量 42s |
+| 12-02 | ✅ 修 QCBookLog 计数缓存 | `BookRepository.getTotalCount()` 改为直查；删除后计数与分页 total 立即同步 |
+| 12-02 | ✅ PC 端主流程通过 | 信任、登录（Rust 302+Cookie）、四块卡片、删除均验证；扫码按能力表降级 |
+| 12-02 | 🟡 真机主流程通过 | 安装/信任、登录配置、四块卡片、删除、扫码界面、刷新全部验证 |
+| 12-02 | ✅ 真机修三处 | 口令换 Cookie（302）、分页接口改 `/api/books`、补 `needInput` 登录表单 |
+| 12-01 | ✅ 自动化回归全绿 | `:app:compileDebugKotlin`、`web build`、插件冒烟、`:shared:desktopTest` 528 全通过 |
+| 12-01 | 🟡 M6 进行中 | 顺带修 `ctx.d.ts` 扫码声明、Kotlin 侧 `app.task.cancel`、按钮降级断言与 v18 结构测试残缺 |
+| 12-01 | ✅ M5 完成 | 入口改为 WebShellActivity，删除 shared 66 个 Compose 文件与 8 个 ViewModel，移除 compose/vico 依赖 |
+| 12-01 | ✅ M1 完成 | `barcode.scan` 桥 + BarcodeScanActivity（zxing-android-embedded）+ 能力项，Android 编译通过 |
+| 12-01 | ✅ M3 完成 | `js-plugins/qcbooklog/` 插件包，mock 宿主冒烟通过 |
+| 12-01 | 🟡 M4 代码完成 | 四块卡片 + `ctx.barcode.scan` + 扫码入库/删除，待真机验证 |
+| 12-01 | 🚫 M2 后置 | 图书卡片不需要分页，避免为单一场景加复杂度 |
+| 12-01 | ✅ R1/I/P 完成 | 调研、方案、计划落盘 |

@@ -844,11 +844,11 @@ function mockLoginUi(pluginId: string, state: string, extra: Partial<LoginUiDto>
 }
 
 /** 详情页「插件自定义」块的 mock 节点树（与 widget 卡片同一套渲染器） */
-function mockPluginRoot(displayName: string): PluginNodeDto {
+function mockPluginRoot(): PluginNodeDto {
+  // 与真实插件一致：数组根由宿主包成不套卡片的 column，各顶层节点由宿主分节
   return {
     type: 'column',
-    card: true,
-    title: `${displayName} · 插件自定义`,
+    card: false,
     spacing: 'NORMAL',
     children: [
       { type: 'status', label: '连接状态', value: '正常', tone: 'OK' },
@@ -1977,7 +1977,7 @@ const mockBridge: NativeBridge = {
         const row = mockPluginRows.find((item) => item.pluginId === pluginId)
         const result: PluginDetailDto = {
           info: row ? { ...row } : null,
-          root: row?.trusted ? mockPluginRoot(row.displayName) : null,
+          root: row?.trusted ? mockPluginRoot() : null,
         }
         return result
       }

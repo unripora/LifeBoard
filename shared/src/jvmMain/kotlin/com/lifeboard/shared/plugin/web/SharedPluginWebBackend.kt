@@ -58,10 +58,7 @@ class SharedPluginWebBackend(
     private val allowlistOverride: (String) -> List<String>? = { null },
 ) : PluginWebBackend, ProxyFetchBackend {
 
-    /** 每个插件一份 CookieJar：A 插件的登录态不能被 B 插件带到同一个站点 */
-    private val cookieJars = ConcurrentHashMap<String, MutableList<Cookie>>()
-
-    /** 每个插件一份派生 client，复用基 client 的连接池与线程池 */
+    /** 每个插件一份派生 client 与独立 CookieJar，复用基 client 的连接池与线程池 */
     private val pluginClients = ConcurrentHashMap<String, OkHttpClient>()
 
     override suspend fun page(pluginId: String): PluginWebPage? {
@@ -112,7 +109,8 @@ class SharedPluginWebBackend(
      * 清完之后不能还带着旧 Cookie 访问站点。
      */
     fun clearPlugin(pluginId: String) {
-        cookieJars.remove(pluginId)
+        // 在途请求只能写回它所属的旧 jar，不能按 pluginId 重新建立已经清除的会话。
+        // 连接池/线程池由所有派生 client 共用，不能在清单个插件时全局关闭。
         pluginClients.remove(pluginId)
     }
 
@@ -255,30 +253,29 @@ class SharedPluginWebBackend(
 
     private fun clientFor(pluginId: String): OkHttpClient =
         pluginClients.computeIfAbsent(pluginId) {
-            client.newBuilder().cookieJar(jarFor(pluginId)).build()
+            client.newBuilder().cookieJar(newCookieJar()).build()
         }
 
-    private fun jarFor(pluginId: String): CookieJar = object : CookieJar {
+    private fun newCookieJar(): CookieJar = object : CookieJar {
+        // 登录态归这一代 client 所有。清数据后新 client 使用新 jar，旧响应无法污染它。
+        private val cookies = mutableListOf<Cookie>()
+
         override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
-            val jar = cookieJars.computeIfAbsent(pluginId) { mutableListOf() }
-            synchronized(jar) {
+            synchronized(this.cookies) {
                 val now = System.currentTimeMillis()
-                jar.removeAll { it.expiresAt < now }
+                this.cookies.removeAll { it.expiresAt < now }
                 cookies.forEach { cookie ->
-                    jar.removeAll {
+                    this.cookies.removeAll {
                         it.name == cookie.name && it.domain == cookie.domain && it.path == cookie.path
                     }
-                    jar += cookie
+                    this.cookies += cookie
                 }
             }
         }
 
-        override fun loadForRequest(url: HttpUrl): List<Cookie> {
-            val jar = cookieJars[pluginId] ?: return emptyList()
-            synchronized(jar) {
-                val now = System.currentTimeMillis()
-                return jar.filter { it.expiresAt >= now && it.matches(url) }
-            }
+        override fun loadForRequest(url: HttpUrl): List<Cookie> = synchronized(cookies) {
+            val now = System.currentTimeMillis()
+            cookies.filter { it.expiresAt >= now && it.matches(url) }
         }
     }
 

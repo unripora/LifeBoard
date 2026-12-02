@@ -37,17 +37,17 @@ export function DebugPage() {
   return (
     <div>
       <PageTitle>自检</PageTitle>
-      <div className="lb-card-muted" style={{ marginBottom: 12 }}>
+      <div className="lb-card-muted lb-mb-3">
         面板数据不对时先跑一遍：主通道验证 ContentProvider 写入，兜底通道验证 JSONL 队列回灌。
       </div>
 
-      {error && <div className="lb-form-error" style={{ marginBottom: 12 }}>{error}</div>}
+      {error && <div className="lb-form-error lb-mb-3">{error}</div>}
 
       {!data ? (
         <div className="lb-card-muted">正在读取自检状态…</div>
       ) : !data.available ? (
         <Card>
-          <div style={{ fontWeight: 600, marginBottom: 6 }}>当前平台没有 IPC 自检</div>
+          <div className="lb-section-heading">当前平台没有 IPC 自检</div>
           <div className="lb-card-muted">
             IPC 双通道（ContentProvider + JSONL 兜底）只在 Android 上存在。
             桌面与容器形态走的是同进程核心或 HTTP/WS，没有这条链路。
@@ -56,8 +56,8 @@ export function DebugPage() {
       ) : (
         <>
           <Card>
-            <div style={{ fontWeight: 600, marginBottom: 8 }}>主通道 · ContentProvider</div>
-            <div className="lb-card-muted" style={{ marginBottom: 8 }}>
+            <div className="lb-section-heading-lg">主通道 · ContentProvider</div>
+            <div className="lb-card-muted lb-mb-2">
               写入一条当日屏幕使用时长，再读回验证 Provider 通路。
             </div>
             <button className="lb-btn lb-btn-primary" disabled={busy} onClick={() => void run('write')}>
@@ -66,8 +66,8 @@ export function DebugPage() {
           </Card>
 
           <Card>
-            <div style={{ fontWeight: 600, marginBottom: 8 }}>兜底通道 · JSONL</div>
-            <div className="lb-card-muted" style={{ marginBottom: 8 }}>
+            <div className="lb-section-heading-lg">兜底通道 · JSONL</div>
+            <div className="lb-card-muted lb-mb-2">
               模拟 Provider 不可用：先写入兜底队列，再回灌。
             </div>
             <button className="lb-btn" disabled={busy} onClick={() => void run('queue')}>
@@ -76,8 +76,8 @@ export function DebugPage() {
           </Card>
 
           <Card>
-            <div style={{ display: 'flex', alignItems: 'center', marginBottom: 8 }}>
-              <div style={{ flex: 1, fontWeight: 600 }}>状态</div>
+            <div className="lb-row lb-mb-2">
+              <div className="lb-grow lb-text-strong">状态</div>
               <button className="lb-btn" disabled={busy} onClick={() => void run('status')}>
                 刷新状态
               </button>
@@ -85,9 +85,9 @@ export function DebugPage() {
             {data.lines.length === 0 ? (
               <div className="lb-card-muted">（无输出）</div>
             ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <div className="lb-stack-xs">
                 {data.lines.map((line, index) => (
-                  <div key={index} style={{ fontSize: 12 }}>
+                  <div key={index} className="lb-text-sm">
                     {line}
                   </div>
                 ))}

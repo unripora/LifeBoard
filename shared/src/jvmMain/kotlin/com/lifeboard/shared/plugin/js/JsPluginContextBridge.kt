@@ -65,6 +65,14 @@ class JsPluginContextBridge(
      * 返回 null 表示这一端没有通知能力，`ctx.notify` 如实报错而不是假装成功。
      */
     private val notifierProvider: (() -> Notifier?)? = null,
+    /**
+     * 扫码的平台实现（QCBookLog）。
+     *
+     * 与 [notifierProvider] 同样是提供器：桥接在插件加载时构造，
+     * 而扫码依赖 Activity 层的 launcher，必须等界面就绪才拿得到。
+     * 返回 null 表示这一端没有扫码能力，`ctx.barcode.scan` 如实报错。
+     */
+    private val barcodeProvider: (suspend (Boolean) -> String?)? = null,
 ) : HostFunctionDispatcher {
 
     private val pluginContext: PluginContext get() = contextProvider()
@@ -123,6 +131,7 @@ class JsPluginContextBridge(
                 "ctx.reportMetricQueried" -> reportMetricQueried(args)
                 "ctx.report" -> report(args)
                 "ctx.notify" -> notify(args)
+                "ctx.barcode.scan" -> scanBarcode(args.optBoolean(0, false))
                 "ctx.log.d", "ctx.log.i", "ctx.log.w", "ctx.log.e" ->
                     log(name.substringAfterLast('.'), args.stringOrNull(0), args.stringOrNull(1))
                 "ctx.pluginId" -> PluginJson.quote(pluginId)
@@ -456,6 +465,22 @@ class JsPluginContextBridge(
         DeliveryLevel.NONE -> "none"
         DeliveryLevel.WEAK -> "weak"
         DeliveryLevel.STRONG -> "strong"
+    }
+
+    // ---------- 扫码 ----------
+
+    /**
+     * `ctx.barcode.scan(continuous?)`：调起平台扫码界面。
+     *
+     * 返回条码字符串；用户取消返回 `null`（不是错误）；平台没有扫码能力时
+     * 返回可读错误。权限被拒等失败由平台实现抛异常，经 [invoke] 的统一兜底
+     * 转成可读原因。
+     */
+    private fun scanBarcode(continuous: Boolean): String {
+        val provider = barcodeProvider
+            ?: return HostFunctionDispatcher.error("当前平台不支持扫码")
+        val code = runBlocking { provider(continuous) }
+        return if (code == null) "null" else PluginJson.quote(code)
     }
 
     // ---------- 日志 ----------

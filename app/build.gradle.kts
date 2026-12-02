@@ -1,10 +1,6 @@
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
-    alias(libs.plugins.kotlin.compose)
-    // CMP 插件：让 :app 与 :shared 共用同一份 Compose 依赖解析结果。
-    // 不加它就只能吃 AndroidX BOM 的版本，两边 Compose 会出现两套版本号。
-    alias(libs.plugins.compose.multiplatform)
 }
 
 android {
@@ -32,8 +28,6 @@ android {
         // 原 :server 的 androidTest 已并入本模块（M3-3.6）。
         // CredentialVault 依赖 Android Keystore / GCM，JVM 单测覆盖不到，只能真机跑。
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        // M10：界面壳改为运行时偏好（`ui_shell`，设置页可切，下次启动生效），
-        // 不再有编译期开关——整端切换要能做到「回滚不用重装」
     }
 
     // 内测分发用的签名：复用 AGP 自带的 debug 证书，这样 release 包也能直接安装，
@@ -81,7 +75,6 @@ android {
     }
 
     buildFeatures {
-        compose = true
         buildConfig = true
     }
 
@@ -94,47 +87,8 @@ android {
     }
 }
 
-// Vico 3.2.3 的 Android 产物把 androidx.compose.* 传递到 1.12.1，
-// 而 1.12.1 起 AAR 元数据要求 compileSdk >= 37，当前 AGP 8.12.3 上限是 36，
-// 于是 checkDebugAarMetadata 直接失败。
-//
-// 这里统一压回 1.8.3（CMP 1.12.2 在 Android 侧对应的 androidx compose 线），
-// 而不是把 compileSdk 抬到 37：AGP 8.12.3 官方支持到 36，
-// 强上 37 属于未验证组合，且会影响真机安装的 targetSdk 语义。
-// 若将来升级 AGP 到支持 37 的版本，这段约束可以一并删掉。
-//
-// 只压「androidx.compose 主线编号」的模块，且逐个点名而不是按 group 前缀：
-// - material-icons / material3 各自独立版本线，没有 1.8.3；
-// - runtime-retain 是 1.9 才有的新模块，1.8.3 也没有。
-// 用 group 前缀一刀切会让这些模块被强制套上不存在的版本，直接解析失败。
-// 这里枚举的是「Vico 传递上来、且确实有 1.8.3 版本」的那几个。
-val composePinnedModules = setOf(
-    "androidx.compose.ui:ui",
-    "androidx.compose.ui:ui-graphics",
-    "androidx.compose.ui:ui-text",
-    "androidx.compose.ui:ui-unit",
-    "androidx.compose.ui:ui-geometry",
-    "androidx.compose.ui:ui-util",
-    "androidx.compose.foundation:foundation",
-    "androidx.compose.foundation:foundation-layout",
-    "androidx.compose.animation:animation",
-    "androidx.compose.animation:animation-core",
-    "androidx.compose.runtime:runtime",
-    "androidx.compose.runtime:runtime-saveable",
-    "androidx.compose.material:material-ripple",
-    // tooling 系列只在 debugImplementation 里，但 AAR 元数据检查对 debug 变体同样生效
-    "androidx.compose.ui:ui-tooling",
-    "androidx.compose.ui:ui-tooling-data",
-    "androidx.compose.ui:ui-tooling-preview",
-)
-configurations.configureEach {
-    resolutionStrategy.eachDependency {
-        if ("${requested.group}:${requested.name}" in composePinnedModules) {
-            useVersion("1.8.3")
-            because("高于 1.9 的 compose AAR 要求 compileSdk 37，AGP 8.12.3 不支持")
-        }
-    }
-}
+// Compose 回滚壳已删除（见 feature_qcbooklog_plugin 的 M5），
+// 原先为压制 Vico 传递的 compose 1.12.1 而写的版本约束一并移除。
 
 // ───────── M3：前端产物进 APK assets ─────────
 
@@ -202,9 +156,9 @@ dependencies {
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
-    implementation(libs.androidx.lifecycle.runtime.compose)
-    implementation(libs.androidx.lifecycle.viewmodel.compose)
-    implementation(libs.androidx.activity.compose)
+    // WebShellActivity 只需要 ComponentActivity / ActivityResult / OnBackPressed，
+    // activity-ktx 就够了；activity-compose 随 Compose 壳一起删除
+    implementation(libs.androidx.activity.ktx)
 
     // 以下三项随原 :server 一并并进来：
     // - work-runtime-ktx：DailyAggregateWorker 等后台聚合
@@ -213,28 +167,13 @@ dependencies {
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.okhttp)
 
-    // Compose 由 CMP 插件统一提供（compose.ui / compose.material3 等 dsl 访问器）。
-    // 不再叠加 AndroidX BOM：CMP 1.12.2 已经把它依赖的 androidx compose 全部
-    // 传递进来并锁定版本，再叠一份 BOM 会在「谁赢」上产生不可控的版本仲裁，
-    // 而且 BOM 一旦抬到 compose 1.12.1+ 就要求 compileSdk 37（AGP 8.12.3 上限 36）。
-    implementation(compose.ui)
-    implementation(compose.foundation)
-    implementation(compose.material3)
-    implementation(compose.components.resources)
-    // 官方核心图标集：体积约 100KB，用于按钮/状态标识。
-    // 不要引入 material-icons-extended：七千多个矢量图标约 40MB，会把 APK 从 25MB 撑到 57MB。
-    implementation(libs.androidx.compose.material.icons.core)
-    debugImplementation(compose.uiTooling)
-
     implementation(libs.kotlinx.coroutines.android)
+    // 扫码入库（QCBookLog M1）：zxing-android-embedded 提供相机预览与条码解码，
+    // 宿主只负责包一层 Activity 与桥方法
+    implementation(libs.zxing.android.embedded)
     // M3：Web 壳的 JS 接口要拼 `__lifeboardResolve` 的 JSON 字面量，
     // 用与桥/DTO 同一套 kotlinx.serialization（shared 里是 implementation，不外溢）
     implementation(libs.kotlinx.serialization.json)
-
-    // 图表引擎。雷达图官方不支持（本任务不做），饼图属实验性 API，
-    // 因此图表适配层必须隔离，避免其破坏性变更扩散到卡片代码。
-    implementation(libs.vico.compose)
-    implementation(libs.vico.compose.m3)
 
     // 纯逻辑（页签名归一化、布局状态判定）在 JVM 单测里验证，
     // 不必为了跑几个纯函数上真机

@@ -44,7 +44,7 @@ const pollTimers = new Map<string, ReturnType<typeof setInterval>>()
 /** 树里是否有绑定节点（只有这些需要靠重拉逼近实时） */
 function hasBoundNodes(node: PluginNodeDto | null | undefined): boolean {
   if (!node) return false
-  if (node.bound || node.itemsBound) return true
+  if (node.bound || node.enabledBound || node.itemsBound) return true
   if (node.type === 'chat') return true
   if (node.children?.some(hasBoundNodes)) return true
   if (node.fallback?.some(hasBoundNodes)) return true
@@ -112,7 +112,8 @@ export const useWidgets = create<WidgetsStore>((set, get) => ({
     if (pollTimers.has(key)) return
     const timer = setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
-      if (!hasBoundNodes(get().trees[key])) return
+      // 首次请求就失败时还没有树，也必须重试，不能永远等不到绑定节点。
+      if (!get().errors[key] && !hasBoundNodes(get().trees[key])) return
       void get().loadTree(pluginId, widgetId)
     }, 4000)
     pollTimers.set(key, timer)

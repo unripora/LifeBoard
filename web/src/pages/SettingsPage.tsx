@@ -1,10 +1,10 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { ColorPaletteName, ThemeMode } from '../bridge/types'
 import { bridge } from '../bridge'
-import { useCapability } from '../bridge/capabilities'
 import { Card, PageTitle } from '../components/Card'
 import { AboutPanel } from '../components/settings/AboutPanel'
 import { CollectionPanel } from '../components/settings/CollectionPanel'
+import { CustomCssPanel } from '../components/settings/CustomCssPanel'
 import { LogPanel } from '../components/settings/LogPanel'
 import { ProxyPanel } from '../components/settings/ProxyPanel'
 import { SystemPanel } from '../components/settings/SystemPanel'
@@ -22,7 +22,7 @@ const PALETTE_LABELS: Record<ColorPaletteName, string> = {
   SUNRISE: '日出印象',
 }
 
-type SettingsSubPage = 'root' | 'collection' | 'system' | 'proxy' | 'about' | 'logs'
+type SettingsSubPage = 'root' | 'collection' | 'system' | 'proxy' | 'about' | 'logs' | 'style'
 
 /**
  * 设置页（M5d）。
@@ -34,37 +34,16 @@ type SettingsSubPage = 'root' | 'collection' | 'system' | 'proxy' | 'about' | 'l
 export function SettingsPage() {
   const { mode, palette, setMode, setPalette, error: appearanceError, clearError } = useAppearance()
   const [subPage, setSubPage] = useState<SettingsSubPage>('root')
-  // 写设置失败的提示（代理、界面版本）；外观的错误由 appearance store 自己记录
+  // 写设置失败的提示（代理）；外观的错误由 appearance store 自己记录
   const [saveError, setSaveError] = useState<string | null>(null)
   const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
-  // 只有 Android 保留 Compose 回滚壳；桌面/无头没有这个入口（D10）
-  const rollbackAvailable = useCapability('ui_shell.composeRollback') === 'available'
-  // 界面壳偏好（M10）：null 表示还在读；默认 web
-  const [uiShell, setUiShell] = useState<string | null>(null)
-
-  useEffect(() => {
-    if (!rollbackAvailable) return
-    void bridge
-      .call('settings.get', { key: 'ui_shell' })
-      .then((value) => setUiShell(value ?? 'web'))
-      .catch(() => setUiShell('web'))
-  }, [rollbackAvailable])
-
-  // 以下写操作都是「落库成功才改界面」，失败时界面保持原值，只需给出提示
-  async function chooseShell(value: string) {
-    setSaveError(null)
-    try {
-      await bridge.call('settings.set', { key: 'ui_shell', value })
-      setUiShell(value)
-    } catch (error) {
-      setSaveError(`保存界面版本失败：${errorText(error)}`)
-    }
-  }
 
   // 插件采集的出站代理：跟随系统 / 直连 / 手动。
   // 代理软件关闭后残留的 HTTP_PROXY 环境变量会让采集全部 10061，所以给用户一个显式开关。
   const [proxyMode, setProxyMode] = useState('system')
   const [proxyUrl, setProxyUrl] = useState('')
+  const savedProxyUrl = useRef('')
+  const proxyUrlSaveSeq = useRef(0)
 
   useEffect(() => {
     void Promise.all([
@@ -73,7 +52,9 @@ export function SettingsPage() {
     ])
       .then(([mode, url]) => {
         setProxyMode(mode && mode.trim() ? mode : 'system')
-        setProxyUrl(url ?? '')
+        const savedUrl = url ?? ''
+        savedProxyUrl.current = savedUrl
+        setProxyUrl(savedUrl)
       })
       .catch(() => {
         /* 读不到就保持默认：跟随系统 */
@@ -91,11 +72,20 @@ export function SettingsPage() {
   }
 
   async function saveProxyUrl() {
+    const requestSeq = ++proxyUrlSaveSeq.current
+    const next = proxyUrl.trim()
     setSaveError(null)
     try {
-      await bridge.call('settings.set', { key: 'proxy_url', value: proxyUrl.trim() })
+      await bridge.call('settings.set', { key: 'proxy_url', value: next })
+      if (requestSeq === proxyUrlSaveSeq.current) {
+        savedProxyUrl.current = next
+        setProxyUrl(next)
+      }
     } catch (error) {
-      setSaveError(`保存代理地址失败：${errorText(error)}`)
+      if (requestSeq === proxyUrlSaveSeq.current) {
+        setProxyUrl(savedProxyUrl.current)
+        setSaveError(`保存代理地址失败：${errorText(error)}`)
+      }
     }
   }
 
@@ -104,9 +94,10 @@ export function SettingsPage() {
   if (subPage === 'proxy') return <ProxyPanel onBack={() => setSubPage('root')} />
   if (subPage === 'about') return <AboutPanel onBack={() => setSubPage('root')} />
   if (subPage === 'logs') return <LogPanel onBack={() => setSubPage('root')} />
+  if (subPage === 'style') return <CustomCssPanel onBack={() => setSubPage('root')} />
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+    <div className="lb-stack">
       <PageTitle>设置</PageTitle>
 
       {(saveError || appearanceError) && (
@@ -168,15 +159,14 @@ export function SettingsPage() {
             手动
           </Chip>
         </Chips>
-        <p className="lb-hint" style={{ marginTop: 8 }}>
+        <p className="lb-hint lb-mt-2">
           跟随系统：实时读取 Windows 系统代理，系统代理关闭时直连；直连：忽略系统代理与
           HTTP_PROXY 环境变量；手动：填写 http://host:port。
         </p>
         {proxyMode === 'manual' && (
-          <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+          <div className="lb-row lb-mt-2">
             <input
-              className="lb-input"
-              style={{ flex: 1 }}
+              className="lb-input lb-grow"
               value={proxyUrl}
               placeholder="http://127.0.0.1:7890"
               onChange={(event) => setProxyUrl(event.target.value)}
@@ -187,24 +177,6 @@ export function SettingsPage() {
           </div>
         )}
       </Card>
-
-      {rollbackAvailable && (
-        <Card>
-          <SectionTitle>界面版本</SectionTitle>
-          <p className="lb-hint">
-            切换后<strong>下次启动</strong>生效，当前窗口不会热切换。Compose 界面保留一个版本用于回滚，
-            稳定后再移除。
-          </p>
-          <Chips>
-            <Chip selected={uiShell !== 'compose'} onClick={() => void chooseShell('web')}>
-              Web 界面（推荐）
-            </Chip>
-            <Chip selected={uiShell === 'compose'} onClick={() => void chooseShell('compose')}>
-              Compose 界面（回滚）
-            </Chip>
-          </Chips>
-        </Card>
-      )}
 
       <Card>
         <SectionTitle>明暗模式</SectionTitle>
@@ -231,6 +203,14 @@ export function SettingsPage() {
           ))}
         </Chips>
       </Card>
+
+      <Card>
+        <Entry
+          title="自定义样式"
+          hint="用 CSS 覆盖按钮、导航、卡片等界面细节；插件网页有独立样式，不受影响。"
+          onClick={() => setSubPage('style')}
+        />
+      </Card>
     </div>
   )
 }
@@ -249,11 +229,11 @@ function Entry({ title, hint, onClick }: { title: string; hint: string; onClick:
 }
 
 function SectionTitle({ children }: { children: ReactNode }) {
-  return <div style={{ fontWeight: 600, marginBottom: 6 }}>{children}</div>
+  return <div className="lb-section-heading">{children}</div>
 }
 
 function Chips({ children }: { children: ReactNode }) {
-  return <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>{children}</div>
+  return <div className="lb-row-wrap lb-mt-2">{children}</div>
 }
 
 function Chip({
@@ -267,9 +247,8 @@ function Chip({
 }) {
   return (
     <button
-      className={selected ? 'lb-btn lb-btn-primary' : 'lb-btn'}
+      className={selected ? 'lb-btn lb-btn-primary lb-btn-pill' : 'lb-btn lb-btn-pill'}
       onClick={onClick}
-      style={{ borderRadius: 'var(--radius-pill)' }}
     >
       {children}
     </button>

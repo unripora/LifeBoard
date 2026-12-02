@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import type { EChartsCoreOption } from 'echarts/core'
 import type { ChartCardDataDto, ChartModelDto, ChartSeriesDto } from '../../bridge/types'
+import { useChartTokens, withAlpha, type ChartTokens } from '../../theme/chartTokens'
 import { Card } from '../Card'
 import { EChart } from '../EChart'
 
@@ -16,13 +17,6 @@ const TYPE_LABELS: Record<string, string> = {
 }
 
 const TIME_SERIES = new Set(['LINE', 'COLUMN', 'AREA', 'SCATTER'])
-
-const PALETTE = ['#4f8cff', '#f2a350', '#66c2a5', '#e06c75', '#a37acc']
-
-function cssVar(name: string, fallback: string): string {
-  const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim()
-  return value || fallback
-}
 
 /** 整数不带小数，小数保留一位，与 Compose 的方块数字一致 */
 function trim(value: number): string {
@@ -41,8 +35,9 @@ export function ChartCard({ data }: { data?: ChartCardDataDto }) {
   const title = data?.title?.trim() || TYPE_LABELS[data?.chartType ?? ''] || '自定义图表'
   const compact = data?.density === 'COMPACT'
   const timeSeries = data != null && TIME_SERIES.has(data.chartType)
-  // option 只在数据变化时重建；实例生命周期（可见才建、滚出释放）交给 EChart
-  const option = useMemo(() => (data ? buildOption(data, false) : null), [data])
+  const tokens = useChartTokens()
+  // option 只在数据或主题变化时重建；实例生命周期（可见才建、滚出释放）交给 EChart
+  const option = useMemo(() => (data ? buildOption(data, false, tokens) : null), [data, tokens])
 
   return (
     <Card>
@@ -58,7 +53,7 @@ export function ChartCard({ data }: { data?: ChartCardDataDto }) {
       ) : data.state === 'NO_DATA' || data.state === 'SOURCE_UNAVAILABLE' ? (
         <div className="lb-card-muted">{data.message ?? '所选时间窗内没有可显示的数据'}</div>
       ) : compact && timeSeries ? (
-        <CompactChart data={data} />
+        <CompactChart data={data} tokens={tokens} />
       ) : option ? (
         <EChart option={option} className="lb-chart-box" />
       ) : null}
@@ -76,10 +71,10 @@ export function ChartCard({ data }: { data?: ChartCardDataDto }) {
 }
 
 /** 方块密度：大数字 + 迷你趋势，省掉坐标轴与图例 */
-function CompactChart({ data }: { data: ChartCardDataDto }) {
+function CompactChart({ data, tokens }: { data: ChartCardDataDto; tokens: ChartTokens }) {
   const first = data.model?.series[0]
   const latest = first?.points[first.points.length - 1]
-  const option = useMemo(() => buildOption(data, true), [data])
+  const option = useMemo(() => buildOption(data, true, tokens), [data, tokens])
   return (
     <div className="lb-chart-compact">
       <div className="lb-chart-compact-number">
@@ -102,13 +97,13 @@ function alignedValues(series: ChartSeriesDto, xLabels: string[]): (number | nul
   })
 }
 
-function buildOption(data: ChartCardDataDto, mini: boolean): EChartsCoreOption {
-  const textColor = mini ? 'transparent' : cssVar('--on-surface-variant', '#888')
-  const lineColor = cssVar('--outline-variant', '#ddd')
+function buildOption(data: ChartCardDataDto, mini: boolean, tokens: ChartTokens): EChartsCoreOption {
+  const textColor = mini ? 'transparent' : tokens.text
+  const lineColor = tokens.grid
 
   if (data.chartType === 'PIE') {
     return {
-      color: PALETTE,
+      color: tokens.series,
       tooltip: mini ? undefined : { trigger: 'item' },
       legend: mini ? undefined : { bottom: 0, textStyle: { color: textColor } },
       series: [
@@ -130,13 +125,13 @@ function buildOption(data: ChartCardDataDto, mini: boolean): EChartsCoreOption {
     const remain = target && target > 0 ? Math.max(0, target - current) : 0
     const unit = series?.unit ?? ''
     return {
-      color: [cssVar('--primary', '#4f8cff'), lineColor],
+      color: [tokens.series[0], lineColor],
       title: {
         text: `${trim(current)}${unit ? ` ${unit}` : ''}`,
         subtext: target ? `目标 ${trim(target)}${unit ? ` ${unit}` : ''}` : '未设置目标',
         left: 'center',
         top: '38%',
-        textStyle: { fontSize: 18, color: cssVar('--on-surface', '#222') },
+        textStyle: { fontSize: 18, color: tokens.strong },
         subtextStyle: { fontSize: 11, color: textColor },
       },
       series: [
@@ -159,7 +154,7 @@ function buildOption(data: ChartCardDataDto, mini: boolean): EChartsCoreOption {
 
   if (data.chartType === 'HEATMAP') {
     const model = data.model
-    if (!model || model.series.length === 0) return emptyOption('所选时间窗内没有可显示的数据')
+    if (!model || model.series.length === 0) return emptyOption('所选时间窗内没有可显示的数据', tokens)
     const points = model.series[0].points
     const weekCount = Math.max(1, Math.ceil(model.xLabels.length / 7))
     const weekLabels = Array.from({ length: weekCount }, (_, index) => `第${index + 1}周`)
@@ -177,7 +172,7 @@ function buildOption(data: ChartCardDataDto, mini: boolean): EChartsCoreOption {
         min: 0,
         max,
         show: false,
-        inRange: { color: ['#e8f0ff', cssVar('--primary', '#4f8cff')] },
+        inRange: { color: [withAlpha(tokens.series[0], 0.14), tokens.series[0]] },
       },
       xAxis: { type: 'category', data: weekLabels, splitArea: { show: true } },
       yAxis: { type: 'category', data: weekday, splitArea: { show: true } },
@@ -187,17 +182,17 @@ function buildOption(data: ChartCardDataDto, mini: boolean): EChartsCoreOption {
   }
 
   const model: ChartModelDto | null | undefined = data.model
-  if (!model || model.series.length === 0) return emptyOption('所选时间窗内没有可显示的数据')
-  return cartesianOption(model, data.chartType, mini)
+  if (!model || model.series.length === 0) return emptyOption('所选时间窗内没有可显示的数据', tokens)
+  return cartesianOption(model, data.chartType, mini, tokens)
 }
 
-function emptyOption(message: string): EChartsCoreOption {
+function emptyOption(message: string, tokens: ChartTokens): EChartsCoreOption {
   return {
     title: {
       text: message,
       left: 'center',
       top: 'middle',
-      textStyle: { fontSize: 12, color: cssVar('--on-surface-variant', '#888'), fontWeight: 'normal' },
+      textStyle: { fontSize: 12, color: tokens.empty, fontWeight: 'normal' },
     },
   }
 }
@@ -206,14 +201,15 @@ function cartesianOption(
   model: ChartModelDto,
   chartType: string,
   mini: boolean,
+  tokens: ChartTokens,
 ): EChartsCoreOption {
-  const textColor = mini ? 'transparent' : cssVar('--on-surface-variant', '#888')
-  const lineColor = cssVar('--outline-variant', '#ddd')
+  const textColor = mini ? 'transparent' : tokens.text
+  const lineColor = tokens.grid
   const hasRight = model.series.some((series) => series.axis === 'RIGHT')
 
   const series = model.series.map((item, index) => {
     const data = alignedValues(item, model.xLabels)
-    const color = PALETTE[index % PALETTE.length]
+    const color = tokens.series[index % tokens.series.length]
     const common = {
       name: item.label,
       yAxisIndex: item.axis === 'RIGHT' ? 1 : 0,
@@ -238,7 +234,7 @@ function cartesianOption(
   })
 
   return {
-    color: PALETTE,
+    color: tokens.series,
     tooltip: mini ? undefined : { trigger: 'axis' },
     legend: !mini && model.showLegend ? { bottom: 0, textStyle: { color: textColor } } : undefined,
     grid: mini

@@ -162,6 +162,9 @@ object JsPluginApi {
             "说明：ctx.metricSeries 按 day/week/month 分桶聚合，空桶补零，周起点周一；日聚合数据不支持 hour 桶",
             "ctx.backfill",
             "说明：ctx.backfill(days) 由宿主逐日调 fetch 并登记后台任务（进度见任务环、可取消）；宿主不支持时抛错，插件应回退到自身逻辑",
+            // 只增函数、不改语义，按规则不递增 CURRENT（见类注释）
+            "ctx.barcode.scan",
+            "说明：ctx.barcode.scan 仅 Android 有实现；桌面与后台调用会报错，插件应隐藏扫码入口",
         ),
     )
 

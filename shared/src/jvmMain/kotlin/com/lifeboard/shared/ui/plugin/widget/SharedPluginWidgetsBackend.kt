@@ -1,19 +1,5 @@
 package com.lifeboard.shared.ui.plugin.widget
 
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
 import com.lifeboard.plugin.api.ActionResult
 import com.lifeboard.plugin.api.Bound
 import com.lifeboard.plugin.api.ChartNode
@@ -35,19 +21,14 @@ import com.lifeboard.shared.plugin.session.PluginSessionRegistry
 import com.lifeboard.shared.service.runCatchingCancellable
 import com.lifeboard.shared.ui.plugin.detail.BoundValue
 import com.lifeboard.shared.ui.plugin.detail.PluginBindingRegistry
-import com.lifeboard.shared.ui.plugin.detail.PluginNodeTree
 import com.lifeboard.shared.ui.plugin.detail.SessionBindingSource
 import com.lifeboard.shared.ui.plugin.detail.SessionListBindingSource
 import com.lifeboard.shared.ui.plugin.detail.SessionListRegistry
 import com.lifeboard.shared.ui.plugin.detail.collectBindingRefs
 import com.lifeboard.shared.ui.plugin.detail.resolveNodes
 import com.lifeboard.shared.ui.plugin.detail.sessionBindingRequirements
-import com.lifeboard.shared.ui.theme.GlassCard
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -150,11 +131,6 @@ class SharedPluginWidgetsBackend(
         invoker.onAction(pluginId, actionId, value)
     }
 
-    @Composable
-    override fun Render(pluginId: String, widgetId: String, modifier: Modifier) {
-        PluginWidgetCard(pluginId = pluginId, widgetId = widgetId, invoker = invoker, modifier = modifier)
-    }
-
     /** 深度优先找所有带 widget 标记的卡片；嵌套在折叠块/列表里的也算 */
     private fun collectWidgets(root: PluginNode?): List<Pair<PluginNode, PluginWidget>> {
         val out = mutableListOf<Pair<PluginNode, PluginWidget>>()
@@ -178,105 +154,6 @@ class SharedPluginWidgetsBackend(
         }
         root?.let(::visit)
         return out
-    }
-}
-
-/**
- * 页签里的一张插件卡片。
- *
- * 只渲染 `widget` 指向的那张 `column`，不渲染整棵详情页树：插件在详情页里
- * 的其它卡片（会话选择器、操作按钮）不属于这张卡。
- */
-@Composable
-private fun PluginWidgetCard(
-    pluginId: String,
-    widgetId: String,
-    invoker: PluginInvoker,
-    modifier: Modifier,
-) {
-    val scope = rememberCoroutineScope()
-    val controller = remember(pluginId) {
-        PluginSessionRegistry.controllerFor(pluginId) {
-            PluginInvokerSessionEndpoint(invoker, pluginId)
-        }
-    }
-    var tree by remember(pluginId, widgetId) { mutableStateOf<PluginNode?>(null) }
-    var loading by remember(pluginId, widgetId) { mutableStateOf(true) }
-    var busy by remember(pluginId, widgetId) { mutableStateOf(false) }
-    var problem by remember(pluginId, widgetId) { mutableStateOf<String?>(null) }
-
-    suspend fun load() {
-        loading = true
-        val root = withContext(Dispatchers.IO) {
-            runCatching { invoker.detailUi(pluginId) }.getOrNull()
-        }
-        val found = root?.let { findWidget(it, widgetId) }
-        if (found == null) {
-            problem = "这张卡片暂时不可用（插件缺失或已移除该模块）"
-            tree = null
-        } else {
-            problem = null
-            // 先接绑定再交树：求值时按 source 名查表，晚了会拿到一次 Unavailable
-            startWidgetSession(pluginId, found, controller)
-            tree = found
-        }
-        loading = false
-    }
-
-    LaunchedEffect(pluginId, widgetId) { load() }
-    LaunchedEffect(controller) {
-        // 插件主动要求重绘（例如对话卡里出现了新的待回答问题）
-        controller.uiRefresh.conflate().collect { load() }
-    }
-
-    Box(modifier = modifier.fillMaxWidth()) {
-        val root = tree
-        when {
-            loading && root == null -> CircularProgressIndicator()
-            root == null -> GlassCard(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    problem ?: "插件卡片加载失败",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            else -> {
-                val refs = remember(root) { collectBindingRefs(root) }
-                val values = refs.map { ref ->
-                    val flow = remember(pluginId, ref) {
-                        PluginBindingRegistry.sourceOf(pluginId, ref.source)
-                            ?.observe(ref.key, ref.field)
-                            ?: MutableStateFlow(BoundValue.Unavailable)
-                    }
-                    flow.collectAsState().value
-                }
-                val byRef = refs.zip(values).toMap()
-                val resolved = resolveNodes(root) { ref -> byRef[ref] ?: BoundValue.Unavailable }
-                if (resolved != null) {
-                    PluginNodeTree(
-                        root = resolved,
-                        busy = busy,
-                        onAction = { actionId, value ->
-                            scope.launch {
-                                busy = true
-                                val result = runCatching {
-                                    withContext(Dispatchers.IO) {
-                                        invoker.onAction(pluginId, actionId, value)
-                                    }
-                                }.getOrNull()
-                                busy = false
-                                if (result is ActionResult.RefreshUi) {
-                                    // 直接重拉整棵树：widget 子树可能被插件替换
-                                    load()
-                                }
-                            }
-                        },
-                        onSessionSubmit = { key, text -> controller.submit(key, text) },
-                    )
-                }
-            }
-        }
     }
 }
 

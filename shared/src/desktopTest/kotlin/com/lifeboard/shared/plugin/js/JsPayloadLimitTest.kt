@@ -1,11 +1,12 @@
 ﻿package com.lifeboard.shared.plugin.js
 
 import com.lifeboard.plugin.api.Bound
+import com.lifeboard.plugin.api.ButtonNode
 import com.lifeboard.plugin.api.ColumnNode
 import com.lifeboard.plugin.api.TextNode
-import com.lifeboard.plugin.api.UnsupportedNode
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -44,11 +45,15 @@ class JsPayloadLimitTest {
     }
 
     @Test
-    fun oversizedActionIdDropsButton() {
+    fun oversizedActionIdDegradesToDisabledButton() {
         val huge = "a".repeat(5_000)
         val json = """{"type":"column","children":[{"type":"button","label":"点我","actionId":"$huge"}]}"""
         val root = parse(json).root as ColumnNode
-        assertTrue(root.children.single() is UnsupportedNode, "非法 actionId 的按钮应退化为占位")
+        // 契约（ButtonNode 文档）：actionId 非法/超限时保留按钮，由宿主画成禁用态。
+        // 丢弃会让插件「少了一个按钮」却不自知，禁用至少看得见
+        val button = root.children.single() as ButtonNode
+        assertNull(button.actionId, "超限的 actionId 必须整体丢弃，不能截断成指向不存在动作的 id")
+        assertEquals("点我", button.label)
     }
 
     @Test
@@ -63,13 +68,14 @@ class JsPayloadLimitTest {
     }
 
     @Test
-    fun arrayRootKeepsUnsupportedPlaceholder() {
+    fun arrayRootKeepsButtonAsDisabled() {
         val huge = "a".repeat(5_000)
         val json = """[{"type":"button","label":"x","actionId":"$huge"}]"""
         val result = parse(json)
-        // 按钮退化为占位而不是静默消失：用户至少能看到「这里本来有东西」
+        // 数组根包成一列；非法 actionId 的按钮降级为禁用，而不是静默消失：
+        // 用户至少能看到「这里本来有东西」
         val root = result.root as ColumnNode
         assertEquals(1, root.children.size)
-        assertTrue(root.children.single() is UnsupportedNode)
+        assertNull((root.children.single() as ButtonNode).actionId)
     }
 }

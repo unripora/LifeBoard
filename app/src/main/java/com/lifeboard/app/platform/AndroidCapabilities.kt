@@ -88,8 +88,11 @@ object AndroidCapabilities {
                 putJsonObject("lsposed") {
                     entry(if (lsposed) STATE_AVAILABLE else STATE_UNAVAILABLE)
                 }
-                // Android 保留 Compose 壳一版作为回滚；桌面/无头没有这个入口
-                putJsonObject("ui_shell.composeRollback") { entry(STATE_AVAILABLE) }
+                // 扫码（QCBookLog M1）：相机权限在拉起扫码页时申请，
+                // 这里只声明「平台有入口」；真被拒会在 barcode.scan 调用时返回错误码
+                putJsonObject("barcode.scan") {
+                    entry(STATE_AVAILABLE, "camera")
+                }
             }
         }.toString()
     }

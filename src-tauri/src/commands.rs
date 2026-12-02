@@ -108,8 +108,8 @@ fn capabilities_value(platform: &str, tray: bool, core_version: &str) -> Value {
                 "since": 1
             },
             "lsposed": { "state": "unavailable", "since": 1 },
-            // 桌面没有 Compose 回滚壳：入口由能力控制隐藏
-            "ui_shell.composeRollback": { "state": "unavailable", "since": 1 }
+            // 桌面没有相机扫码入口，插件应按不可用隐藏扫码按钮
+            "barcode.scan": { "state": "unavailable", "since": 1 }
         }
     })
 }
@@ -187,8 +187,8 @@ mod tests {
         assert_eq!(value["platform"], "windows");
 
         let caps = &value["capabilities"];
-        assert_eq!(caps["ui_shell.composeRollback"]["state"], "unavailable");
         assert_eq!(caps["notice.listen"]["state"], "unavailable");
+        assert_eq!(caps["barcode.scan"]["state"], "unavailable");
         assert_eq!(caps["automation.accessibility"]["state"], "unavailable");
         assert_eq!(caps["screenTime"]["state"], "unavailable");
         assert_eq!(caps["notice.send"]["state"], "available");

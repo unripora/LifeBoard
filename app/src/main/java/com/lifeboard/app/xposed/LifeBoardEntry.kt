@@ -1,8 +1,11 @@
 package com.lifeboard.app.xposed
 
+import android.app.BroadcastOptions
 import android.app.Notification
 import android.content.Context
 import android.content.Intent
+import android.os.Binder
+import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import de.robv.android.xposed.IXposedHookLoadPackage
@@ -231,7 +234,20 @@ class LifeBoardEntry : IXposedHookLoadPackage, IXposedHookZygoteInit {
             logError("system context unavailable, drop notification $pkg")
             return
         }
-        sysContext.sendBroadcast(intent)
+        // D.6：hook 在 system_server 里跑，但当前线程可能是某个应用的 binder 线程，
+        // 不清除调用身份的话这条广播会以那个应用的 UID 发出，接收端就无法分辨真伪。
+        val identity = Binder.clearCallingIdentity()
+        try {
+            if (Build.VERSION.SDK_INT >= BROADCAST_OPTIONS_SDK) {
+                // 主动共享身份，接收端才能用 getSentFromUid() 校验来源
+                val options = BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle()
+                sysContext.sendBroadcast(intent, null, options)
+            } else {
+                sysContext.sendBroadcast(intent)
+            }
+        } finally {
+            Binder.restoreCallingIdentity(identity)
+        }
         log("[$source] broadcast sent: pkg=$pkg title=${title.take(30)}")
     }
 
@@ -248,6 +264,9 @@ class LifeBoardEntry : IXposedHookLoadPackage, IXposedHookZygoteInit {
         private const val ENQUEUE_METHOD = "enqueueNotificationInternal"
         private const val NOTIFY_POSTED_METHOD = "notifyCallNotificationEventListenerOnPosted"
         private const val DEDUP_WINDOW_MS = 10_000L
+
+        /** `BroadcastOptions.setShareIdentityEnabled` 自该版本起可用（与接收端校验对齐） */
+        private const val BROADCAST_OPTIONS_SDK = 34
 
         private val recent = LinkedHashMap<String, Long>()
 

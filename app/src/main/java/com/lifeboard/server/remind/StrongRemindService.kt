@@ -212,7 +212,7 @@ class StrongRemindService : Service() {
         private const val CHANNEL_ID_ALARM = "lifeboard_remind_strong"
         private const val FOREGROUND_ID = 1001
         private const val STOP_REQUEST_CODE = 1002
-        private const val MAIN_ACTIVITY = "com.lifeboard.app.MainActivity"
+        private const val MAIN_ACTIVITY = "com.lifeboard.app.WebShellActivity"
 
         const val ACTION_STOP = "com.lifeboard.action.STOP_STRONG_REMIND"
         const val EXTRA_TITLE = "extra_title"

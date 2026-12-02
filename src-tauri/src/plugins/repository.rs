@@ -237,8 +237,18 @@ impl PluginRegistry {
         if !staged.path.is_file() {
             return false;
         }
+        // 确认阶段要重放安装时的全部校验：暂存文件在「等用户点确认」期间可能被
+        // 换掉，只核 id 会让一个入口脚本缺失的包落盘，之后运行时永远起不来。
         let plugin_id = match package::load(&staged.path) {
-            Ok(package) if files::is_safe_plugin_id(&package.manifest.id) => package.manifest.id,
+            Ok(package)
+                if files::is_safe_plugin_id(&package.manifest.id)
+                    && package
+                        .modules
+                        .iter()
+                        .any(|(module, _)| module == &package.manifest.entry) =>
+            {
+                package.manifest.id
+            }
             _ => {
                 let _ = std::fs::remove_file(&staged.path);
                 return false;

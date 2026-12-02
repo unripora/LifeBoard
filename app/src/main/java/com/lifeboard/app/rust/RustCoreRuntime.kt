@@ -5,6 +5,7 @@ import com.lifeboard.server.db.DatabaseProviders
 import com.lifeboard.shared.log.AppLogger
 import com.lifeboard.shared.platform.FilePicker
 import com.lifeboard.shared.platform.PlatformDependencies
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import uniffi.lifeboard_core.CoreConfig
@@ -106,6 +107,8 @@ object RustCoreRuntime {
                 )
                 AppLogger.info("Rust 核心已启动（${config.versionName}）")
                 true
+            } catch (e: CancellationException) {
+                throw e
             } catch (t: Throwable) {
                 // 缺 .so、数据库被占用、迁移失败都会走到这里：记下来并回退，不崩溃
                 failure = t.message ?: t.javaClass.simpleName
@@ -126,9 +129,12 @@ object RustCoreRuntime {
         val core = handle ?: return null
         return try {
             core.bridgeCall(method, paramsJson)
-        } catch (e: Exception) {
-            AppLogger.error("Rust 核心调用 $method 失败", e)
-            errorEnvelope(CODE_CORE_ERROR, e.message ?: e.javaClass.simpleName)
+        } catch (e: CancellationException) {
+            // 生命周期取消不是业务失败；交给调用协程结束，不能伪造一个错误回包。
+            throw e
+        } catch (t: Throwable) {
+            AppLogger.error("Rust 核心调用 $method 失败", t)
+            errorEnvelope(CODE_CORE_ERROR, t.message ?: t.javaClass.simpleName)
         }
     }
 

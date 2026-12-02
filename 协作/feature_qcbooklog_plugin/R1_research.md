@@ -140,10 +140,38 @@
 5. `image` 节点只接受 `dataUri`
 6. 节点协议插件无 DOM、无摄像头
 
-## 六、待确认
+## 六、待确认（M0 已逐条回填）
 
-1. QCBookLog 的 `lanAuth` 凭证如何传给插件（token / Cookie / 请求头）
-2. 手机与后端是否同一局域网；跨网时是否有可达地址
-3. `books.js` 的 `GET /paginated` 排序字段是否含"创建时间"，用于"近期添加"
-4. 删除 Compose 后，`shared` 中仅被 Compose 引用的图表模型（`ChartModels`、`ChartRenderModel`、`ChartRenderer`）是否可一并删除
-5. 是否有其他端（桌面）依赖 `ui_shell` 偏好
+1. **lanAuth 凭证**：`lanAuth.js` 用 8 位口令换取 `HttpOnly` Cookie `qc_lan_token`。
+   - 方式 A：`GET /api/books?t=<口令>`（白名单路径）在中间件里校验口令并 `Set-Cookie`，随后 302 到 `/`。
+   - 方式 B：`GET /?t=<口令>` 同理。
+   - 宿主 `http.fetch` 每个插件独立 CookieJar，跳转与 Cookie 都会保存在同一实例里，因此插件只需在首次请求带 `?t=`，后续请求自动带 Cookie。
+   - **结论**：插件配置里保存「后端地址 + 口令」，口令不写日志、不回显。
+2. **网络可达性**：不做硬编码。插件配置项 `baseUrl`（如 `http://192.168.1.10:3000`），
+   手机与后端需在同一局域网或可路由网段；不可达时按「连接失败 + 重试」呈现，不白屏。
+3. **近期添加排序**：`/api/books/paginated?page=1&pageSize=N&sortBy=timestamp&sortOrder=DESC`
+   已支持（可用排序字段：`last_modified`、`timestamp`、`title`、`pubdate`、`id`）。
+   - 「近期添加」用 `timestamp DESC`；「近期阅读」用书籍扩展字段 `last_read_date` 在返回集合内本地排序（接口无该排序字段）。
+4. **Compose 删除后的图表模型**：
+   - `ChartRenderer.kt` 已随 Compose 壳删除；
+   - `ChartRenderModel.kt` 被 `ChartCardService`（Web 图表卡）使用，**保留**；
+   - `ChartModels.kt` 被 `DashboardCards` / `ChartConfigCodec` 使用，**保留**。
+5. **桌面端 `ui_shell` 依赖**：已随 Compose 回滚壳一并删除（Kotlin `UiShellPreference`、
+   `ui_shell.composeRollback` 能力、Web 设置页入口、Rust 能力表条目），无残留。
+
+### 补充结论：手机端接口白名单
+
+`lanAuth.js` 的 `ALLOWED_PREFIXES` 原本只放行 books/bookmarks/readingstatus/health/version
+与书源查询，阅读统计接口（`/api/reading`、`/api/reading-goals`、`/api/reading-heatmap`）
+会被 404。已在 QCBookLog 侧补入这三条前缀（只读聚合接口，不改行为），作为插件取趋势与
+目标的前提。
+
+### 补充结论：可用数据接口
+
+| 卡片 | 接口 |
+|---|---|
+| 总览数字 | `GET /api/books/count` + `GET /api/reading/stats/summary?readerId=0` |
+| 近期添加 | `GET /api/books/paginated?sortBy=timestamp&sortOrder=DESC&pageSize=8` |
+| 近期阅读 | `GET /api/books/paginated?pageSize=50` 后按 `last_read_date` 本地排序取前 8 |
+| 阅读趋势 | `GET /api/reading/stats/daily?readerId=0&startDate=…&endDate=…` |
+| 扫码入库 | `POST /api/books`（表单/JSON 字段以 `books.js` 的 `POST /` 为准） |

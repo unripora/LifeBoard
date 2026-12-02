@@ -261,24 +261,6 @@ fun chartPoints(
     }
 }
 
-/** 渲染事务的序列输入，key 与用户可编辑的图例名称无关。 */
-internal data class CartesianSeriesInput(
-    val key: Int,
-    val points: List<Pair<Double, Double>>,
-)
-
-internal fun ChartRenderModel.cartesianSeries(
-    scatter: Boolean,
-    transformY: (PlacedSeries, Double) -> Double = { _, value -> value },
-): List<CartesianSeriesInput> = series.map { placed ->
-    CartesianSeriesInput(
-        key = placed.sourceIndex,
-        points = chartPoints(placed.series, xIndexByDate, scatter).flatten().map { (x, y) ->
-            x to transformY(placed, y)
-        },
-    )
-}
-
 /**
  * 用户配置里要求画的一条序列。
  *

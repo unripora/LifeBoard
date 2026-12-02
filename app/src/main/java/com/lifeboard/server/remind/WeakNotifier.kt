@@ -29,7 +29,7 @@ object WeakNotifier {
     const val EXTRA_TASK_ID = "extra_task_id"
 
     /** 主界面类名。server 模块不能反向依赖 app，故用字符串约定 */
-    private const val MAIN_ACTIVITY = "com.lifeboard.app.MainActivity"
+    private const val MAIN_ACTIVITY = "com.lifeboard.app.WebShellActivity"
 
     /**
      * 确保通知渠道已创建。重复调用安全。

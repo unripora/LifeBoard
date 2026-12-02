@@ -222,12 +222,25 @@ impl PluginInvoker for DesktopInvoker {
         let args = json!([action_id, value]);
         match self.call(plugin_id, "onAction", args) {
             Ok(output) => {
+                // 插件契约（plugin-contract.d.ts）的返回是
+                // `{"type":"showMessage","text":..}` / `{"type":"refreshUi","nodes":..}`。
+                // Kotlin 侧 JsTypeConverter.toActionResult 已按这个形状解析；
+                // 这里早期只读 `message` 字段，于是插件返回的提示在桌面端被静默丢掉
+                // （典型表现：「当前平台不支持扫码」这类说明永远看不到）。
+                // 两种形状都认，`message` 保留给旧插件。
                 let object = output.as_object();
+                let kind = object
+                    .and_then(|map| map.get("type"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let field = if kind == "showMessage" { "text" } else { "message" };
                 let message = object
-                    .and_then(|map| map.get("message"))
+                    .and_then(|map| map.get(field))
                     .and_then(Value::as_str)
                     .unwrap_or("");
                 if message.is_empty() {
+                    // refreshUi 无需在这里解析节点：前端收到 ok 后会重拉 detailUi，
+                    // 与 Kotlin 侧的行为一致
                     ActionResult::Done
                 } else {
                     ActionResult::ShowMessage(message.to_string())

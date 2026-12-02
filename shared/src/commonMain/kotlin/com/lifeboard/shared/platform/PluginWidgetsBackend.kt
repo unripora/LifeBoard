@@ -1,7 +1,5 @@
 package com.lifeboard.shared.platform
 
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
 import com.lifeboard.plugin.api.ActionResult
 import com.lifeboard.plugin.api.PluginNode
 import com.lifeboard.plugin.api.WidgetSize
@@ -68,14 +66,4 @@ interface PluginWidgetsBackend {
      * 下一次推送里体现这条消息。未连接或源不支持写入时返回 `false`。
      */
     suspend fun submitSession(pluginId: String, key: String, text: String): Boolean = false
-
-    /**
-     * 在页签里渲染一张插件卡片。
-     *
-     * @param pluginId 插件包 id
-     * @param widgetId 插件声明的 widget id
-     * @param modifier 由页签布局给出的宽度约束（大卡跨两列时更宽）
-     */
-    @Composable
-    fun Render(pluginId: String, widgetId: String, modifier: Modifier)
 }

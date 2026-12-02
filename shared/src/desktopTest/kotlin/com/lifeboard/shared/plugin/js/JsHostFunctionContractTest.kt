@@ -60,6 +60,7 @@ class JsHostFunctionContractTest {
             "LiveApi" to "ctx.live",
             "StreamApi" to "ctx.stream",
             "SessionApi" to "ctx.session",
+            "BarcodeApi" to "ctx.barcode",
         )
 
         val found = mutableSetOf<String>()

@@ -2,8 +2,6 @@
 // 正式实现见 docs/tasks/refactor_desktop_support/P_plan.md
 plugins {
     alias(libs.plugins.kotlin.multiplatform)
-    alias(libs.plugins.compose.multiplatform)
-    alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.android.library)
     alias(libs.plugins.sqldelight)
     alias(libs.plugins.kotlin.serialization)
@@ -29,25 +27,12 @@ kotlin {
         getByName("desktopMain").dependsOn(jvmMain)
 
         commonMain.dependencies {
-            implementation(compose.runtime)
-            implementation(compose.foundation)
-            implementation(compose.material3)
-            implementation(compose.ui)
-            // ViewModel 的 KMP 版（org.jetbrains.androidx.lifecycle）。
-            // 面板/仪表盘的 ViewModel 只在 commonMain 写一份，两端共用同一份状态逻辑；
-            // 用 androidx 坐标会在桌面端缺实现（那是 Android 专用构件）。
-            implementation(libs.compose.lifecycle.viewmodel)
             // 一套 SQL：commonMain 里的 .sq 由 SQLDelight 双端生成
             implementation(libs.sqldelight.runtime)
             implementation(libs.sqldelight.coroutines)
             // 图表卡等配置的 JSON 编解码要在两端跑同一份代码：
             // Android 框架的 org.json 在桌面端不存在，必须用 KMP 可用的库
             implementation(libs.kotlinx.serialization.json)
-            // 图表引擎（Vico 3.x）。它发布的是 KMP 构件，commonMain 直接可用，
-            // 折线/面积/散点/柱状/饼图/环形都由它画；热力图 Vico 没有，仍自绘。
-            // 注意不要改成只在 androidMain 依赖——那样 commonMain 编译不过。
-            implementation(libs.vico.compose)
-            implementation(libs.vico.compose.m3)
             // 领域模型（TaskConfig / DailyRecord / MetricRecord / ScheduleRule …）与
             // 数据源引用（SourceRef）都已经在这两个 KMP 模块的 commonMain 里，
             // Repository 契约直接复用它们，不再另造一套平行 DTO——
@@ -90,36 +75,8 @@ sqldelight {
     }
 }
 
-// compose 版本钉住在 1.8.3：1.12.1 起 AAR 元数据要求 compileSdk >= 37，
-// 而当前 AGP 8.12.3 上限是 36。
-//
-// 这段原本是为了压 Vico 传递进来的 androidx.compose.* 1.12.1（Vico 在 commonMain 里）。
-// :app 里还挂着同样的约束，两处必须逐条一致，
-// 否则同一张依赖图里会出现两个 compose 版本。
-// 若将来升级 AGP 到支持 37 的版本，两处可以一并删掉。
-val composePinnedModules = setOf(
-    "androidx.compose.ui:ui",
-    "androidx.compose.ui:ui-graphics",
-    "androidx.compose.ui:ui-text",
-    "androidx.compose.ui:ui-unit",
-    "androidx.compose.ui:ui-geometry",
-    "androidx.compose.ui:ui-util",
-    "androidx.compose.foundation:foundation",
-    "androidx.compose.foundation:foundation-layout",
-    "androidx.compose.animation:animation",
-    "androidx.compose.animation:animation-core",
-    "androidx.compose.runtime:runtime",
-    "androidx.compose.runtime:runtime-saveable",
-    "androidx.compose.material:material-ripple",
-)
-configurations.configureEach {
-    resolutionStrategy.eachDependency {
-        if ("${requested.group}:${requested.name}" in composePinnedModules) {
-            useVersion("1.8.3")
-            because("高于 1.9 的 compose AAR 要求 compileSdk 37，AGP 8.12.3 不支持")
-        }
-    }
-}
+// compose 依赖已随 Compose 回滚壳一并删除（见 feature_qcbooklog_plugin 的 M5）：
+// shared 现在只提供业务/桥接/插件运行时，UI 完全由 Web 前端承担。
 
 android {
     namespace = "com.lifeboard.shared"

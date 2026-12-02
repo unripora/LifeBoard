@@ -36,6 +36,13 @@
         android:name="com.lifeboard.permission.ACCESS_PROVIDER"
         android:protectionLevel="signature" />
 
+    <uses-permission android:name="android.permission.CAMERA" />
+
+    <!-- 相机不是必需硬件：没有摄像头的设备仍可安装，扫码入口由能力快照隐藏 -->
+    <uses-feature
+        android:name="android.hardware.camera"
+        android:required="false" />
+
     <application
         android:name="com.lifeboard.app.LifeBoardApp"
         android:allowBackup="true"
@@ -62,23 +69,27 @@
             android:name="xposedscope"
             android:resource="@array/xposed_scope" />
 
+        <!-- 唯一的界面入口：一个 WebView 承载全部 UI（Compose 回滚壳已删除）。
+             屏幕旋转等配置变化不重建 Activity，避免 WebView 整页重载丢状态。
+             exported=true 只为了让系统桌面能启动它；没有对外暴露的数据入口。 -->
         <activity
-            android:name="com.lifeboard.app.MainActivity"
+            android:name="com.lifeboard.app.WebShellActivity"
             android:exported="true"
-            android:label="@string/app_name">
+            android:label="@string/app_name"
+            android:configChanges="orientation|screenSize|keyboardHidden|uiMode">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
 
-        <!-- M10：Web 壳是默认界面，由 `ui_shell` 偏好决定 MainActivity 是否跳转过来；
-             屏幕旋转等配置变化不重建 Activity，避免 WebView 整页重载丢状态 -->
+        <!-- 扫码界面（QCBookLog M1）：只由宿主内部拉起，不对外导出。
+             主题沿用应用主题，但不保留 ActionBar 式标题，避免占掉预览区域 -->
         <activity
-            android:name="com.lifeboard.app.WebShellActivity"
+            android:name="com.lifeboard.app.BarcodeScanActivity"
             android:exported="false"
-            android:label="@string/app_name"
-            android:configChanges="orientation|screenSize|keyboardHidden|uiMode" />
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.LifeBoard" />
 
         <!-- 日志导出：把 cache/logs 下的 .log 以 content:// 交给分享目标。
              只暴露这一个子目录，避免整个缓存目录被任意读取 -->
@@ -172,8 +183,9 @@
              不能加 signature 权限：发送方 system_server 是平台签名，会被挡掉。
              广播由 hook 侧用 setPackage 限定只投递给本应用，action 走隐式匹配，
              所以下面必须声明 intent-filter，否则接收器收不到。
-             理论上其他 app 也能发这条 action 伪造打卡计数，自用场景接受该风险，
-             必要时二期换 system_server 侧直接写 Provider（需豁免调用权限）。 -->
+             Android 14 起 hook 侧用 BroadcastOptions 共享发送方身份，接收端只接受
+             UID 1000（system_server）的上报；更早版本拿不到发送方身份，仍可被伪造，
+             由通知监听通道兜底。必要时二期换 system_server 侧直接写 Provider。 -->
         <receiver
             android:name="com.lifeboard.server.notice.SystemNoticeReceiver"
             android:exported="true">

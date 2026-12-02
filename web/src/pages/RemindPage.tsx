@@ -39,17 +39,17 @@ export function RemindPage() {
   const missing = data.permissions.filter((item) => !item.granted)
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+    <div className="lb-stack">
       <PageTitle>提醒</PageTitle>
 
       <Card>
         <strong>{missing.length === 0 ? '提醒权限已就绪' : '提醒权限待开启'}</strong>
         {data.permissions.length === 0 ? (
-          <div className="lb-card-muted" style={{ marginTop: 8 }}>
+          <div className="lb-card-muted lb-mt-2">
             当前平台没有需要检查的提醒权限项
           </div>
         ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>
+          <div className="lb-stack-2 lb-mt-2">
             {data.permissions.map((item) => (
               <div key={item.key} className="lb-windowrow">
                 <div>
@@ -63,7 +63,7 @@ export function RemindPage() {
             ))}
           </div>
         )}
-        <div style={{ marginTop: 10 }}>
+        <div className="lb-mt-3">
           <button className="lb-btn lb-btn-ghost" onClick={() => void refresh()}>
             重新检测
           </button>
@@ -72,10 +72,10 @@ export function RemindPage() {
 
       <Card>
         <strong>三档提醒测试</strong>
-        <div className="lb-card-muted" style={{ margin: '6px 0 10px' }}>
+        <div className="lb-card-muted lb-my-2">
           测试任务的阈值设为 999，永远不达成，因此随时可以触发提醒。
         </div>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+        <div className="lb-row-wrap">
           {LEVELS.map((level) => (
             <button
               key={level.value}
@@ -95,11 +95,11 @@ export function RemindPage() {
       <Card>
         <strong>任务列表</strong>
         {data.tasks.length === 0 ? (
-          <div className="lb-card-muted" style={{ marginTop: 8 }}>
+          <div className="lb-card-muted lb-mt-2">
             暂无启用任务，先创建一个测试任务
           </div>
         ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>
+          <div className="lb-stack-2 lb-mt-2">
             {data.tasks.map((task) => (
               <div key={task.id} className="lb-windowrow">
                 <div>
@@ -124,11 +124,11 @@ export function RemindPage() {
       <Card>
         <strong>执行日志</strong>
         {log.length === 0 ? (
-          <div className="lb-card-muted" style={{ marginTop: 8 }}>
+          <div className="lb-card-muted lb-mt-2">
             尚无操作
           </div>
         ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 8 }}>
+          <div className="lb-stack-xs lb-mt-2">
             {log.map((line, index) => (
               <div key={`${line}-${index}`} className="lb-card-muted">
                 {line}

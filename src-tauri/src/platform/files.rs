@@ -43,9 +43,8 @@ pub fn plugin_data_dir(plugin_id: &str) -> Result<PathBuf, String> {
 
 /// pluginId 会拼进路径，必须先拦住空串、`..`、路径分隔符与冒号。
 pub fn is_safe_plugin_id(plugin_id: &str) -> bool {
-    !plugin_id.is_empty()
-        && plugin_id != "."
-        && plugin_id != ".."
+    !plugin_id.trim().is_empty()
+        && !plugin_id.ends_with(['.', ' '])
         && !plugin_id.contains('/')
         && !plugin_id.contains('\\')
         && !plugin_id.contains(':')
@@ -78,6 +77,7 @@ pub fn list_archives(suffix: &str) -> Vec<String> {
 /// 不校验就能用 `..\..\Documents.x` 删到用户目录。
 pub fn is_safe_archive_name(archive_name: &str) -> bool {
     !archive_name.trim().is_empty()
+        && !archive_name.ends_with(['.', ' '])
         && !archive_name.contains("..")
         && !archive_name.contains('/')
         && !archive_name.contains('\\')
@@ -100,7 +100,8 @@ pub fn archive_dir(archive_name: &str) -> Result<PathBuf, String> {
         .rsplit_once('.')
         .map(|(name, _)| name)
         .unwrap_or(archive_name);
-    if stem.is_empty() {
+    // Windows 会折叠路径末尾的空格和点，空白 stem 可能落回插件根目录。
+    if !is_safe_plugin_id(stem) {
         return Err(format!("非法插件包文件名：{archive_name}"));
     }
     Ok(plugins_root().join(stem))
@@ -249,7 +250,7 @@ mod tests {
     fn 非法插件id被拒绝() {
         assert!(is_safe_plugin_id("dsh"));
         assert!(is_safe_plugin_id("mihealth"));
-        for bad in ["", ".", "..", "../evil", "a/b", "a\\b", "C:evil", "a\0b"] {
+        for bad in ["", " ", ".", "..", ".. ", "evil.", "evil ", "../evil", "a/b", "a\\b", "C:evil", "a\0b"] {
             assert!(!is_safe_plugin_id(bad), "{bad:?} 不应通过");
         }
     }
@@ -273,6 +274,13 @@ mod tests {
             assert!(archive_path(bad).is_err(), "{bad:?} 不应拼出路径");
             assert!(archive_dir(bad).is_err(), "{bad:?} 不应拼出目录");
             assert!(!delete_archive(bad), "{bad:?} 不应被删除");
+        }
+    }
+
+    #[test]
+    fn 解压目录拒绝会被Windows折叠的包名() {
+        for bad in [".jsplugin", " .jsplugin", "   .jsplugin", "evil .jsplugin", "evil.jsplugin "] {
+            assert!(archive_dir(bad).is_err(), "{bad:?} 不应拼出目录");
         }
     }
 

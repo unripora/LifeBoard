@@ -3,6 +3,7 @@ import type { EChartsCoreOption } from 'echarts/core'
 import type { TrendDayDto, TrendPageDto, TrendTaskDto } from '../bridge/types'
 import { Card, PageTitle } from '../components/Card'
 import { EChart } from '../components/EChart'
+import { useChartTokens, type ChartTokens } from '../theme/chartTokens'
 import { useTrend, type TrendRange } from '../store/trend'
 
 const RANGES: Array<{ value: TrendRange; label: string }> = [
@@ -24,11 +25,6 @@ function formatMinutes(minutes: number): string {
   return hours > 0 ? `${hours} 小时 ${mins} 分` : `${mins} 分钟`
 }
 
-function cssVar(name: string, fallback: string): string {
-  const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim()
-  return value || fallback
-}
-
 /**
  * 趋势页（S4）。
  *
@@ -42,6 +38,7 @@ export function TrendPage() {
   const loading = useTrend((s) => s.loading)
   const error = useTrend((s) => s.error)
   const load = useTrend((s) => s.load)
+  const tokens = useChartTokens()
 
   useEffect(() => {
     void load()
@@ -69,9 +66,9 @@ export function TrendPage() {
       {!data ? (
         <div className="lb-card-muted">正在统计…</div>
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div className="lb-stack">
           <SummaryCard data={data} />
-          <DailyChartCard daily={data.daily} range={data.range} />
+          <DailyChartCard daily={data.daily} range={data.range} tokens={tokens} />
           <TaskRankCard tasks={data.tasks} />
           {data.screenTime && <ScreenTimeCard data={data} />}
           {loading && <div className="lb-card-muted">正在统计…</div>}
@@ -91,17 +88,10 @@ function SummaryCard({ data }: { data: TrendPageDto }) {
   return (
     <Card>
       <strong>区间汇总</strong>
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
-          gap: 8,
-          marginTop: 10,
-        }}
-      >
+      <div className="lb-stats-grid">
         {stats.map((stat) => (
-          <div key={stat.label} style={{ textAlign: 'center' }}>
-            <div style={{ fontSize: 18, fontWeight: 650 }}>{stat.value}</div>
+          <div key={stat.label} className="lb-stat-cell">
+            <div className="lb-stat-value">{stat.value}</div>
             <div className="lb-card-muted">{stat.label}</div>
           </div>
         ))}
@@ -110,19 +100,27 @@ function SummaryCard({ data }: { data: TrendPageDto }) {
   )
 }
 
-function DailyChartCard({ daily, range }: { daily: TrendDayDto[]; range: string }) {
-  const option = useMemo(() => dailyOption(daily, range), [daily, range])
+function DailyChartCard({
+  daily,
+  range,
+  tokens,
+}: {
+  daily: TrendDayDto[]
+  range: string
+  tokens: ChartTokens
+}) {
+  const option = useMemo(() => dailyOption(daily, range, tokens), [daily, range, tokens])
 
   return (
     <Card>
       <strong>每日得分</strong>
       {daily.length === 0 ? (
-        <div className="lb-card-muted" style={{ marginTop: 8 }}>
+        <div className="lb-card-muted lb-mt-2">
           暂无数据
         </div>
       ) : (
         <>
-          <EChart option={option} style={{ width: '100%', height: 180, marginTop: 8 }} />
+          <EChart option={option} className="lb-chart-summary" />
           <div className="lb-card-muted">
             {range === 'WEEK' ? '周一至今日' : '近 30 天（仅标注周一日期）'}
           </div>
@@ -132,9 +130,9 @@ function DailyChartCard({ daily, range }: { daily: TrendDayDto[]; range: string 
   )
 }
 
-function dailyOption(daily: TrendDayDto[], range: string): EChartsCoreOption {
-  const primary = cssVar('--primary', '#4f8cff')
-  const textColor = cssVar('--on-surface-variant', '#888')
+function dailyOption(daily: TrendDayDto[], range: string, tokens: ChartTokens): EChartsCoreOption {
+  const primary = tokens.series[0]
+  const textColor = tokens.text
   const month = range === 'MONTH'
   return {
     grid: { left: 36, right: 12, top: 16, bottom: 30 },
@@ -160,7 +158,7 @@ function dailyOption(daily: TrendDayDto[], range: string): EChartsCoreOption {
     yAxis: {
       type: 'value',
       axisLabel: { color: textColor },
-      splitLine: { lineStyle: { color: 'rgba(0,0,0,0.06)' } },
+      splitLine: { lineStyle: { color: tokens.grid } },
     },
     series: [
       {
@@ -178,15 +176,15 @@ function TaskRankCard({ tasks }: { tasks: TrendTaskDto[] }) {
     <Card>
       <strong>分任务达成率</strong>
       {tasks.length === 0 ? (
-        <div className="lb-card-muted" style={{ marginTop: 8 }}>
+        <div className="lb-card-muted lb-mt-2">
           还没有任务
         </div>
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 10 }}>
+        <div className="lb-stack lb-mt-3">
           {tasks.map((task) => (
             <div key={task.id}>
-              <div className="lb-windowrow" style={{ alignItems: 'baseline' }}>
-                <strong style={{ fontWeight: 600 }}>
+              <div className="lb-windowrow lb-items-baseline">
+                <strong className="lb-text-strong">
                   {task.title}
                   {task.enabled ? '' : '（已停用）'}
                 </strong>
@@ -194,7 +192,7 @@ function TaskRankCard({ tasks }: { tasks: TrendTaskDto[] }) {
                   {task.completedDays}/{task.totalDays} · {Math.round(task.rate * 100)}%
                 </span>
               </div>
-              <div className="lb-progress" style={{ height: 6 }}>
+              <div className="lb-progress lb-progress-sm">
                 <div
                   className="lb-progress-fill"
                   style={{ width: `${Math.max(0, Math.min(1, task.rate)) * 100}%` }}
@@ -220,20 +218,20 @@ function ScreenTimeCard({ data }: { data: TrendPageDto }) {
     <Card>
       <strong>屏幕使用时长</strong>
       {!screenTime.hasPermission ? (
-        <div className="lb-card-muted" style={{ marginTop: 8 }}>
+        <div className="lb-card-muted lb-mt-2">
           当前没有屏幕使用时长授权，无法统计
         </div>
       ) : (
         <>
-          <div className="lb-windowrow" style={{ marginTop: 10 }}>
+          <div className="lb-windowrow lb-mt-3">
             <div>
-              <div style={{ fontSize: 18, fontWeight: 650 }}>
+              <div className="lb-stat-value">
                 {formatMinutes(screenTime.todayMinutes)}
               </div>
               <div className="lb-card-muted">今日</div>
             </div>
             <div>
-              <div style={{ fontSize: 18, fontWeight: 650 }}>
+              <div className="lb-stat-value">
                 {formatMinutes(screenTime.weekMinutes)}
               </div>
               <div className="lb-card-muted">本周</div>
@@ -241,33 +239,20 @@ function ScreenTimeCard({ data }: { data: TrendPageDto }) {
           </div>
 
           {screenTime.weekDaily.length > 0 && (
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'flex-end',
-                gap: 4,
-                height: 80,
-                marginTop: 12,
-              }}
-            >
+            <div className="lb-trend-bars">
               {screenTime.weekDaily.map((day) => (
                 <div
                   key={day.date}
                   title={`${day.date} ${formatMinutes(day.minutes)}`}
-                  style={{
-                    flex: 1,
-                    height: `${Math.max(4, (day.minutes / weekMax) * 100)}%`,
-                    background: 'var(--primary)',
-                    borderRadius: 3,
-                    opacity: 0.75,
-                  }}
+                  className="lb-trend-bar"
+                  style={{ height: `${Math.max(4, (day.minutes / weekMax) * 100)}%` }}
                 />
               ))}
             </div>
           )}
 
           {screenTime.appUsage.length > 0 && (
-            <div style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div className="lb-stack-sm lb-mt-3">
               {screenTime.appUsage.map((app) => (
                 <div key={app.packageName} className="lb-windowrow">
                   <span>{app.label || app.packageName}</span>

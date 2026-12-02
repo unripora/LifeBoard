@@ -121,7 +121,7 @@ export function ProxyPanel({ onBack }: { onBack: () => void }) {
           </button>
         </div>
 
-        <div className="lb-kv" style={{ marginTop: 10 }}>
+        <div className="lb-kv lb-mt-3">
           <div>
             <span>运行状态</span>
             <span>{status.running ? '监听中' : '已停用'}</span>
@@ -171,7 +171,7 @@ export function ProxyPanel({ onBack }: { onBack: () => void }) {
           <p className="lb-hint">只有本机进程能连到这个端口，插件直连也不需要额外开放防火墙。</p>
         )}
 
-        <label className="lb-field" style={{ marginTop: 10 }}>
+        <label className="lb-field lb-mt-3">
           <span>端口（0 表示随机分配）</span>
           <input
             type="number"
@@ -201,7 +201,7 @@ export function ProxyPanel({ onBack }: { onBack: () => void }) {
 
         {status.remote && (
           <>
-            <div className="lb-settings-title" style={{ marginTop: 14 }}>
+            <div className="lb-settings-title lb-mt-3">
               来源 IP 白名单（可留空）
             </div>
             <p className="lb-hint">一行一个 IP，例如 192.168.1.20。留空表示不限制来源，只靠令牌鉴权。</p>

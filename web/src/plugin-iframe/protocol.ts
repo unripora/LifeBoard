@@ -18,6 +18,8 @@ export const ALLOWED_FRAME_METHODS = [
   'plugin.action',
   'plugin.session.submit',
   'http.fetch',
+  // 扫码需要用户主动操作且不读写宿主状态，可以开放给插件页
+  'barcode.scan',
 ] as const
 
 export type FrameMethod = (typeof ALLOWED_FRAME_METHODS)[number]

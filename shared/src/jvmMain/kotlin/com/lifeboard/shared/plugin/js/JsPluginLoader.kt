@@ -67,6 +67,13 @@ class JsPluginLoader(
      * 测试不传表示「这一端没有通知能力」，`ctx.notify` 会如实报错。
      */
     private val notifierProvider: (() -> com.lifeboard.shared.platform.Notifier?)? = null,
+    /**
+     * 扫码的平台实现（QCBookLog）。
+     *
+     * 由各端装配时注入：Android 传 Activity 层的扫码实现，桌面不传，
+     * `ctx.barcode.scan` 会如实报「当前平台不支持扫码」。
+     */
+    private val barcodeProvider: (suspend (Boolean) -> String?)? = null,
 ) {
 
     /**
@@ -1136,6 +1143,7 @@ class JsPluginLoader(
                 contextProvider = { contextRef.require() },
                 pluginIdProvider = { manifest.id },
                 notifierProvider = notifierProvider,
+                barcodeProvider = barcodeProvider,
             )
             // WebSocket 桥同样只持有 runtime：OkHttp 回调在别的线程，
             // 帧统一投回插件专用线程再落地 Promise

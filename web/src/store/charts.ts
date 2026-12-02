@@ -50,9 +50,9 @@ export const useCharts = create<ChartsStore>((set, get) => ({
       set({ tabId, data: result, loading: false, error: null })
     } catch (error) {
       if (seq !== requestSeq) return
+      // 同页刷新失败保留上次读数；切页时已在请求发起处清空，不会串页。
       set({
         tabId,
-        data: {},
         loading: false,
         error: error instanceof Error ? error.message : String(error),
       })

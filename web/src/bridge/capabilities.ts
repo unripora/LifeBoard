@@ -20,7 +20,7 @@ import { create } from 'zustand'
  * ## 快照从哪来
  *
  * - Android：页面加载前注入 `window.__lifeboardCapabilities`，
- *   同时保留 `lifeboardNative.capabilities()` 同步快照（返回同一份 JSON）。
+ *   同时保留 `lifeboardNative.capabilities(token)` 同步快照（校验主页面令牌后返回 JSON）。
  * - 桌面 Tauri：管理命令 `shell_capabilities`（与 `shell_frontend_ready` 同类，
  *   不属于 `BridgeContract` 的业务方法）。
  * - Docker：`GET /api/capabilities`（Phase 2 落地；前端已按同结构读取）。
@@ -46,8 +46,6 @@ export type CapabilityName =
   | 'scheduler'
   | 'secret.keystore'
   | 'lsposed'
-  /** 只有 Android 保留 Compose 壳一版；桌面/无头没有这个回滚入口 */
-  | 'ui_shell.composeRollback'
 
 export interface CapabilityEntry {
   state: CapabilityState
@@ -146,7 +144,8 @@ function mergeCapabilities(snapshots: Array<CapabilitiesSnapshot | null>): Capab
 type CapabilityWindow = Window & {
   __lifeboardCapabilities?: unknown
   /** 安卓壳同步快照（返回 JSON 字符串） */
-  lifeboardNative?: { capabilities?: () => string }
+  lifeboardNative?: { capabilities?: (token: string) => string | null }
+  __lifeboardBridgeToken?: string
 }
 
 function readInjected(): unknown {
@@ -154,10 +153,12 @@ function readInjected(): unknown {
 }
 
 function readAndroidSync(): unknown {
-  const native = (window as CapabilityWindow).lifeboardNative
-  if (!native?.capabilities) return null
+  const target = window as CapabilityWindow
+  const native = target.lifeboardNative
+  const token = target.__lifeboardBridgeToken
+  if (!native?.capabilities || !token) return null
   try {
-    return JSON.parse(native.capabilities()) as unknown
+    return JSON.parse(native.capabilities(token) ?? 'null') as unknown
   } catch {
     return null
   }

@@ -111,7 +111,7 @@ export function PluginNetworkBlock({ pluginId }: { pluginId: string }) {
         </div>
       </div>
 
-      <p className="lb-hint" style={{ marginTop: 8 }}>
+      <p className="lb-hint lb-mt-2">
         一行一个域名，支持 `*.example.com` 形式的子域通配。只在本机保存，不修改插件包。
       </p>
       <label className="lb-field">

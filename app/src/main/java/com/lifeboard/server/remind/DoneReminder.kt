@@ -31,7 +31,7 @@ object DoneReminder {
     private const val CHANNEL_ID = "lifeboard_task_done"
     private const val CHANNEL_NAME = "任务完成提醒"
 
-    private const val MAIN_ACTIVITY = "com.lifeboard.app.MainActivity"
+    private const val MAIN_ACTIVITY = "com.lifeboard.app.WebShellActivity"
 
     /** 点击通知跳转任务用的 extra，与 [WeakNotifier] 保持一致 */
     const val EXTRA_TASK_ID = "extra_task_id"

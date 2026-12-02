@@ -6,6 +6,7 @@ import com.lifeboard.shared.panel.TaskEditService
 import com.lifeboard.shared.platform.AppCatalog
 import com.lifeboard.shared.platform.AppIconProvider
 import com.lifeboard.shared.platform.AppInfo
+import com.lifeboard.shared.platform.BarcodeScanner
 import com.lifeboard.shared.platform.CaptureBackend
 import com.lifeboard.shared.platform.CollectionBackend
 import com.lifeboard.shared.platform.FilePicker
@@ -116,6 +117,8 @@ class ApplicationServices(
     private val remind: RemindBackend? = null,
     /** IPC 双通道自检（1.2）；未装配时自检页返回不可用 */
     private val ipcDebug: IpcDebugBackend? = null,
+    /** 条码扫描（QCBookLog M1）；未装配时 `barcode.scan` 返回「当前平台不支持」 */
+    val barcodeScanner: BarcodeScanner? = null,
 ) {
 
     /** 面板页签与卡片（从本类拆出） */

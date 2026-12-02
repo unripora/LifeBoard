@@ -9,24 +9,24 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
- * M2-2.2 验收：SQLDelight 建出的库结构必须与 Room 导出的 `18.json` 等价。
+ * M2-2.2 验收：SQLDelight 建出的库结构必须与 Room v18 基线及项目后续迁移等价。
  *
  * ## 为什么不去比 SQL 文本
  *
  * Room 的 `createSql` 里表名是 `${TABLE_NAME}` 占位、整条语句单行书写；
  * 我们的 `.sq` 是多行、带注释。文本永远对不齐，但**结构**必须一致。
  * 所以这里走运行时：把库建出来，读 `PRAGMA table_info` 与 `PRAGMA index_list`，
- * 与手写在本文件里的「期望结构」（来自 18.json）逐项比对。
+ * 与本文件手写的期望结构（Room v18 基线列定义 + SQLDelight 后续迁移）逐项比对。
  *
  * ## 比什么
  *
- * - 表：17 张（18.json 的 16 张 + 18.sqm 新增的 metric_meta），一个不多一个不少
- * - 列：名字、声明类型、NOT NULL、主键序号——顺序也要一致（v18 的列序是固定的）
- * - 索引：15 个，名字与唯一性
+ * - 表：19 张（v18 基线 17 张 + migration 19 的 remote_profile / remote_session_cache）
+ * - 列：名字、声明类型、NOT NULL、主键序号——顺序也要一致
+ * - 索引：16 个，名字与唯一性
  * - 外键：1 个，指向 dashboard_tab.tabId 且 ON DELETE CASCADE
  *
- * 期望值从 `18.json` 抄来，此后每个新的 .sqm 都要同步追加到这里——
- * 这正是本测试存在的意义：让「结构漂移」无法悄悄发生。
+ * 基线来自 Room v18 的列定义，并叠加当前 SQLDelight migrations 创建的表和索引；
+ * 每个新增迁移都要同步更新这里的完整期望结构，防止结构漂移。
  */
 class SchemaMatchesRoomV18Test {
 
@@ -43,7 +43,7 @@ class SchemaMatchesRoomV18Test {
     private data class Col(val name: String, val type: String, val notNull: Boolean, val pk: Int)
 
     @Test
-    fun 表清单与v18完全一致() {
+    fun 当前schema表清单完全一致() {
         val tables = open().stringColumn(
             "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
         )
@@ -53,23 +53,23 @@ class SchemaMatchesRoomV18Test {
                 "dashboard_card", "dashboard_tab", "metric", "metric_meta",
                 "notification_log",
                 "plugin_credential", "plugin_metric_query", "plugin_raw_record",
-                "raw_notification", "source_health", "streak", "task",
+                "raw_notification", "remote_profile", "remote_session_cache", "source_health", "streak", "task",
             ),
             tables,
-            "表清单必须与 18.json 加上 18.sqm 的 metric_meta 一致",
+            "表清单必须与 Room v18 基线及 SQLDelight migrations 18/19 一致",
         )
     }
 
     @Test
-    fun 每张表的列定义与v18一致() {
+    fun 每张表的列定义与schema基线一致() {
         val driver = open()
-        V18_COLUMNS.forEach { (table, expected) ->
-            assertEquals(expected, driver.columnsOf(table), "表 $table 的列定义与 18.json 不一致")
+        EXPECTED_SCHEMA_COLUMNS.forEach { (table, expected) ->
+            assertEquals(expected, driver.columnsOf(table), "表 $table 的列定义与 schema 基线不一致")
         }
     }
 
     @Test
-    fun 索引与v18一致() {
+    fun 当前schema索引完全一致() {
         val driver = open()
         val actual = driver.stringColumn(
             "SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL ORDER BY name",
@@ -91,9 +91,10 @@ class SchemaMatchesRoomV18Test {
                 "index_plugin_raw_record_pluginId_date_metricKey",
                 "index_raw_notification_packageName",
                 "index_raw_notification_postedAt",
+                "index_remote_session_cache_host",
             ),
             actual,
-            "索引清单必须与 18.json 加上 18.sqm 的 index_metric_meta_pluginId 一致（15 个）",
+            "索引清单必须与 v18 schema 一致（含 metric_meta 与 remote_session_cache 索引，共 16 个）",
         )
     }
 
@@ -123,10 +124,10 @@ class SchemaMatchesRoomV18Test {
     }
 
     @Test
-    fun 可空列只有v18里那四个() {
+    fun 当前schema可空列清单一致() {
         val driver = open()
         val nullable = mutableListOf<String>()
-        V18_COLUMNS.keys.forEach { table ->
+        EXPECTED_SCHEMA_COLUMNS.keys.forEach { table ->
             driver.executeQuery(
                 identifier = null,
                 sql = "PRAGMA table_info(`$table`)",
@@ -147,10 +148,15 @@ class SchemaMatchesRoomV18Test {
                 "dashboard_card.configJson",
                 "dashboard_card.metricKey",
                 "dashboard_card.sourceKey",
+                "remote_profile.lastHostDeviceId",
+                "remote_profile.lastSessionId",
+                "remote_profile.lastWorkspaceId",
+                "remote_profile.membershipId",
+                "remote_session_cache.title",
                 "streak.lastDate",
             ),
             nullable.sorted(),
-            "可空列必须只有 18.json 里那四个",
+            "可空列清单必须与当前 schema 一致",
         )
     }
 }
@@ -195,12 +201,12 @@ private fun SqlDriver.stringColumn(sql: String): List<String> {
 }
 
 /**
- * 期望结构，逐项抄自 `18.json`（`identityHash = 47c3d973622a3cfb885f4a53f9ef4d1e`）。
+ * 期望结构以 Room v18 的列定义为基线，并在末尾追加 SQLDelight migration 18/19 新增表。
  *
  * 格式：`列名|声明类型|NN 或 --|PK<n>`
  * 列顺序也必须一致——v18 的列序是固定的，中途插入列会让 ALTER 语义对不上。
  */
-private val V18_COLUMNS: Map<String, List<String>> = mapOf(
+private val EXPECTED_SCHEMA_COLUMNS: Map<String, List<String>> = mapOf(
     "task" to listOf(
         "id|INTEGER|NN PK1", "title|TEXT|NN", "sourceType|TEXT|NN", "metricBucket|TEXT|NN",
         "threshold|REAL|NN", "weight|REAL|NN", "remindLevel|INTEGER|NN",
@@ -272,5 +278,13 @@ private val V18_COLUMNS: Map<String, List<String>> = mapOf(
     "metric_meta" to listOf(
         "sourceType|TEXT|NN PK1", "pluginId|TEXT|NN", "metricKey|TEXT|NN",
         "displayName|TEXT|NN", "unit|TEXT|NN", "bucket|TEXT|NN", "updatedAt|INTEGER|NN",
+    ),
+    "remote_profile" to listOf(
+        "id|INTEGER|NN PK1", "serverUrl|TEXT|NN", "deviceId|TEXT|NN", "membershipId|TEXT|--",
+        "lastHostDeviceId|TEXT|--", "lastWorkspaceId|TEXT|--", "lastSessionId|TEXT|--", "updatedAt|INTEGER|NN",
+    ),
+    "remote_session_cache" to listOf(
+        "sessionId|TEXT|NN PK1", "hostDeviceId|TEXT|NN", "title|TEXT|--", "updatedAt|INTEGER|NN",
+        "running|INTEGER|NN", "blank|INTEGER|NN",
     ),
 )

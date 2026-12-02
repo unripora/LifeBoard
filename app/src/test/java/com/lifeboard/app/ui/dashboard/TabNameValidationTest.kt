@@ -1,7 +1,5 @@
 package com.lifeboard.app.ui.dashboard
 
-import com.lifeboard.shared.dashboard.DashboardDefaults
-import com.lifeboard.shared.dashboard.DashboardUiState
 import com.lifeboard.shared.dashboard.MAX_TAB_NAME_LENGTH
 import com.lifeboard.shared.dashboard.validateTabName
 import org.junit.Assert.assertEquals
@@ -16,6 +14,9 @@ import org.junit.Test
  *
  * 这里测真实实现，不再在 androidTest 里复制一份同规则的副本来互锁——
  * 副本只能证明两份代码一致，证明不了生产代码是对的。
+ *
+ * 依赖 Compose 仪表盘模型（`DashboardUiState` / `DashboardDefaults`）的布局判定
+ * 随那套 UI 一起删除，不再保留；纯校验逻辑仍在使用，继续覆盖。
  */
 class TabNameValidationTest {
 
@@ -59,43 +60,5 @@ class TabNameValidationTest {
     fun innerSpacesArePreserved() {
         // 只去首尾，中间的空白是用户起名的一部分
         assertEquals("我的 页签", validateTabName(" 我的 页签 "))
-    }
-
-    // ---- 布局状态判定 ----
-
-    @Test
-    fun dashboardIsNotEmptyWhileStillLoading() {
-        // ready=false 且 tabs 为空 = 还没从库里读出来，不是「页签被删光了」。
-        // 这两种情况混在一起，冷启动就会闪一下「恢复默认页签」的异常页
-        val loading = DashboardUiState(tabs = emptyList(), ready = false)
-        assertEquals(false, loading.empty)
-    }
-
-    @Test
-    fun dashboardIsEmptyOnlyAfterReady() {
-        val wiped = DashboardUiState(tabs = emptyList(), ready = true)
-        assertEquals(true, wiped.empty)
-    }
-
-    @Test
-    fun dashboardWithTabsIsNeverEmpty() {
-        val tabs = DashboardDefaults.tabs
-        assertEquals(false, DashboardUiState(tabs = tabs, ready = true).empty)
-        assertEquals(false, DashboardUiState(tabs = tabs, ready = false).empty)
-    }
-
-    @Test
-    fun defaultsCoverAllBuiltinTabs() {
-        // 首帧兜底用的默认页签必须和落库时的内置页签一一对应，
-        // 否则冷启动会先画一批页签、就绪后突然换一批
-        assertEquals(
-            com.lifeboard.shared.dashboard.BuiltinTabs.ALL.map { it.tabId },
-            DashboardDefaults.tabs.map { it.tabId },
-        )
-        assertEquals(
-            DashboardDefaults.tabs.indices.toList(),
-            DashboardDefaults.tabs.map { it.order },
-        )
-        assertEquals("默认页签都该标成内置", true, DashboardDefaults.tabs.all { it.isBuiltin })
     }
 }

@@ -1,4 +1,5 @@
 import type { PluginNodeDto } from '../bridge/types'
+import { useChartTokens } from '../theme/chartTokens'
 
 /**
  * 插件内置图表（M5b-E）。
@@ -11,6 +12,7 @@ import type { PluginNodeDto } from '../bridge/types'
  * 两个都认，桌面端与安卓端才不会各画一半。
  */
 export function PluginChart({ node }: { node: PluginNodeDto }) {
+  const tokens = useChartTokens()
   const spec = node.spec
   if (!spec) return null
   if (spec.kind === 'ring' || spec.kind === 'progressRing') {
@@ -26,13 +28,20 @@ export function PluginChart({ node }: { node: PluginNodeDto }) {
           role="img"
           aria-label={spec.centerText ?? '进度'}
         >
-          <circle cx="50" cy="50" r={radius} fill="none" stroke="var(--surface-variant)" strokeWidth="10" />
           <circle
             cx="50"
             cy="50"
             r={radius}
             fill="none"
-            stroke="var(--primary)"
+            stroke={tokens.surfaceVariant}
+            strokeWidth="10"
+          />
+          <circle
+            cx="50"
+            cy="50"
+            r={radius}
+            fill="none"
+            stroke={tokens.series[0]}
             strokeWidth="10"
             strokeLinecap="round"
             strokeDasharray={`${circumference * fraction} ${circumference}`}
@@ -64,7 +73,7 @@ export function PluginChart({ node }: { node: PluginNodeDto }) {
               className="lb-node-stage-seg"
               style={{
                 flexGrow: item.minutes,
-                background: STAGE_COLORS[index % STAGE_COLORS.length],
+                background: tokens.series[index % tokens.series.length],
               }}
               title={`${item.label} ${formatMinutes(item.minutes)}`}
             />
@@ -75,7 +84,7 @@ export function PluginChart({ node }: { node: PluginNodeDto }) {
             <span key={`${item.label}-legend-${index}`} className="lb-node-hint">
               <span
                 className="lb-node-legend-dot"
-                style={{ background: STAGE_COLORS[index % STAGE_COLORS.length] }}
+                style={{ background: tokens.series[index % tokens.series.length] }}
               />
               {item.label} {formatMinutes(item.minutes)}（
               {Math.round((item.minutes / total) * 100)}%）
@@ -124,11 +133,6 @@ function Bars({
   )
 }
 
-const SERIES_COLORS = ['var(--primary)', '#f2a350', '#66c2a5', '#e06c75']
-
-/** 分期构成的颜色：深睡、浅睡、REM、清醒，顺序与插件给的 stages 一致 */
-const STAGE_COLORS = ['#4f5bd5', '#4f8cff', '#a37acc', '#f2a350']
-
 /** 分钟数格式化为「x 小时 y 分」，与 Compose 的 `formatMinutes` 一致 */
 function formatMinutes(minutes: number): string {
   if (!isFinite(minutes) || minutes <= 0) return '0 分钟'
@@ -147,6 +151,7 @@ function Lines({
   series: { name: string; points: { label: string; value: number }[] }[]
   unit: string
 }) {
+  const tokens = useChartTokens()
   const all = series.length > 0 ? series.map((item) => item.points) : [points]
   const values = all.flat().map((point) => point.value)
   const max = Math.max(...values, 1)
@@ -171,7 +176,7 @@ function Lines({
             key={index}
             points={toPolyline(data)}
             fill="none"
-            stroke={SERIES_COLORS[index % SERIES_COLORS.length]}
+            stroke={tokens.series[index % tokens.series.length]}
             strokeWidth="2"
           />
         ))}
@@ -182,7 +187,7 @@ function Lines({
             <span key={item.name} className="lb-node-hint">
               <span
                 className="lb-node-legend-dot"
-                style={{ background: SERIES_COLORS[index % SERIES_COLORS.length] }}
+                style={{ background: tokens.series[index % tokens.series.length] }}
               />
               {item.name}
             </span>

@@ -3,6 +3,7 @@ package com.lifeboard.server.notice
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.util.Log
 import com.lifeboard.core.model.MetricRecord
 import com.lifeboard.core.util.Dates
@@ -33,13 +34,19 @@ class SystemNoticeReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != ACTION_NOTICE_REPORTED) return
+        // D.6：导出广播可被任意应用伪造。API 34 起只有 system_server 发来的才处理，
+        // 拿不到发送方身份同样丢弃（fail-closed），由通知监听通道兜底。
+        if (!SystemNoticeSource.isTrustedReport(senderUidOf(), Build.VERSION.SDK_INT)) {
+            Log.w(TAG, "丢弃来源不明的通知上报广播")
+            return
+        }
         val pkg = intent.getStringExtra(EXTRA_PACKAGE) ?: return
         val title = intent.getStringExtra(EXTRA_TITLE) ?: ""
         val text = intent.getStringExtra(EXTRA_TEXT) ?: ""
         if (title.isBlank() && text.isBlank()) return
 
-        // 收到这条广播只说明「有人发过上报」：接收器 exported 且无权限保护，
-        // 任意应用都能伪造（D.6），所以只记作「最近一次上报」，不当作激活证明（M9）
+        // 通道是否真的生效由配置与监听状态判定；这条广播只记作「最近一次上报」，
+        // 不作为激活证明（M9）
         runCatching { XposedHookStatus.recordReport(context) }
 
         val content = buildString {
@@ -112,6 +119,14 @@ class SystemNoticeReceiver : BroadcastReceiver() {
             )
             Log.i(TAG, "matched ${rule.sourceName} -> $next")
         }
+    }
+
+    /** 发送方 UID；旧系统或发送方未共享身份时返回 [SystemNoticeSource.UNKNOWN_UID] */
+    private fun senderUidOf(): Int {
+        if (Build.VERSION.SDK_INT < SystemNoticeSource.SENDER_UID_SINCE_SDK) {
+            return SystemNoticeSource.UNKNOWN_UID
+        }
+        return runCatching { sentFromUid }.getOrDefault(SystemNoticeSource.UNKNOWN_UID)
     }
 
     /** 跨通道去重：hook 与监听器可能同时报同一条通知 */

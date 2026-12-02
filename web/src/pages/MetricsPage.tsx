@@ -43,14 +43,14 @@ export function MetricsPage() {
       {!ready || !data ? (
         <div className="lb-card-muted">正在读取指标…</div>
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div className="lb-stack">
           <Card>
             <div className="lb-windowrow">
               <div>
                 <strong>{data.summary}</strong>
                 <div className="lb-card-muted">读数日期 {data.today}</div>
               </div>
-              <div style={{ display: 'flex', gap: 8 }}>
+              <div className="lb-row">
                 <button className="lb-btn" onClick={() => setCreating(true)}>
                   新建指标
                 </button>
@@ -70,19 +70,10 @@ export function MetricsPage() {
               {data.groups.map((group) => {
                 const expanded = !collapsed.has(group.name)
                 return (
-                  <div key={group.name} style={{ marginBottom: 8 }}>
+                  <div key={group.name} className="lb-mb-2">
                     <button
                       type="button"
-                      className="lb-windowrow"
-                      style={{
-                        width: '100%',
-                        background: 'transparent',
-                        border: 'none',
-                        color: 'inherit',
-                        font: 'inherit',
-                        cursor: 'pointer',
-                        padding: '8px 0',
-                      }}
+                      className="lb-windowrow lb-list-toggle"
                       onClick={() => toggle(group.name)}
                     >
                       <strong>
@@ -95,19 +86,15 @@ export function MetricsPage() {
                       group.items.map((item) => (
                         <div
                           key={`${item.sourceKey}:${item.metricKey ?? ''}`}
-                          className="lb-windowrow"
-                          style={{ padding: '6px 0 6px 20px' }}
+                          className="lb-windowrow lb-metric-row"
                         >
-                          <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+                          <div className="lb-row">
                             <span
-                              style={{
-                                width: 6,
-                                height: 6,
-                                borderRadius: 3,
-                                background: item.hasData
-                                  ? 'var(--primary)'
-                                  : 'var(--outline-variant)',
-                              }}
+                              className={
+                                item.hasData
+                                  ? 'lb-metric-dot lb-metric-dot-on'
+                                  : 'lb-metric-dot'
+                              }
                             />
                             <div>
                               <div>{item.displayName}</div>
@@ -117,10 +104,7 @@ export function MetricsPage() {
                               </div>
                             </div>
                           </div>
-                          <span
-                            style={{ fontWeight: item.hasData ? 600 : 400 }}
-                            className={item.hasData ? undefined : 'lb-card-muted'}
-                          >
+                          <span className={item.hasData ? 'lb-text-strong' : 'lb-card-muted'}>
                             {item.valueText}
                           </span>
                         </div>

@@ -2,6 +2,7 @@ package com.lifeboard.app
 
 import android.annotation.SuppressLint
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -65,10 +66,10 @@ import kotlinx.serialization.json.buildJsonObject
  * 那要多引一份 `androidx.webkit`；这里只有「从 assets 读静态文件」一件事，
  * 二十行拦截就能做完，MIME 还能与桌面壳共用 [WebAssetPath] 的同一张表。
  *
- * ## 开关
+ * ## 入口
  *
- * `ui_shell` 偏好（默认 `web`）。[MainActivity] 启动时读取：选 Web 才转跳本
- * Activity，选 Compose 则完全不装配 Web 壳。设置页可切，下次启动生效。
+ * 本 Activity 是唯一的界面入口（launcher）。Compose 回滚壳已删除，
+ * 不再有 `ui_shell` 偏好或启动转跳。
  */
 class WebShellActivity : ComponentActivity() {
 
@@ -135,6 +136,48 @@ class WebShellActivity : ComponentActivity() {
             callback?.invoke(uri)
         }
 
+    /** 扫码结果回调；成功/失败/取消三态由 resultCode 区分（见 BarcodeScanActivity） */
+    private var pendingScanCallback: ((String?) -> Unit)? = null
+    private var pendingScanError: ((Throwable) -> Unit)? = null
+
+    private val scanBarcode =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val onResult = pendingScanCallback
+            val onError = pendingScanError
+            pendingScanCallback = null
+            pendingScanError = null
+            when (result.resultCode) {
+                Activity.RESULT_OK -> onResult?.invoke(
+                    result.data?.getStringExtra(BarcodeScanActivity.EXTRA_RESULT),
+                )
+
+                BarcodeScanActivity.RESULT_ERROR -> onError?.invoke(
+                    AndroidBarcodeScanner.errorOf(
+                        result.data?.getStringExtra(BarcodeScanActivity.EXTRA_ERROR_CODE),
+                    ),
+                )
+
+                // 返回键 / 用户主动取消：不算错误
+                else -> onResult?.invoke(null)
+            }
+        }
+
+    /** 桥方法 `barcode.scan` 的入口：拉起扫码页，回调由上面的 launcher 接 */
+    private fun launchBarcodeScan(
+        continuous: Boolean,
+        onResult: (String?) -> Unit,
+        onError: (Throwable) -> Unit,
+    ) {
+        // 桥调用已在 IO 线程，启动 Activity 必须回主线程
+        runOnUiThread {
+            pendingScanCallback = onResult
+            pendingScanError = onError
+            val intent = Intent(this, BarcodeScanActivity::class.java)
+                .putExtra(BarcodeScanActivity.EXTRA_CONTINUOUS, continuous)
+            scanBarcode.launch(intent)
+        }
+    }
+
     /** 通知权限申请结果；系统会写回权限表，这里无需额外处理（M9） */
     private val requestNotification =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -142,8 +185,6 @@ class WebShellActivity : ComponentActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // M10：记录本次进程实际运行的壳，供通知 PendingIntent 选择目标 Activity
-        ActiveShell.kind = ActiveShell.WEB
 
         // Android 13+ 不运行时申请的话所有提醒都发不出去，而界面上看起来一切正常。
         // Web 壳同样要申请：它与 Compose 壳共用同一套提醒链路（M9）
@@ -172,13 +213,23 @@ class WebShellActivity : ComponentActivity() {
         val webBackend = PluginWebRuntime.backend(this, deps.plugins)
         // 默认 Rust 核心（Phase 8.6）。应用启动时已尝试过一次；这里调用是幂等的，
         // 显式 `ui_core=kotlin` 或核心启动失败时自动回落 Kotlin 桥。
-        // 放 IO 线程：首次建库或等 Application 那次启动释放锁都可能耗时（D.4）
-        lifecycleScope.launch(Dispatchers.IO) {
-            val enabled = runCatching {
-                UiCorePreference.isRust(deps.settings) &&
+        // 用户明确选择 Kotlin 时不启动/等待 Rust，保持原桥立即可用；否则放 IO 线程，
+        // 首次建库或等 Application 那次启动释放锁都可能耗时（D.4）。
+        val rustRequested = runCatching { UiCorePreference.isRust(deps.settings) }
+            .getOrDefault(true)
+        if (!rustRequested) {
+            rustCoreEnabled.complete(false)
+        } else {
+            lifecycleScope.launch(Dispatchers.IO) {
+                val enabled = try {
                     RustCoreRuntime.ensureStarted(this@WebShellActivity, deps)
-            }.getOrDefault(false)
-            rustCoreEnabled.complete(enabled)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    false
+                }
+                rustCoreEnabled.complete(enabled)
+            }
         }
         // 插件通知（`plugin:<id>`）点击后直达详情页（M9）。与 Compose 壳注册
         // 的是同一个契约方法；「打开哪个页面」仍由这个回调决定
@@ -187,6 +238,9 @@ class WebShellActivity : ComponentActivity() {
         }
         // 冷启动时通知带来的 payload：onCreate 之后没有 onNewIntent，必须这里读
         handleNotificationIntent(intent)
+        // 扫码（QCBookLog）：界面层持有 launcher，桥方法与 js 插件共用同一实现
+        val barcodeScanner = AndroidBarcodeScanner(::launchBarcodeScan)
+        BarcodeScannerRegistry.bind(barcodeScanner)
         val services = ApplicationServices(
             settings = deps.settings,
             info = deps.appInfo,
@@ -218,6 +272,8 @@ class WebShellActivity : ComponentActivity() {
             remind = deps.remind,
             // IPC 双通道自检（1.2）：Web 调试页与 Compose 调试页共用同一份动作
             ipcDebug = AndroidIpcDebugBackend(this),
+            // 扫码（QCBookLog M1）：由 Activity 的 launcher 承载结果回调
+            barcodeScanner = barcodeScanner,
         )
         val proxy = PluginProxyServer(webBackend, proxyStore)
         bridge = ApplicationBridge(services, proxy = proxy)
@@ -400,6 +456,9 @@ class WebShellActivity : ComponentActivity() {
     }
 
     private fun injectCapabilities(view: WebView?) {
+        // 能力快照不是授权，但权限/集成状态仍不应注入外部顶层页面。
+        // 首屏 onPageStarted 已标记可信；onPageFinished 负责覆盖注入竞态。
+        if (!documentTrusted) return
         val snapshot = capabilitiesJson ?: return
         val literal = BridgeJson.encodeToString(String.serializer(), snapshot)
         view?.evaluateJavascript("window.__lifeboardCapabilities = $literal;", null)
@@ -413,6 +472,9 @@ class WebShellActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        // 扫码依赖本 Activity 的 launcher，界面销毁后必须解绑，
+        // 否则插件在后台调 ctx.barcode.scan 会命中一个已失效的 launcher
+        BarcodeScannerRegistry.bind(null)
         // 桥的放行材料先作废，再停代理与销毁 WebView
         bridgeToken = null
         documentTrusted = false
@@ -443,16 +505,19 @@ class WebShellActivity : ComponentActivity() {
      * 不可信时**直接丢弃、不回包**（D.1）：回包只能经主 frame 的
      * `__lifeboardResolve(id)` 送达，而主页面 id 是递增序号，越权方猜中 id 就能
      * 借「拒绝回包」让主页面的在途调用失败。合法主页面总是带对令牌，不受影响。
+     * 已放行调用也会在异步完成后再次校验同一令牌，防止旧文档结果落到新页面的同 id。
      */
     private inner class JsBridge {
 
         @JavascriptInterface
         fun call(token: String?, id: String, method: String, paramsJson: String?) {
             val application = bridge ?: return
+            val expectedToken = bridgeToken
+            val trustedDocument = documentTrusted
             val allowed = BridgeAccessGuard.accepts(
                 provided = token,
-                expected = bridgeToken,
-                trustedDocument = documentTrusted,
+                expected = expectedToken,
+                trustedDocument = trustedDocument,
             )
             if (!allowed) {
                 // 只记方法名，不记参数与令牌，避免日志泄露
@@ -477,9 +542,9 @@ class WebShellActivity : ComponentActivity() {
                         application.handle(method, parseParams(paramsJson))
                     }
                 }
-                // 回包 evaluateJavascript 必须在主线程
+                // 回包 evaluateJavascript 必须在主线程；若期间发生导航，丢弃旧页面结果
                 withContext(Dispatchers.Main) {
-                    deliver(id, response)
+                    deliver(id, response, expectedToken)
                 }
             }
         }
@@ -489,15 +554,27 @@ class WebShellActivity : ComponentActivity() {
          *
          * 跑在 WebView 的 JavaBridge 线程，不是主线程，算一次即可；
          * 有缓存就直接返回，保证页面首屏读到的与注入值一致。
+         * 与其他桥方法一样要求主页面令牌（D.5）：快照虽不含业务权限，但会暴露
+         * 监听、无障碍等宿主能力状态，不应让插件 iframe / 外站页面读到。未授权
+         * 返回 null，不抛 JS 异常，前端回落到页面加载前注入的静态快照。
          */
         @JavascriptInterface
-        fun capabilities(): String {
+        fun capabilities(token: String?): String? {
+            val allowed = BridgeAccessGuard.accepts(
+                provided = token,
+                expected = bridgeToken,
+                trustedDocument = documentTrusted,
+            )
+            if (!allowed) return null
             capabilitiesJson?.let { return it }
             val snapshot = AndroidCapabilities.snapshotJson(
                 this@WebShellActivity,
                 BuildConfig.VERSION_NAME,
             )
-            capabilitiesJson = snapshot
+            // 导航后旧文档晚到的读取不能把新页面的缓存写坏：只在校验仍通过时缓存
+            if (BridgeAccessGuard.accepts(token, bridgeToken, documentTrusted)) {
+                capabilitiesJson = snapshot
+            }
             return snapshot
         }
 
@@ -507,7 +584,9 @@ class WebShellActivity : ComponentActivity() {
         }
 
         /** 用 JSON 字符串字面量拼 JS，避免引号/换行把脚本拼坏 */
-        private fun deliver(id: String, response: String) {
+        private fun deliver(id: String, response: String, expectedToken: String?) {
+            // 主线程执行时导航回调也在主线程，校验与 evaluateJavascript 之间不会被插入。
+            if (!documentTrusted || expectedToken.isNullOrBlank() || bridgeToken != expectedToken) return
             val view = webView ?: return
             val idLiteral = BridgeJson.encodeToString(String.serializer(), id)
             val responseLiteral = BridgeJson.encodeToString(String.serializer(), response)
@@ -565,6 +644,7 @@ class WebShellActivity : ComponentActivity() {
                 // onPageStarted 时文档可能尚未创建，那次注入会丢；这里对同一令牌补注一次
                 // （evaluateJavascript 只作用于主 frame，插件 iframe 拿不到）
                 injectBridgeToken(view)
+                injectCapabilities(view)
                 pageReady = true
                 flushPendingRoute()
             }
@@ -644,6 +724,9 @@ class WebShellActivity : ComponentActivity() {
             "panel.sourceHealth.open",
             "log.export",
             "app.ipc.debug",
+            // 扫码（QCBookLog M1）需要拉起 Activity 并等回调，属平台能力；
+            // Rust Core 补上相机桥之前固定走 Kotlin，否则默认 Rust 模式下扫码会 404
+            "barcode.scan",
             // 「app.tasks」已不再回退：Rust Core 侧已有真实任务表（插件回补等），
             // 继续走 Kotlin 会让任务环永远读不到这些任务。
         )
@@ -672,8 +755,12 @@ class WebShellActivity : ComponentActivity() {
         /** 只认 `https://appassets.lifeboard.local/index.html`（忽略 query 与 hash） */
         fun isEntryUrl(url: String?): Boolean {
             if (url == null) return false
-            val uri = Uri.parse(url)
-            return uri.scheme == "https" && uri.host == HOST && uri.path == ENTRY_PATH
+            val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return false
+            return uri.scheme == "https" &&
+                uri.host == HOST &&
+                uri.port == -1 &&
+                uri.userInfo == null &&
+                uri.path == ENTRY_PATH
         }
     }
 }

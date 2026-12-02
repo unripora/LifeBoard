@@ -8,8 +8,12 @@
 export type ThemeMode = 'SYSTEM' | 'LIGHT' | 'DARK'
 export type ColorPaletteName = 'STARRY_NIGHT' | 'WATER_LILIES' | 'SUNRISE'
 
-export interface AppInfoDto {
-  packageId: string
+/** `barcode.scan` 的结果；用户取消时 code 为 null */
+export interface BarcodeScanResultDto {
+  code: string | null
+}
+
+export interface AppInfoDto {  packageId: string
   versionName: string
   appLabel: string
   buildNumber: number
@@ -1132,6 +1136,12 @@ export interface BridgeMethods {
   }
   /** IPC 双通道自检（1.2）：action 取 status / write / queue */
   'app.ipc.debug': { params: { action?: string }; result: IpcDebugDto }
+  /**
+   * 扫码（QCBookLog M1）：打开平台扫码界面。
+   * 连续模式下命中后不关闭，完成时返回最后一个码；取消时 code 为 null。
+   * 权限被拒时宿主抛错，错误信息以 PERMISSION_DENIED: 开头。
+   */
+  'barcode.scan': { params: { continuous?: boolean }; result: BarcodeScanResultDto }
 }
 
 export type BridgeMethod = keyof BridgeMethods

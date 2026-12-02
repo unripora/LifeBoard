@@ -81,5 +81,18 @@ export function App() {
     return () => query.removeEventListener('change', onChange)
   }, [mode])
 
+  // 自定义样式写坏界面时的逃生通道：清空后立即恢复默认外观。
+  // 用快捷键而不是设置页按钮，避免样式把入口一起藏掉后无从操作。
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if (!event.ctrlKey || !event.altKey || !event.shiftKey) return
+      if (event.key.toLowerCase() !== 'r') return
+      event.preventDefault()
+      useAppearance.getState().setCustomCss('')
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
   return <RouterProvider router={router} />
 }

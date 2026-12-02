@@ -4,9 +4,16 @@ import com.lifeboard.shared.platform.PluginSummary
 import com.lifeboard.shared.platform.PluginWebFetchRequest
 import com.lifeboard.shared.plugin.js.JsPluginManifest
 import com.lifeboard.shared.service.FakePluginHost
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
@@ -228,6 +235,44 @@ class SharedPluginWebBackendTest {
             assertEquals(200, result.status)
             assertEquals("ok-body", result.body)
         } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `清数据期间返回的旧请求不能恢复旧 Cookie`() = runBlocking {
+        val server = MockWebServer()
+        val requestStarted = CountDownLatch(1)
+        val releaseResponse = CountDownLatch(1)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.path == "/old") {
+                    requestStarted.countDown()
+                    check(releaseResponse.await(5, TimeUnit.SECONDS)) { "旧请求未被释放" }
+                    return MockResponse().setHeader("Set-Cookie", "sid=stale; Path=/")
+                }
+                return MockResponse()
+            }
+        }
+        server.start()
+        try {
+            val backend = backendFor(listOf("localhost"))
+            val baseUrl = "http://localhost:${server.port}"
+            val oldRequest = async(Dispatchers.IO) {
+                backend.fetch("com.demo.web", PluginWebFetchRequest(url = "$baseUrl/old"))
+            }
+            assertTrue(withContext(Dispatchers.IO) { requestStarted.await(5, TimeUnit.SECONDS) })
+
+            backend.clearPlugin("com.demo.web")
+            releaseResponse.countDown()
+            assertTrue(oldRequest.await().ok)
+            assertTrue(backend.fetch("com.demo.web", PluginWebFetchRequest(url = "$baseUrl/new")).ok)
+
+            assertNotNull(server.takeRequest(5, TimeUnit.SECONDS))
+            val freshRequest = assertNotNull(server.takeRequest(5, TimeUnit.SECONDS))
+            assertNull(freshRequest.getHeader("Cookie"), "清数据前的在途请求不能恢复旧登录态")
+        } finally {
+            releaseResponse.countDown()
             server.shutdown()
         }
     }

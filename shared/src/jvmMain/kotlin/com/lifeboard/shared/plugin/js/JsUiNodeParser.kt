@@ -263,7 +263,7 @@ internal object JsUiNodeParser {
             "keyValue" -> KeyValueNode(entries = JsNodePayloadParser.run { o.optJSONArray("entries").toKeyValues() })
 
             // ---- 交互 ----
-            "button" -> o.optMachineString("actionId")?.let { actionId ->
+            "button" -> {
                 val payload = o.optStringOrNull("payload")?.let { p ->
                     if (p.utf8Size() > JsTypeConverter.MAX_INTERACTION_PAYLOAD_BYTES) {
                         AppLogger.warn("按钮 payload 超过 ${JsTypeConverter.MAX_INTERACTION_PAYLOAD_BYTES} 字节，已丢弃该按钮")
@@ -273,12 +273,12 @@ internal object JsUiNodeParser {
                 }
                 ButtonNode(
                     label = o.optString("label"),
-                    actionId = actionId,
+                    actionId = o.optMachineString("actionId")?.takeIf { it.isNotBlank() },
                     primary = o.optBoolean("primary", false),
                     enabled = o.optBoolean("enabled", true),
                     payload = payload,
                 )
-            } ?: UnsupportedNode(type = "button:actionId 非法", id = id)
+            }
             "input" -> o.optMachineString("actionId")?.takeIf { it.isNotBlank() }?.let { actionId ->
                 InputNode(
                     actionId = actionId,
