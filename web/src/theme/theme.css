@@ -22,68 +22,8 @@
   --space-6: 32px;
 }
 
-/* ---------- 星月夜 · 浅色 ---------- */
-:root[data-theme="light"][data-palette="STARRY_NIGHT"] {
-  --primary: #2d5da1;
-  --on-primary: #ffffff;
-  --primary-container: #dce6fa;
-  --on-primary-container: #0f2c59;
-  --secondary: #489fb5;
-  --on-secondary: #ffffff;
-  --secondary-container: #d3eaf0;
-  --on-secondary-container: #0f2c59;
-  --tertiary: #7a4e2b;
-  --background: #f5f7fa;
-  --chart-1: var(--primary);
-  --chart-2: #489fb5;
-  --chart-3: #7a4e2b;
-  --chart-4: #b3261e;
-  --chart-5: #6c5cae;
-  --on-background: #0f2c59;
-  --surface: #ffffff;
-  --on-surface: #0f2c59;
-  --surface-variant: #edf1f7;
-  --on-surface-variant: #4a6585;
-  --outline: #e2e8f0;
-  --outline-variant: #edf1f7;
-  --error: #b3261e;
-  --on-error: #ffffff;
-  --error-container: #f9dedc;
-  --on-error-container: #410e0b;
-}
-
-/* ---------- 星月夜 · 深色 ---------- */
-:root[data-theme="dark"][data-palette="STARRY_NIGHT"] {
-  --primary: #489fb5;
-  --on-primary: #0f1b33;
-  --primary-container: #1f3a52;
-  --on-primary-container: #c8e6ee;
-  --secondary: #8fb8c9;
-  --on-secondary: #0f1b33;
-  --secondary-container: #24384a;
-  --on-secondary-container: #d6e8ef;
-  --tertiary: #e0b589;
-  --background: #0f1b33;
-  --chart-1: var(--primary);
-  --chart-2: #8fb8c9;
-  --chart-3: #e0b589;
-  --chart-4: #f2b8b5;
-  --chart-5: #9a8fd8;
-  --on-background: #e0e8f5;
-  --surface: #1a2b4a;
-  --on-surface: #e0e8f5;
-  --surface-variant: #243550;
-  --on-surface-variant: #94a7c2;
-  --outline: #334155;
-  --outline-variant: #243550;
-  --error: #f2b8b5;
-  --on-error: #601410;
-  --error-container: #8c1d18;
-  --on-error-container: #f9dedc;
-}
-
-/* ---------- 睡莲 · 浅色 ---------- */
-:root[data-theme="light"][data-palette="WATER_LILIES"] {
+/* ---------- 默认配色 · 浅色 ---------- */
+:root[data-theme="light"] {
   --primary: #70824a;
   --on-primary: #ffffff;
   --primary-container: #e6ebd9;
@@ -94,11 +34,6 @@
   --on-secondary-container: #3a3128;
   --tertiary: #9a6b7e;
   --background: #f0f4f2;
-  --chart-1: var(--primary);
-  --chart-2: #9a6b7e;
-  --chart-3: #9a8b7a;
-  --chart-4: #b3261e;
-  --chart-5: #6f8f8a;
   --on-background: #2e4a22;
   --surface: #faf7f0;
   --on-surface: #2e4a22;
@@ -110,10 +45,15 @@
   --on-error: #ffffff;
   --error-container: #f9dedc;
   --on-error-container: #410e0b;
+  --chart-1: var(--primary);
+  --chart-2: #9a6b7e;
+  --chart-3: #9a8b7a;
+  --chart-4: #b3261e;
+  --chart-5: #6f8f8a;
 }
 
-/* ---------- 睡莲 · 深色 ---------- */
-:root[data-theme="dark"][data-palette="WATER_LILIES"] {
+/* ---------- 默认配色 · 深色 ---------- */
+:root[data-theme="dark"] {
   --primary: #b4c8b0;
   --on-primary: #1a201c;
   --primary-container: #3a4a35;
@@ -124,11 +64,6 @@
   --on-secondary-container: #e8e0d4;
   --tertiary: #d9cce8;
   --background: #1a201c;
-  --chart-1: var(--primary);
-  --chart-2: #d9cce8;
-  --chart-3: #c2b8a8;
-  --chart-4: #f2b8b5;
-  --chart-5: #8fa8b8;
   --on-background: #e8e4da;
   --surface: #242c27;
   --on-surface: #e8e4da;
@@ -140,66 +75,11 @@
   --on-error: #601410;
   --error-container: #8c1d18;
   --on-error-container: #f9dedc;
-}
-
-/* ---------- 日出印象 · 浅色 ---------- */
-:root[data-theme="light"][data-palette="SUNRISE"] {
-  --primary: #e26d5c;
-  --on-primary: #ffffff;
-  --primary-container: #fbe0db;
-  --on-primary-container: #3d231e;
-  --secondary: #5c6d7b;
-  --on-secondary: #ffffff;
-  --secondary-container: #e2e8ed;
-  --on-secondary-container: #232b33;
-  --tertiary: #82917d;
-  --background: #f2eee9;
   --chart-1: var(--primary);
-  --chart-2: #5c6d7b;
-  --chart-3: #82917d;
-  --chart-4: #b3261e;
-  --chart-5: #a37acc;
-  --on-background: #3d4a5a;
-  --surface: #fffbf7;
-  --on-surface: #3d4a5a;
-  --surface-variant: #ede7e0;
-  --on-surface-variant: #7a8694;
-  --outline: #e3ddd5;
-  --outline-variant: #ede7e0;
-  --error: #b3261e;
-  --on-error: #ffffff;
-  --error-container: #f9dedc;
-  --on-error-container: #410e0b;
-}
-
-/* ---------- 日出印象 · 深色 ---------- */
-:root[data-theme="dark"][data-palette="SUNRISE"] {
-  --primary: #f0c27b;
-  --on-primary: #1e252d;
-  --primary-container: #5e4a2a;
-  --on-primary-container: #f8e4c4;
-  --secondary: #9ba8b4;
-  --on-secondary: #1e252d;
-  --secondary-container: #3a424b;
-  --on-secondary-container: #d8dfe6;
-  --tertiary: #a8baa2;
-  --background: #1e252d;
-  --chart-1: var(--primary);
-  --chart-2: #9ba8b4;
-  --chart-3: #a8baa2;
+  --chart-2: #d9cce8;
+  --chart-3: #c2b8a8;
   --chart-4: #f2b8b5;
-  --chart-5: #d7a8d0;
-  --on-background: #e0d8cc;
-  --surface: #2a3139;
-  --on-surface: #e0d8cc;
-  --surface-variant: #353d46;
-  --on-surface-variant: #949aa2;
-  --outline: #424b54;
-  --outline-variant: #353d46;
-  --error: #f2b8b5;
-  --on-error: #601410;
-  --error-container: #8c1d18;
-  --on-error-container: #f9dedc;
+  --chart-5: #8fa8b8;
 }
 
 * {
@@ -2412,6 +2292,7 @@ body {
 
 /* ── M7：插件 iframe 容器 ─────────────────────────────────────── */
 .lb-frame {
+  position: relative;
   display: flex;
   flex-direction: column;
   border: 1px solid var(--outline-variant);
@@ -2432,6 +2313,51 @@ body {
   border-top: 1px solid var(--outline-variant);
   color: var(--error, #b3261e);
   font-size: 12px;
+}
+
+/* 扫码等需要宿主同意的请求：贴底浮在 iframe 上，不改变卡片高度 */
+.lb-frame-confirm {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  left: 8px;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--outline);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+}
+
+.lb-frame-confirm-text {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.lb-frame-confirm-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.lb-frame-confirm-hint {
+  color: var(--on-surface-variant);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.lb-frame-confirm-actions {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-left: auto;
 }
 
 /* ── M7b：本地代理端口与插件白名单 ───────────────────────────── */
@@ -2902,4 +2828,41 @@ body {
   border-radius: 3px;
   background: var(--primary);
   opacity: 0.75;
+}
+
+/* ───────── 自定义配色编辑器 ───────── */
+.lb-palette-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 10px;
+}
+
+.lb-palette-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--on-surface-variant);
+  font-size: 12px;
+}
+
+.lb-palette-input {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.lb-palette-input input[type='color'] {
+  width: 38px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--outline);
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.lb-palette-input code {
+  color: var(--on-surface);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
 }

@@ -35,6 +35,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use trust::PluginTrustStore;
+use web::PluginCookieJars;
 use worker::RuntimeWorker;
 
 /// 一个可加载的已信任插件快照。
@@ -101,6 +102,8 @@ pub struct PluginRegistry {
     workers: Mutex<HashMap<String, Arc<RuntimeWorker>>>,
     staged: Mutex<Option<StagedConflict>>,
     sessions: Arc<session::SessionHub>,
+    /// 按插件隔离的 Cookie 会话：网页入口与本地代理共用同一份。
+    cookies: Arc<PluginCookieJars>,
     /// 插件调用器（装配后注入，弱引用避免 registry ↔ invoker 强循环）。
     ///
     /// `ctx.backfill` 需要它逐日调 `fetch`；由 `core_host` 在装配时把
@@ -125,6 +128,7 @@ impl PluginRegistry {
             workers: Mutex::new(HashMap::new()),
             staged: Mutex::new(None),
             sessions: session::SessionHub::new(weak.clone()),
+            cookies: Arc::new(PluginCookieJars::new()),
             invoker: Mutex::new(None),
         })
     }
@@ -147,6 +151,11 @@ impl PluginRegistry {
     /// 插件会话中心：详情页绑定求值与 `ctx.session.emit` 的落点。
     pub fn sessions(&self) -> Arc<session::SessionHub> {
         self.sessions.clone()
+    }
+
+    /// 插件 Cookie 会话：网页入口与本地代理共用同一份，按插件隔离。
+    pub fn cookies(&self) -> Arc<PluginCookieJars> {
+        self.cookies.clone()
     }
 
     pub fn db(&self) -> &Arc<Db> {
@@ -200,6 +209,16 @@ impl PluginRegistry {
         self.installed()
             .into_iter()
             .find(|item| item.plugin_id == plugin_id)
+    }
+
+    /// 已加载且仍被信任的插件。
+    ///
+    /// 撤销信任后插件仍留在 `installed` 里供管理页展示，但网页入口与网络能力
+    /// 不能继续使用它：这些路径一律走这里，管理路径继续用 [`Self::find`]。
+    pub fn find_trusted(&self, plugin_id: &str) -> Option<LoadedPlugin> {
+        self.installed()
+            .into_iter()
+            .find(|item| item.plugin_id == plugin_id && item.trusted)
     }
 
     /// 取（必要时创建）插件运行时。

@@ -74,8 +74,7 @@ export function App() {
     if (mode !== 'SYSTEM') return
     const query = window.matchMedia('(prefers-color-scheme: dark)')
     const onChange = () => {
-      const palette = useAppearance.getState().palette
-      applyAppearance('SYSTEM', palette)
+      applyAppearance('SYSTEM')
     }
     query.addEventListener('change', onChange)
     return () => query.removeEventListener('change', onChange)

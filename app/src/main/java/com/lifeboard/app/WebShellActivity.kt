@@ -29,6 +29,7 @@ import com.lifeboard.app.platform.AndroidTextFileExporter
 import com.lifeboard.app.platform.BridgeAccessGuard
 import com.lifeboard.app.rust.PluginWebRuntime
 import com.lifeboard.app.rust.RustCoreRuntime
+import com.lifeboard.app.rust.RustPlatformSync
 import com.lifeboard.server.platform.AndroidNotifier
 import com.lifeboard.server.platform.AndroidIpcDebugBackend
 import com.lifeboard.server.platform.AndroidPlatformDependencies
@@ -36,6 +37,7 @@ import com.lifeboard.shared.bridge.ApplicationBridge
 import com.lifeboard.shared.bridge.BridgeContract
 import com.lifeboard.shared.bridge.BridgeJson
 import com.lifeboard.shared.log.AppLogger
+import com.lifeboard.shared.platform.BarcodeScanException
 import com.lifeboard.shared.platform.FilePicker
 import com.lifeboard.shared.proxy.PluginProxyServer
 import com.lifeboard.shared.service.ApplicationServices
@@ -140,12 +142,23 @@ class WebShellActivity : ComponentActivity() {
     private var pendingScanCallback: ((String?) -> Unit)? = null
     private var pendingScanError: ((Throwable) -> Unit)? = null
 
+    /**
+     * 是否已拉起扫码页。
+     *
+     * `ActivityResultLauncher` 只挂一组结果回调：并发调用时后一次会覆盖前一次的回调，
+     * 先返回的结果落到错误的请求上，前一次则永远悬挂。所以同一时刻只放行一个扫码请求，
+     * 其余立即以 [BarcodeScanException.BUSY] 失败，而不是排队干等。
+     */
+    @Volatile
+    private var scanActive = false
+
     private val scanBarcode =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             val onResult = pendingScanCallback
             val onError = pendingScanError
             pendingScanCallback = null
             pendingScanError = null
+            scanActive = false
             when (result.resultCode) {
                 Activity.RESULT_OK -> onResult?.invoke(
                     result.data?.getStringExtra(BarcodeScanActivity.EXTRA_RESULT),
@@ -170,11 +183,41 @@ class WebShellActivity : ComponentActivity() {
     ) {
         // 桥调用已在 IO 线程，启动 Activity 必须回主线程
         runOnUiThread {
+            if (scanActive) {
+                onError(
+                    BarcodeScanException(
+                        BarcodeScanException.BUSY,
+                        "扫码界面已打开，请先完成当前扫码",
+                    ),
+                )
+                return@runOnUiThread
+            }
             pendingScanCallback = onResult
             pendingScanError = onError
+            scanActive = true
             val intent = Intent(this, BarcodeScanActivity::class.java)
                 .putExtra(BarcodeScanActivity.EXTRA_CONTINUOUS, continuous)
-            scanBarcode.launch(intent)
+            try {
+                scanBarcode.launch(intent)
+            } catch (t: Throwable) {
+                // Activity 未处于可启动状态时 launcher 会抛；不复位状态会让后续扫码永久被判「扫码中」
+                pendingScanCallback = null
+                pendingScanError = null
+                scanActive = false
+                onError(t)
+            }
+        }
+    }
+
+    /**
+     * 调用方协程取消：摘掉回调即可。
+     *
+     * 扫码页可能已经打开，[scanActive] 保持到它真的返回结果，避免取消后立刻再拉起第二个扫码页。
+     */
+    private fun cancelBarcodeScan() {
+        runOnUiThread {
+            pendingScanCallback = null
+            pendingScanError = null
         }
     }
 
@@ -239,7 +282,7 @@ class WebShellActivity : ComponentActivity() {
         // 冷启动时通知带来的 payload：onCreate 之后没有 onNewIntent，必须这里读
         handleNotificationIntent(intent)
         // 扫码（QCBookLog）：界面层持有 launcher，桥方法与 js 插件共用同一实现
-        val barcodeScanner = AndroidBarcodeScanner(::launchBarcodeScan)
+        val barcodeScanner = AndroidBarcodeScanner(::launchBarcodeScan, ::cancelBarcodeScan)
         BarcodeScannerRegistry.bind(barcodeScanner)
         val services = ApplicationServices(
             settings = deps.settings,
@@ -438,6 +481,9 @@ class WebShellActivity : ComponentActivity() {
         super.onResume()
         // 只有界面可见时才允许插件安装弹系统选择器
         RustCoreRuntime.bindFilePicker(filePickerRef)
+        // 回到本界面说明扫码页已经结束；没有待处理回调时复位「扫码中」，
+        // 避免扫码页异常退出后扫码入口永久不可用
+        if (pendingScanCallback == null && pendingScanError == null) scanActive = false
         webView?.onResume()
         // 从系统设置授权回来时重算并覆盖注入值（D10：返回后刷新快照）
         refreshCapabilities()
@@ -475,6 +521,10 @@ class WebShellActivity : ComponentActivity() {
         // 扫码依赖本 Activity 的 launcher，界面销毁后必须解绑，
         // 否则插件在后台调 ctx.barcode.scan 会命中一个已失效的 launcher
         BarcodeScannerRegistry.bind(null)
+        // 挂起的回调随界面一起作废：留着它们会让已取消的调用在销毁后才"成功"
+        pendingScanCallback = null
+        pendingScanError = null
+        scanActive = false
         // 桥的放行材料先作废，再停代理与销毁 WebView
         bridgeToken = null
         documentTrusted = false
@@ -537,7 +587,17 @@ class WebShellActivity : ComponentActivity() {
                         method !in KOTLIN_FALLBACK_METHODS &&
                         rustCoreEnabled.await()
                     if (useRust) {
-                        RustCoreRuntime.call(method, paramsJson) ?: CORE_UNAVAILABLE_RESPONSE
+                        val response =
+                            RustCoreRuntime.call(method, paramsJson) ?: CORE_UNAVAILABLE_RESPONSE
+                        // Rust 只管业务数据；提醒闹钟与无障碍规则缓存属于 Android 平台状态，
+                        // 写入成功后必须在这里补一次联动，否则新任务不会有提醒、规则改了不生效（R1/R2）
+                        RustPlatformSync.afterMutation(
+                            this@WebShellActivity,
+                            method,
+                            paramsJson,
+                            response,
+                        )
+                        response
                     } else {
                         application.handle(method, parseParams(paramsJson))
                     }

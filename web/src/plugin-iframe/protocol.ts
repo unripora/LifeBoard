@@ -18,7 +18,9 @@ export const ALLOWED_FRAME_METHODS = [
   'plugin.action',
   'plugin.session.submit',
   'http.fetch',
-  // 扫码需要用户主动操作且不读写宿主状态，可以开放给插件页
+  // 扫码本身不读写宿主状态，仍开放给插件页；真正生效的约束是宿主侧确认：
+  // PluginFrame 收到本方法后先弹确认条，用户点「允许扫码」才调用桥。
+  // iframe 自报的「用户主动操作」不可信——插件页可以伪造一次点击。
   'barcode.scan',
 ] as const
 

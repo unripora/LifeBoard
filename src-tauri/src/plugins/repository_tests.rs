@@ -4,13 +4,18 @@
 //! 若仓库自带真实插件包，再做一次「扫描 + 信任」回归（不执行 JS）。
 
 use super::repository::PluginRepository;
+use super::web::{inline_assets, DesktopWeb};
 use super::PluginRegistry;
-use lifeboard_core::platform::plugin::{PluginHost, PluginInstallResult};
+use lifeboard_core::platform::plugin::{
+    PluginHost, PluginInstallResult, PluginWeb, PluginWebRequest,
+};
 use lifeboard_core::platform::{SecretCodec, SettingsStore};
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use zip::write::SimpleFileOptions;
 
 /// 依赖 `USERPROFILE` 的测试必须串行，避免互相覆盖临时目录。
@@ -45,6 +50,15 @@ impl SecretCodec for PlainCodec {
     fn open(&self, sealed: &[u8]) -> Result<Vec<u8>, String> {
         Ok(sealed.to_vec())
     }
+}
+
+/// 临时 HOME 下装配插件仓库（数据库 + 内存设置 + 明文编解码）。
+fn test_registry(root: &Path) -> (Arc<PluginRegistry>, PluginRepository) {
+    let db = Arc::new(lifeboard_core::db::Db::open(root.join("lifeboard.db")).unwrap());
+    let settings: Arc<dyn SettingsStore> = Arc::new(MemorySettings::default());
+    let registry = PluginRegistry::new(db, settings, Arc::new(PlainCodec));
+    let repo = PluginRepository::new(registry.clone());
+    (registry, repo)
 }
 
 fn unique_home(prefix: &str) -> PathBuf {
@@ -128,6 +142,77 @@ fn write_archive_without_entry(dir: &Path, id: &str, version: &str, version_code
     path
 }
 
+/// 带 `web/` 入口与相对资源的包；白名单由调用方指定（本地服务测试用）。
+fn write_web_archive(dir: &Path, id: &str, allowlist: &[&str]) -> PathBuf {
+    let path = dir.join(format!("{id}.jsplugin"));
+    let file = std::fs::File::create(&path).unwrap();
+    let mut writer = zip::ZipWriter::new(file);
+    let options = SimpleFileOptions::default();
+    let manifest = serde_json::json!({
+        "schemaVersion": 1, "id": id, "name": format!("插件{id}"),
+        "version": "1.0.0", "versionCode": 1, "entry": "main.js", "apiVersion": 1,
+        "lifecycle": "onDemand", "httpAllowlist": allowlist, "metrics": []
+    });
+    writer.start_file("manifest.json", options).unwrap();
+    writer.write_all(manifest.to_string().as_bytes()).unwrap();
+    writer.start_file("main.js", options).unwrap();
+    let entry = b"export function fetch() { return { status: 'empty' }; }";
+    writer.write_all(entry).unwrap();
+    writer.start_file("web/index.html", options).unwrap();
+    let html = br#"<link rel="stylesheet" href="app.css"><script src="app.js"></script><img src="logo.png">"#;
+    writer.write_all(html).unwrap();
+    writer.start_file("web/app.css", options).unwrap();
+    writer.write_all(b"body{color:#111}").unwrap();
+    writer.start_file("web/logo.png", options).unwrap();
+    writer.write_all(&[0x89, b'P', b'N', b'G']).unwrap();
+    writer.finish().unwrap();
+    path
+}
+
+fn fetch_request(url: &str) -> PluginWebRequest {
+    PluginWebRequest {
+        url: url.to_string(), method: "GET".to_string(), headers: BTreeMap::new(),
+        body: None, timeout_ms: Some(3_000),
+    }
+}
+
+/// 本地服务：记录每个请求的 Cookie 头，首个响应下发 `Set-Cookie`。
+fn serve_cookie_echo(requests: usize) -> (u16, std::sync::mpsc::Receiver<Option<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for index in 0..requests {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut raw = Vec::new();
+            let mut buffer = [0u8; 1024];
+            while !raw.windows(4).any(|window| window == b"\r\n\r\n") {
+                match stream.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => raw.extend_from_slice(&buffer[..read]),
+                }
+            }
+            let text = String::from_utf8_lossy(&raw);
+            let cookie = text.lines().find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("cookie")
+                    .then(|| value.trim().to_string())
+            });
+            let _ = sender.send(cookie);
+            let set_cookie = if index == 0 { "Set-Cookie: sid=abc; Path=/\r\n" } else { "" };
+            let body = format!("ok{index}");
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n{set_cookie}Connection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    (port, receiver)
+}
+
 #[test]
 fn 安装到卸载全流程与摘要字段对齐() {
     let _guard = ENV_LOCK.lock().unwrap();
@@ -135,10 +220,7 @@ fn 安装到卸载全流程与摘要字段对齐() {
     let plugins_root = root.join(".lifeboard").join("js-plugins");
     let archive = write_archive(&plugins_root, "demo", "1.2.0", 12);
 
-    let db = Arc::new(lifeboard_core::db::Db::open(root.join("lifeboard.db")).unwrap());
-    let settings: Arc<dyn SettingsStore> = Arc::new(MemorySettings::default());
-    let registry = PluginRegistry::new(db, settings, Arc::new(PlainCodec));
-    let repo = PluginRepository::new(registry);
+    let (_, repo) = test_registry(&root);
 
     // 已放入包但未信任：进入 pending，refresh 不展示
     let pending = repo.pending();
@@ -205,10 +287,7 @@ fn 确认覆盖拒绝缺少入口脚本的暂存包() {
     let _installed = write_archive(&plugins_root, "demo", "1.0.0", 1);
     let incoming = write_archive(&incoming_dir, "demo", "2.0.0", 2);
 
-    let db = Arc::new(lifeboard_core::db::Db::open(root.join("lifeboard.db")).unwrap());
-    let settings: Arc<dyn SettingsStore> = Arc::new(MemorySettings::default());
-    let registry = PluginRegistry::new(db, settings, Arc::new(PlainCodec));
-    let repo = PluginRepository::new(registry);
+    let (_, repo) = test_registry(&root);
 
     match repo.install(incoming.to_string_lossy().as_ref()) {
         PluginInstallResult::Conflict { .. } => {}
@@ -251,10 +330,7 @@ fn 删除待信任包拒绝路径穿越() {
     std::fs::write(victim.join("keep.txt"), b"keep").unwrap();
     std::fs::write(root.join("Documents.x"), b"keep").unwrap();
 
-    let db = Arc::new(lifeboard_core::db::Db::open(root.join("lifeboard.db")).unwrap());
-    let settings: Arc<dyn SettingsStore> = Arc::new(MemorySettings::default());
-    let registry = PluginRegistry::new(db, settings, Arc::new(PlainCodec));
-    let repo = PluginRepository::new(registry);
+    let (_, repo) = test_registry(&root);
 
     for bad in ["..\\..\\Documents.x", "../../Documents.x", "other.jsplugin"] {
         assert!(!repo.uninstall_pending(bad), "{bad:?} 不应被删除");
@@ -298,10 +374,7 @@ fn 真实插件包可扫描并信任() {
     }
     expected.sort();
 
-    let db = Arc::new(lifeboard_core::db::Db::open(root.join("lifeboard.db")).unwrap());
-    let settings: Arc<dyn SettingsStore> = Arc::new(MemorySettings::default());
-    let registry = PluginRegistry::new(db, settings, Arc::new(PlainCodec));
-    let repo = PluginRepository::new(registry);
+    let (_, repo) = test_registry(&root);
 
     let mut pending: Vec<String> = repo
         .pending()
@@ -330,4 +403,92 @@ fn 真实插件包可扫描并信任() {
             "内容哈希签名应为大写"
         );
     }
+}
+
+/// 内联三类标签、包根入口、跳过规则、缺失资源与未知图片类型。
+#[test]
+fn 网页内联相对资源并跳过外链绝对路径与穿越引用() {
+    let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    files.insert("web/app.css".into(), b"body{}".to_vec());
+    files.insert("web/app.js".into(), b"run();".to_vec());
+    files.insert("web/logo.png".into(), vec![0x89, b'P', b'N', b'G']);
+    files.insert("web/b.bmp".into(), b"bmp".to_vec());
+    files.insert("root.css".into(), b"h1{}".to_vec());
+
+    let source = r#"<LINK REL='stylesheet' HREF='./app.css'><SCRIPT SRC="app.js"></SCRIPT><IMG SRC="logo.png">"#;
+    let inlined = inline_assets(source, "web/index.html", &files);
+    assert!(inlined.contains("<style>\nbody{}\n</style>"), "{inlined}");
+    assert!(inlined.contains("<script>\nrun();\n</script>"), "{inlined}");
+    assert!(inlined.contains("data:image/png;base64,"), "{inlined}");
+    assert!(!inlined.contains("app.css"), "{inlined}");
+
+    // 入口在包根：相对资源按包根解析；未知图片类型保留原标签
+    let root = inline_assets(r#"<link rel="stylesheet" href="root.css"><img src="web/b.bmp">"#, "index.html", &files);
+    assert!(root.contains("<style>\nh1{}\n</style>"), "{root}");
+    assert!(root.contains(r#"<img src="web/b.bmp">"#), "{root}");
+
+    // 外链、协议相对、data:、绝对路径、穿越引用与缺失文件都不动
+    let skipped = r#"<link rel="stylesheet" href="http://x/a.css"><link rel="stylesheet" href="//x/a.css"><link rel="stylesheet" href="data:text/css,x"><link rel="stylesheet" href="/a.css"><link rel="stylesheet" href="../a.css"><link rel="stylesheet" href="missing.css">"#;
+    assert_eq!(inline_assets(skipped, "web/index.html", &files), skipped);
+
+    // 畸形标签不能死循环或越界
+    for malformed in ["<img src=\"x", "<link rel=", "<script src='a'>", "<"] {
+        assert_eq!(inline_assets(malformed, "web/index.html", &files), malformed);
+    }
+}
+
+/// 撤销信任必须让网页入口与代理白名单同时失效，但管理路径仍能看到停用插件。
+#[test]
+fn 撤销信任后网页与代理白名单同时收口() {
+    let _guard = ENV_LOCK.lock().unwrap();
+    let root = unique_home("lifeboard_revoke_web");
+    let plugins_root = root.join(".lifeboard").join("js-plugins");
+    let _archive = write_web_archive(&plugins_root, "webby", &["127.0.0.1"]);
+
+    let (registry, repo) = test_registry(&root);
+    assert_eq!(repo.pending().len(), 1, "包应先进入待信任列表");
+    assert!(repo.trust("webby", &[]));
+
+    let web = DesktopWeb::new(registry.clone());
+    let page = web.page("webby").expect("已信任插件应能打开网页");
+    assert!(page.html.contains("<style>"), "{}", page.html);
+    assert!(page.html.contains("data:image/png;base64,"), "{}", page.html);
+    let proxy = crate::proxy_host::build_proxy(registry.clone());
+    assert_eq!(proxy.allowlist("webby").manifest, vec!["127.0.0.1".to_string()]);
+
+    assert!(repo.revoke_trust("webby"));
+    assert!(!registry.find("webby").unwrap().trusted, "管理路径仍应看到停用插件");
+    assert!(registry.find_trusted("webby").is_none());
+    assert!(web.page("webby").is_none(), "撤销信任后不得再打开插件网页");
+    let result = web.fetch("webby", &fetch_request("http://127.0.0.1:9/"));
+    assert_eq!(result.error.as_deref(), Some("插件未信任或未加载"));
+    assert!(proxy.allowlist("webby").manifest.is_empty(), "撤销信任后 manifest 白名单不可读");
+}
+
+/// 同一插件的后续请求要自动带 Cookie；清除后旧登录态不得保留。
+#[test]
+fn 插件网络请求保留cookie会话并在清除后失忆() {
+    let _guard = ENV_LOCK.lock().unwrap();
+    let root = unique_home("lifeboard_cookie");
+    let plugins_root = root.join(".lifeboard").join("js-plugins");
+    let _archive = write_web_archive(&plugins_root, "cookie", &["127.0.0.1"]);
+
+    let (registry, repo) = test_registry(&root);
+    assert_eq!(repo.pending().len(), 1, "包应先进入待信任列表");
+    assert!(repo.trust("cookie", &[]));
+
+    let (port, received) = serve_cookie_echo(3);
+    let web = DesktopWeb::new(registry.clone());
+    let request = fetch_request(&format!("http://127.0.0.1:{port}/"));
+
+    assert!(web.fetch("cookie", &request).ok);
+    let first = received.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(first, None, "首个请求不应带 Cookie");
+    assert!(web.fetch("cookie", &request).ok);
+    let second = received.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(second.as_deref(), Some("sid=abc"), "同插件的第二次请求应带上 Cookie");
+    registry.cookies().clear("cookie");
+    assert!(web.fetch("cookie", &request).ok);
+    let third = received.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(third, None, "clear 后旧 Cookie 不得保留");
 }

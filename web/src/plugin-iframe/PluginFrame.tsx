@@ -10,6 +10,12 @@ import {
 } from './protocol'
 import { injectFrameRuntime } from './runtime'
 
+/** 宿主侧待确认的扫码请求；iframe 只能给出 requestId 和 continuous */
+interface PendingScan {
+  requestId: string
+  continuous: boolean
+}
+
 /**
  * 插件网页容器（M7）。
  *
@@ -24,6 +30,12 @@ import { injectFrameRuntime } from './runtime'
  *
  * iframe 里只有 `window.lifeboard.call` 一种出口，宿主的白名单在
  * `protocol.ts`。`pluginId` 一律由这里覆盖，插件无法冒用别的身份。
+ *
+ * ## 扫码确认
+ *
+ * `barcode.scan` 仍在白名单里，但不会由 iframe 的调用直接落到桥上：宿主先
+ * 在本卡底部弹一条确认条，用户点「允许扫码」后才真正调用。iframe 自报的
+ * 「用户主动操作」不可信（插件完全可以伪造），同意与否只能由宿主判断。
  */
 export function PluginFrame({
   pluginId,
@@ -41,6 +53,55 @@ export function PluginFrame({
   // 避免首帧只露半张、用户以为内容被截断
   const [height, setHeight] = useState(340)
   const [error, setError] = useState<string | null>(null)
+  // 待确认的扫码请求：同一时刻最多一个
+  const [pendingScan, setPendingScan] = useState<PendingScan | null>(null)
+  const pendingScanRef = useRef<PendingScan | null>(null)
+  // 用户已同意、桥调用尚未返回时也算占用，避免连续两次扫码同时拉起相机
+  const scanningRef = useRef(false)
+  // 回包函数在 effect 里创建（要用最新的 frame 与 channel），这里留一个稳定入口
+  const replyRef = useRef<
+    (requestId: string, ok: boolean, result?: unknown, message?: string) => void
+  >(() => {})
+
+  const settlePendingScan = (message: string) => {
+    const pending = pendingScanRef.current
+    if (!pending) return
+    pendingScanRef.current = null
+    setPendingScan(null)
+    replyRef.current(pending.requestId, false, undefined, message)
+  }
+
+  const approveScan = () => {
+    const pending = pendingScanRef.current
+    if (!pending) return
+    pendingScanRef.current = null
+    setPendingScan(null)
+    scanningRef.current = true
+    // 只在这里调用桥：参数由宿主重新组装，iframe 的 params 只取 continuous
+    const params = { continuous: pending.continuous, pluginId }
+    void bridge
+      .call('barcode.scan', params as never)
+      .then((result) => replyRef.current(pending.requestId, true, result))
+      .catch((cause: unknown) => {
+        replyRef.current(
+          pending.requestId,
+          false,
+          undefined,
+          cause instanceof Error ? cause.message : String(cause),
+        )
+      })
+      .finally(() => {
+        scanningRef.current = false
+      })
+  }
+
+  const cancelScan = () => settlePendingScan('用户取消了扫码')
+
+  // 页面被整体替换后，旧页的待确认请求已无处回包：一并作废，避免留下过期的相机提示
+  useEffect(
+    () => () => settlePendingScan('插件页面已更新，扫码请求已取消'),
+    [html],
+  )
 
   const srcDoc = useMemo(() => injectFrameRuntime(html), [html])
 
@@ -58,12 +119,36 @@ export function PluginFrame({
       if (destroyed.current) return
       post({ type: 'result', requestId, ok, result, error: message })
     }
+    replyRef.current = reply
+
+    // 扫码请求先挂起等用户确认，不在这里直接调桥
+    const requestScan = (requestId: string, params: unknown) => {
+      if (pendingScanRef.current) {
+        reply(requestId, false, undefined, '已有扫码请求待确认')
+        return
+      }
+      if (scanningRef.current) {
+        reply(requestId, false, undefined, '已有扫码请求处理中')
+        return
+      }
+      const pending: PendingScan = {
+        requestId,
+        continuous: (params as { continuous?: unknown } | null)?.continuous === true,
+      }
+      pendingScanRef.current = pending
+      setPendingScan(pending)
+    }
 
     const handleCall = async (data: FrameToHostMessage) => {
       const requestId = String(data.requestId ?? '')
       const method = String(data.method ?? '')
       if (!isAllowedFrameMethod(method)) {
         reply(requestId, false, undefined, 'METHOD_NOT_ALLOWED')
+        return
+      }
+      // 扫码会拉起相机权限与扫码界面，必须经宿主确认后才落到桥上
+      if (method === 'barcode.scan') {
+        requestScan(requestId, data.params)
         return
       }
       const params = { ...(data.params as Record<string, unknown> | null), pluginId }
@@ -121,6 +206,9 @@ export function PluginFrame({
     })
 
     return () => {
+      // 待确认的扫码请求必须显式失败：组件卸载或插件切换后，iframe 不能只靠
+      // 自己的 30s 超时才拿到错误；这一步要在 destroyed 标记之前执行，回包才发得出去
+      settlePendingScan('插件已切换，扫码请求已取消')
       destroyed.current = true
       window.removeEventListener('message', onMessage)
       unsubscribe()
@@ -145,6 +233,24 @@ export function PluginFrame({
         }}
         onError={() => setError('插件页面加载失败')}
       />
+      {pendingScan ? (
+        <div className="lb-frame-confirm" role="alertdialog" aria-label="插件请求使用相机扫码">
+          <div className="lb-frame-confirm-text">
+            <span className="lb-frame-confirm-title">插件请求使用相机扫码</span>
+            <span className="lb-frame-confirm-hint">
+              只有你点「允许扫码」，才会打开相机扫码界面
+            </span>
+          </div>
+          <div className="lb-frame-confirm-actions">
+            <button type="button" className="lb-btn" onClick={cancelScan}>
+              取消
+            </button>
+            <button type="button" className="lb-btn lb-btn-primary" onClick={approveScan}>
+              允许扫码
+            </button>
+          </div>
+        </div>
+      ) : null}
       {error ? <div className="lb-frame-error">{error}</div> : null}
     </div>
   )

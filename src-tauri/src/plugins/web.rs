@@ -7,13 +7,229 @@ use super::http_codec::host_allowed;
 use super::PluginRegistry;
 use crate::platform::files;
 use lifeboard_core::platform::plugin::{PluginWeb, PluginWebPage, PluginWebRequest, PluginWebResult};
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
 
 const MAX_RESPONSE_BYTES: usize = 10 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS: u64 = 15_000;
+/// 内联后的页面上限（与 Kotlin `MAX_PAGE_BYTES` 一致）。
+const MAX_PAGE_BYTES: usize = 1_536 * 1024;
 /// 与 reqwest 默认策略相同的最大跳数
 const MAX_REDIRECTS: usize = 10;
+
+/// 按插件隔离的 Cookie 会话；网页入口与本地代理共用注册表里的同一份实例，
+/// 同一插件自动带 Cookie，不同插件互不可见；撤销信任、卸载与清数据时清除。
+pub struct PluginCookieJars {
+    inner: Mutex<HashMap<String, Arc<reqwest::cookie::Jar>>>,
+}
+
+impl PluginCookieJars {
+    pub fn new() -> Self {
+        Self { inner: Mutex::new(HashMap::new()) }
+    }
+
+    /// 取（必要时创建）插件自己的 CookieJar。
+    pub fn jar(&self, plugin_id: &str) -> Arc<reqwest::cookie::Jar> {
+        let mut guard = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        guard
+            .entry(plugin_id.to_string())
+            .or_insert_with(|| Arc::new(reqwest::cookie::Jar::default()))
+            .clone()
+    }
+
+    /// 丢弃插件会话；之后的新请求从空 Cookie 开始。
+    pub fn clear(&self, plugin_id: &str) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(plugin_id);
+    }
+}
+
+impl Default for PluginCookieJars {
+    fn default() -> Self { Self::new() }
+}
+
+/// 把包内的相对资源内联进 HTML。
+///
+/// 插件 iframe 用 `srcDoc` 加载，origin 不透明：相对路径的 CSS/脚本/图片取不到，
+/// 这里以 `entry` 所在目录为基准写进文档；外链、`data:`、绝对路径与 `..` 引用保留原样。
+pub(crate) fn inline_assets(html: &str, entry: &str, files: &BTreeMap<String, Vec<u8>>) -> String {
+    let base = entry.rsplit_once('/').map(|(dir, _)| dir).unwrap_or("");
+    let mut out = String::with_capacity(html.len());
+    let mut pos = 0;
+    while let Some(offset) = html[pos..].find('<') {
+        let start = pos + offset;
+        let Some(end) = tag_end(html, start + 1) else { break };
+        out.push_str(&html[pos..start]);
+        let unchanged = (html[start..end].to_string(), end);
+        let (text, next) =
+            rewrite_tag(&html[start..end], html, end, base, files).unwrap_or(unchanged);
+        out.push_str(&text);
+        pos = next;
+    }
+    out.push_str(&html[pos..]);
+    out
+}
+
+/// 返回 `from` 之后第一个 `>` 的下标（跳过引号内的 `>`）。
+fn tag_end(html: &str, from: usize) -> Option<usize> {
+    let bytes = html.as_bytes();
+    let mut quote = 0u8;
+    for (index, byte) in bytes.iter().enumerate().skip(from) {
+        match *byte {
+            b'"' | b'\'' if quote == 0 => quote = *byte,
+            b'>' if quote == 0 => return Some(index + 1),
+            current if quote == current => quote = 0,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// 取开始标签的名字；不是开始标签时返回空串。
+fn tag_name(tag: &str) -> &str {
+    let rest = tag[1..].trim_start_matches(|ch: char| ch.is_ascii_whitespace());
+    let len = rest
+        .bytes()
+        .take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
+        .count();
+    &rest[..len]
+}
+
+/// 开始标签里某个带引号属性的（值，值起点，值终点）；不认无引号写法。
+fn attr_value<'a>(tag: &'a str, wanted: &str) -> Option<(&'a str, usize, usize)> {
+    let bytes = tag.as_bytes();
+    let name_end = |byte: u8| byte.is_ascii_whitespace() || matches!(byte, b'=' | b'>' | b'/');
+    let mut index = 1;
+    while index < bytes.len() && !name_end(bytes[index]) {
+        index += 1;
+    }
+    while index < bytes.len() {
+        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        if index >= bytes.len() || bytes[index] == b'>' || bytes[index] == b'/' {
+            return None;
+        }
+        let name_start = index;
+        while index < bytes.len() && !name_end(bytes[index]) {
+            index += 1;
+        }
+        let name = &tag[name_start..index];
+        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        if index >= bytes.len() || bytes[index] != b'=' {
+            continue;
+        }
+        index += 1;
+        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        let quote = *bytes.get(index)?;
+        if quote != b'"' && quote != b'\'' {
+            // 无引号的值：跳过，继续找下一个属性
+            while index < bytes.len() && !bytes[index].is_ascii_whitespace() && bytes[index] != b'>'
+            {
+                index += 1;
+            }
+            continue;
+        }
+        let value_start = index + 1;
+        index = value_start;
+        while index < bytes.len() && bytes[index] != quote {
+            index += 1;
+        }
+        if index >= bytes.len() {
+            return None;
+        }
+        if name.eq_ignore_ascii_case(wanted) {
+            return Some((&tag[value_start..index], value_start, index));
+        }
+        index += 1;
+    }
+    None
+}
+
+/// `from` 起（跳过空白）若是 `</script ...>`，返回其后的下标。
+fn closing_script_end(html: &str, from: usize) -> Option<usize> {
+    let rest = html.get(from..)?.trim_start();
+    let offset = html.len() - rest.len();
+    if !rest.get(..8)?.eq_ignore_ascii_case("</script") {
+        return None;
+    }
+    html[offset..].find('>').map(|index| offset + index + 1)
+}
+
+/// 包内相对路径解析；外链、绝对路径与穿越引用返回 `None`。
+fn local_path(base: &str, reference: &str) -> Option<String> {
+    let value = reference.trim();
+    let skip = value.is_empty()
+        || ["http://", "https://", "//", "data:", "/"]
+            .iter()
+            .any(|prefix| value.starts_with(prefix))
+        || value.contains("..");
+    if skip {
+        return None;
+    }
+    let clean = value.strip_prefix("./").unwrap_or(value);
+    Some(if base.is_empty() { clean.to_string() } else { format!("{base}/{clean}") })
+}
+
+/// 扩展名到 MIME；未知类型返回 `None`（保留原标签）。
+fn mime_of(path: &str) -> Option<&'static str> {
+    match path.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
+        "css" => Some("text/css"),
+        "js" | "mjs" => Some("text/javascript"),
+        "svg" => Some("image/svg+xml"),
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "woff" => Some("font/woff"),
+        "woff2" => Some("font/woff2"),
+        _ => None,
+    }
+}
+
+/// 解析标签里的相对资源为包内内容；外链或文件缺失返回 `None`。
+fn resolve<'a>(tag: &str, attribute: &str, base: &str, files: &'a BTreeMap<String, Vec<u8>>) -> Option<&'a [u8]> {
+    let reference = attr_value(tag, attribute)?.0;
+    files.get(&local_path(base, reference)?).map(Vec::as_slice)
+}
+/// 重写一个开始标签；`None` 表示保持原标签。
+fn rewrite_tag(tag: &str, html: &str, end: usize, base: &str, files: &BTreeMap<String, Vec<u8>>) -> Option<(String, usize)> {
+    if tag.as_bytes().get(1) == Some(&b'/') {
+        return None;
+    }
+    let name = tag_name(tag);
+    if name.eq_ignore_ascii_case("link") {
+        let rel = attr_value(tag, "rel")?;
+        if !rel.0.to_ascii_lowercase().contains("stylesheet") {
+            return None;
+        }
+        let text = String::from_utf8_lossy(resolve(tag, "href", base, files)?);
+        return Some((format!("<style>\n{text}\n</style>"), end));
+    }
+    if name.eq_ignore_ascii_case("script") {
+        let text = String::from_utf8_lossy(resolve(tag, "src", base, files)?);
+        // 内联后原来的结束标签也由这里一并吃掉；找不到 `</script>` 就保持原样
+        let close = closing_script_end(html, end)?;
+        return Some((format!("<script>\n{text}\n</script>"), close));
+    }
+    if name.eq_ignore_ascii_case("img") {
+        let src = attr_value(tag, "src")?;
+        let path = local_path(base, src.0)?;
+        let mime = mime_of(&path)?;
+        let encoded =
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, files.get(&path)?);
+        let mut replaced = tag.to_string();
+        replaced.replace_range(src.1..src.2, &format!("data:{mime};base64,{encoded}"));
+        return Some((replaced, end));
+    }
+    None
+}
 
 /// 跟随重定向，但每一跳都重新校验 scheme 与域名白名单。
 ///
@@ -80,22 +296,34 @@ impl DesktopWeb {
 
 impl PluginWeb for DesktopWeb {
     fn page(&self, plugin_id: &str) -> Option<PluginWebPage> {
-        let entry = self.registry.find(plugin_id)?;
+        let entry = self.registry.find_trusted(plugin_id)?;
         let archive = files::read_archive(&entry.archive_name).ok()?;
         for candidate in ["web/index.html", "index.html"] {
-            if let Some(bytes) = archive.get(candidate) {
-                return Some(PluginWebPage {
-                    entry: candidate.to_string(),
-                    html: String::from_utf8_lossy(bytes).into_owned(),
-                });
+            let Some(bytes) = archive.get(candidate) else {
+                continue;
+            };
+            let source = String::from_utf8_lossy(bytes);
+            let html = inline_assets(&source, candidate, &archive);
+            // 整页要作为 srcDoc 进 iframe：超限会让 WebView 卡死，拒绝而不是截断
+            if html.len() > MAX_PAGE_BYTES {
+                crate::log_line(&format!(
+                    "plugin {plugin_id}: 页面内联后 {} KB，超过 {} KB 上限",
+                    html.len() / 1024,
+                    MAX_PAGE_BYTES / 1024
+                ));
+                return None;
             }
+            return Some(PluginWebPage {
+                entry: candidate.to_string(),
+                html,
+            });
         }
         None
     }
 
     fn fetch(&self, plugin_id: &str, request: &PluginWebRequest) -> PluginWebResult {
-        let Some(entry) = self.registry.find(plugin_id) else {
-            return failure("插件未加载");
+        let Some(entry) = self.registry.find_trusted(plugin_id) else {
+            return failure("插件未信任或未加载");
         };
         let url = match reqwest::Url::parse(request.url.trim()) {
             Ok(url) if url.scheme() == "http" || url.scheme() == "https" => url,
@@ -120,6 +348,8 @@ impl PluginWeb for DesktopWeb {
             .redirect(allowlist_redirect_policy(
                 entry.package.manifest.http_allowlist.clone(),
             ))
+            // 同一插件复用同一份 Cookie 会话；不同插件互不共享
+            .cookie_provider(self.registry.cookies().jar(plugin_id))
             .build()
         {
             Ok(client) => client,

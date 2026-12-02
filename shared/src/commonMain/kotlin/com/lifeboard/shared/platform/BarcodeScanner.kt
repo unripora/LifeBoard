@@ -33,5 +33,13 @@ class BarcodeScanException(val code: String, message: String) : Exception(messag
 
         /** 相机不可用（被占用、初始化失败等） */
         const val CAMERA_UNAVAILABLE = "CAMERA_UNAVAILABLE"
+
+        /**
+         * 已有一次扫码在进行。
+         *
+         * 扫码依赖界面的 `ActivityResultLauncher`，同时只能挂一组结果回调；
+         * 并发调用会让回调互相覆盖，因此后来的请求直接以此码失败。
+         */
+        const val BUSY = "BUSY"
     }
 }

@@ -42,8 +42,10 @@ impl ReqwestProxyBackend {
 
 impl ProxyBackend for ReqwestProxyBackend {
     fn manifest_allowlist(&self, plugin_id: &str) -> Option<Vec<String>> {
+        // 撤销信任后插件仍留在盘面里，但 manifest 白名单不能继续可用：
+        // 代理端已有令牌的请求也应被拒绝为「插件未安装或 manifest 不可读」。
         self.registry
-            .find(plugin_id)
+            .find_trusted(plugin_id)
             .map(|entry| entry.package.manifest.http_allowlist.clone())
     }
 
@@ -51,15 +53,17 @@ impl ProxyBackend for ReqwestProxyBackend {
         self.manifest_allowlist(plugin_id)
     }
 
-    fn fetch(&self, _plugin_id: &str, request: FetchRequest) -> FetchResult {
+    fn fetch(&self, plugin_id: &str, request: FetchRequest) -> FetchResult {
         let timeout = request
             .timeout_ms
             .unwrap_or(DEFAULT_TIMEOUT_MS)
             .clamp(1_000, 120_000);
-        // 每一跳重定向都用核心给出的生效白名单（覆盖值优先）重新校验
+        // 每一跳重定向都用核心给出的生效白名单（覆盖值优先）重新校验；
+        // Cookie 与网页入口共用注册表里按插件隔离的会话
         let client = match reqwest::blocking::Client::builder()
             .timeout(std::time::Duration::from_millis(timeout))
             .redirect(allowlist_redirect_policy(request.allowlist.clone()))
+            .cookie_provider(self.registry.cookies().jar(plugin_id))
             .build()
         {
             Ok(client) => client,

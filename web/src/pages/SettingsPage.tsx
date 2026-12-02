@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import type { ColorPaletteName, ThemeMode } from '../bridge/types'
+import type { ThemeMode } from '../bridge/types'
 import { bridge } from '../bridge'
 import { Card, PageTitle } from '../components/Card'
 import { AboutPanel } from '../components/settings/AboutPanel'
 import { CollectionPanel } from '../components/settings/CollectionPanel'
-import { CustomCssPanel } from '../components/settings/CustomCssPanel'
+import { CustomThemePanel } from '../components/settings/CustomThemePanel'
 import { LogPanel } from '../components/settings/LogPanel'
 import { ProxyPanel } from '../components/settings/ProxyPanel'
 import { SystemPanel } from '../components/settings/SystemPanel'
@@ -16,13 +16,7 @@ const MODE_LABELS: Record<ThemeMode, string> = {
   DARK: '黑夜',
 }
 
-const PALETTE_LABELS: Record<ColorPaletteName, string> = {
-  STARRY_NIGHT: '星月夜',
-  WATER_LILIES: '睡莲',
-  SUNRISE: '日出印象',
-}
-
-type SettingsSubPage = 'root' | 'collection' | 'system' | 'proxy' | 'about' | 'logs' | 'style'
+type SettingsSubPage = 'root' | 'collection' | 'system' | 'proxy' | 'about' | 'logs' | 'theme'
 
 /**
  * 设置页（M5d）。
@@ -32,7 +26,7 @@ type SettingsSubPage = 'root' | 'collection' | 'system' | 'proxy' | 'about' | 'l
  * `settings.get/set` 联动，本次不动。
  */
 export function SettingsPage() {
-  const { mode, palette, setMode, setPalette, error: appearanceError, clearError } = useAppearance()
+  const { mode, setMode, error: appearanceError, clearError } = useAppearance()
   const [subPage, setSubPage] = useState<SettingsSubPage>('root')
   // 写设置失败的提示（代理）；外观的错误由 appearance store 自己记录
   const [saveError, setSaveError] = useState<string | null>(null)
@@ -94,7 +88,7 @@ export function SettingsPage() {
   if (subPage === 'proxy') return <ProxyPanel onBack={() => setSubPage('root')} />
   if (subPage === 'about') return <AboutPanel onBack={() => setSubPage('root')} />
   if (subPage === 'logs') return <LogPanel onBack={() => setSubPage('root')} />
-  if (subPage === 'style') return <CustomCssPanel onBack={() => setSubPage('root')} />
+  if (subPage === 'theme') return <CustomThemePanel onBack={() => setSubPage('root')} />
 
   return (
     <div className="lb-stack">
@@ -193,22 +187,10 @@ export function SettingsPage() {
       </Card>
 
       <Card>
-        <SectionTitle>色系</SectionTitle>
-        <p className="lb-hint">全局生效：主色、背景、卡片与图表一起变化。</p>
-        <Chips>
-          {(Object.keys(PALETTE_LABELS) as ColorPaletteName[]).map((option) => (
-            <Chip key={option} selected={palette === option} onClick={() => setPalette(option)}>
-              {PALETTE_LABELS[option]}
-            </Chip>
-          ))}
-        </Chips>
-      </Card>
-
-      <Card>
         <Entry
-          title="自定义样式"
-          hint="用 CSS 覆盖按钮、导航、卡片等界面细节；插件网页有独立样式，不受影响。"
-          onClick={() => setSubPage('style')}
+          title="自定义主题"
+          hint="配色与自定义 CSS 集中在这一页；调好后可以命名保存，一键切换。"
+          onClick={() => setSubPage('theme')}
         />
       </Card>
     </div>

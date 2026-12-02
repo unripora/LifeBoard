@@ -6,9 +6,7 @@
 use super::trust::{self, TrustVerdict};
 use super::{package_info_of, LoadedPlugin, PluginRegistry, StagedConflict};
 use crate::platform::files;
-use lifeboard_core::platform::plugin::{
-    PendingPlugin, PluginHost, PluginInstallResult, PluginSummary,
-};
+use lifeboard_core::platform::plugin::{PendingPlugin, PluginHost, PluginInstallResult, PluginSummary};
 use lifeboard_core::plugins::package;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -301,7 +299,7 @@ impl PluginRegistry {
         true
     }
 
-    /// 撤销信任：只停用，不删包、不删数据。
+    /// 撤销信任：只停用，不删包、不删数据；但登录态（Cookie）必须立即丢弃。
     pub fn revoke_trust(&self, plugin_id: &str) -> bool {
         let Some(entry) = self.find(plugin_id) else {
             return false;
@@ -309,6 +307,7 @@ impl PluginRegistry {
         self.trust().revoke_package(&entry.package_name);
         self.trust().forget_installed(&entry.package_name);
         self.lock_state().revoked.insert(entry.package_name.clone());
+        self.cookies().clear(plugin_id);
         self.drop_worker(plugin_id);
         self.refresh();
         true
@@ -320,6 +319,7 @@ impl PluginRegistry {
             return false;
         };
         self.drop_worker(plugin_id);
+        self.cookies().clear(plugin_id);
         files::delete_archive(&entry.archive_name);
         if let Ok(dir) = files::archive_dir(&entry.archive_name) {
             files::delete_dir(&dir);
@@ -367,6 +367,8 @@ impl PluginRegistry {
 
     fn purge(&self, entry: &LoadedPlugin) {
         let plugin_id = entry.plugin_id.clone();
+        // 登录态属于插件数据：清数据（含卸载时 clear_data）后不能还带着旧 Cookie
+        self.cookies().clear(&plugin_id);
         let keys = entry.metric_keys();
         let result = self.db().with_writer(|conn| {
             for key in &keys {

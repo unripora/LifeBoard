@@ -1360,7 +1360,6 @@ const mockBridge: NativeBridge = {
       case 'settings.get': {
         const key = (params as { key?: string } | undefined)?.key
         if (key === 'theme_mode') return 'SYSTEM'
-        if (key === 'color_palette') return 'WATER_LILIES'
         return null
       }
       case 'settings.set':

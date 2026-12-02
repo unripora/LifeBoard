@@ -20,10 +20,18 @@ class AndroidBarcodeScanner(
         onResult: (String?) -> Unit,
         onError: (Throwable) -> Unit,
     ) -> Unit,
+    /**
+     * 调用方协程被取消时清掉界面上挂的回调。
+     *
+     * 不传也能工作（回调里会检查 `isActive`），但那样界面里会留着一段再也用不到的
+     * 回调引用，且下一次扫码进入时要等旧结果回来才复位「扫码中」状态。
+     */
+    private val cancel: () -> Unit = {},
 ) : BarcodeScanner {
 
     override suspend fun scan(continuous: Boolean): String? =
         suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation { cancel() }
             launcher(
                 continuous,
                 { code -> if (cont.isActive) cont.resume(code) },

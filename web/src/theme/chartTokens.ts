@@ -80,10 +80,14 @@ function useSystemDark(): boolean {
 
 export function useChartTokens(): ChartTokens {
   const mode = useAppearance((s) => s.mode)
-  const palette = useAppearance((s) => s.palette)
+  const customPalette = useAppearance((s) => s.customPalette)
+  const paletteEnabled = useAppearance((s) => s.customPaletteEnabled)
   const customCss = useAppearance((s) => s.customCss)
   const systemDark = useSystemDark()
   const dark = mode === 'DARK' || (mode === 'SYSTEM' && systemDark)
-  // dark 进入依赖：系统深浅变化后重新读变量；customCss 变化后用户覆盖的 --chart-* 也要生效
-  return useMemo(() => readChartTokens(), [palette, dark, customCss])
+  // 明暗、配色、自定义 CSS 任一变化都可能改变最终令牌，都要重读
+  return useMemo(
+    () => readChartTokens(),
+    [customPalette, paletteEnabled, dark, customCss],
+  )
 }

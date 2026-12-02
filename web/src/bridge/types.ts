@@ -6,7 +6,6 @@
  */
 
 export type ThemeMode = 'SYSTEM' | 'LIGHT' | 'DARK'
-export type ColorPaletteName = 'STARRY_NIGHT' | 'WATER_LILIES' | 'SUNRISE'
 
 /** `barcode.scan` 的结果；用户取消时 code 为 null */
 export interface BarcodeScanResultDto {
