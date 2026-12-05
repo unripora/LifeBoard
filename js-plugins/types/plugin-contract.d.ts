@@ -685,6 +685,8 @@ export interface HeaderCard {
     /** 可选：点击后回传 onAction(actionId, actionValue) */
     actionId?: string;
     actionValue?: string;
+    /** 宿主级入口动作，目前仅 'surface'；由宿主直接处理，不回传 onAction。与 actionId 同时存在时优先 launch */
+    launch?: 'surface';
 }
 
 // ---------------------------------------------------------------------------

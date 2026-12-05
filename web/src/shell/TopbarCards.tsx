@@ -12,6 +12,7 @@ import { SortableContext, horizontalListSortingStrategy, useSortable } from '@dn
 import { bridge } from '../bridge'
 import type { PluginHeaderCardDto } from '../bridge/types'
 import { Icon, isIconName } from '../components/Icon'
+import { useSurface } from '../store/surface'
 import { ResourceHeaderCard } from './ResourceHeaderCard'
 import {
   MEMORY_ITEM_ID,
@@ -152,6 +153,21 @@ export function TopbarCards() {
 
   async function activatePlugin(card: PluginHeaderCardDto) {
     if (editing) return
+    // 宿主级入口优先：launch 由宿主直接处理，不回传插件的 onAction
+    if (card.launch === 'surface') {
+      if (busy) return
+      setBusy(card.cardId)
+      try {
+        // 先经桥落到宿主（授权/后端任务登记都在这里），成功后再进前台
+        await bridge.call('surface.enter', { pluginId: card.pluginId })
+        await useSurface.getState().enter(card.pluginId)
+      } catch {
+        // 宿主未实现 Surface 时静默，用户可重试；不弹错打断顶栏
+      } finally {
+        setBusy(null)
+      }
+      return
+    }
     if (!card.actionId) {
       navigate(`/plugins/${card.pluginId}`)
       return

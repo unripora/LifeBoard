@@ -279,7 +279,16 @@ export interface PluginHeaderCardDto {
   tone: string
   actionId: string | null
   actionValue: string | null
+  /** 宿主级入口动作，目前仅 'surface'；与 actionId 同时存在时优先处理 launch */
+  launch: string | null
   error: string | null
+}
+
+/** `surface.enter` 的最小落点结果；全屏 Surface 在后续里程碑接入 */
+export interface SurfaceEnterResultDto {
+  accepted: boolean
+  pluginId: string
+  state: string
 }
 
 /** `plugin.action` 的结果；message 只在插件希望提示用户时有值 */
@@ -1152,6 +1161,8 @@ export interface BridgeMethods {
     params: { pluginIds?: string[] }
     result: { cards: PluginHeaderCardDto[] }
   }
+  /** 宿主级入口：进入插件的全屏 Surface（由宿主处理，不回传插件） */
+  'surface.enter': { params: { pluginId: string }; result: SurfaceEnterResultDto }
   /** Android 常驻通知开关：由 Web 壳拦截处理，桌面不调用 */
   'app.statusNotification.set': {
     params: { enabled: boolean }

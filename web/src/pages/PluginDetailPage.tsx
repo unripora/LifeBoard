@@ -9,6 +9,7 @@ import { bridge } from '../bridge'
 import type { PluginNodeDto } from '../bridge/types'
 import { usePluginDetail, type RawRangeKey } from '../store/pluginDetail'
 import { usePluginWeb } from '../store/pluginWeb'
+import { readSurfaceAuth, writeSurfaceAuth } from '../store/surface'
 
 /** 树上是否有宿主托管值（会话消息/状态/输入开关）：有就需要轮询等快照 */
 function nodeHasBindings(node: PluginNodeDto | null | undefined): boolean {
@@ -116,6 +117,22 @@ export function PluginDetailPage() {
   const [order, setOrder] = useState<BlockId[]>([...BLOCKS])
   const [orderError, setOrderError] = useState<string | null>(null)
   const [orderDragging, setOrderDragging] = useState(false)
+  // 沉浸式权限：首次进入由确认面板授予，这里只展示状态并允许撤销
+  const [surfaceAuth, setSurfaceAuth] = useState(false)
+
+  useEffect(() => {
+    if (!pluginId) {
+      setSurfaceAuth(false)
+      return
+    }
+    let cancelled = false
+    void readSurfaceAuth(pluginId).then((granted) => {
+      if (!cancelled) setSurfaceAuth(granted)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [pluginId])
 
   useEffect(() => {
     orderSaveSeq.current += 1
@@ -443,6 +460,20 @@ export function PluginDetailPage() {
               <div className="lb-detail-actions">
                 <button className="lb-btn" disabled={!info.trusted} onClick={() => void revoke(pluginId)}>
                   停止使用
+                </button>
+                <button
+                  className="lb-btn"
+                  disabled={!surfaceAuth}
+                  title={
+                    surfaceAuth
+                      ? '撤销后，下次进入沉浸式页面会重新询问'
+                      : '尚未授予沉浸式权限'
+                  }
+                  onClick={() => {
+                    void writeSurfaceAuth(pluginId, false).then(() => setSurfaceAuth(false))
+                  }}
+                >
+                  撤销沉浸式权限
                 </button>
                 <button className="lb-btn" onClick={() => setConfirmClear(true)}>
                   清除数据

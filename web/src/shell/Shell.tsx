@@ -11,6 +11,8 @@ import { bridge } from '../bridge'
 import { Icon, IconRefView } from '../components/Icon'
 import { useChrome } from '../store/chrome'
 import { enabledTabs, tabPath, usePanels } from '../store/panels'
+import { SurfaceHost } from './SurfaceHost'
+import { useSurface } from '../store/surface'
 import { TabManagerDialog } from './TabManagerDialog'
 import { TaskIndicator } from './TaskIndicator'
 import { TopBar, type ShellPlatform } from './TopBar'
@@ -84,6 +86,13 @@ export function Shell() {
   useEffect(() => {
     void load()
   }, [load])
+
+  // 本地预览用：浏览器模式不渲染自绘顶栏，点不到入口卡。
+  // 带 ?surface=<pluginId> 直接进入覆盖层，方便核对 P0 效果；桌面壳内无此参数不触发。
+  useEffect(() => {
+    const target = new URLSearchParams(window.location.search).get('surface')
+    if (target) void useSurface.getState().enter(target)
+  }, [])
 
   useEffect(() => {
     void loadChrome()
@@ -310,6 +319,9 @@ export function Shell() {
       </div>
 
       {managerOpen && <TabManagerDialog onClose={() => setManagerOpen(false)} />}
+
+      {/* 沉浸式覆盖层：单实例、铺满视口，状态由 store/surface 驱动 */}
+      <SurfaceHost />
     </div>
   )
 }

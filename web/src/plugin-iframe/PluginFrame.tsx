@@ -41,10 +41,13 @@ export function PluginFrame({
   pluginId,
   html,
   title,
+  fill = false,
 }: {
   pluginId: string
   html: string
   title?: string
+  /** 沉浸式覆盖层用：iframe 铺满容器，忽略页面的 resize 上报 */
+  fill?: boolean
 }) {
   const frameRef = useRef<HTMLIFrameElement | null>(null)
   const destroyed = useRef(false)
@@ -186,6 +189,8 @@ export function PluginFrame({
         return
       }
       if (data.type === 'resize') {
+        // 全屏模式高度由容器决定，忽略页面自报高度，避免覆盖层被撑出滚动条
+        if (fill) return
         const value = Number(data.height)
         if (Number.isFinite(value)) {
           setHeight(Math.max(120, Math.min(2400, Math.round(value))))
@@ -220,10 +225,10 @@ export function PluginFrame({
       window.removeEventListener('message', onMessage)
       unsubscribe()
     }
-  }, [channel, pluginId, title])
+  }, [channel, pluginId, title, fill])
 
   return (
-    <div className="lb-frame">
+    <div className={`lb-frame${fill ? ' lb-frame-fill' : ''}`}>
       <iframe
         ref={frameRef}
         className="lb-frame-body"
@@ -231,7 +236,7 @@ export function PluginFrame({
         sandbox="allow-scripts"
         referrerPolicy="no-referrer"
         srcDoc={srcDoc}
-        style={{ height }}
+        style={fill ? undefined : { height }}
         onLoad={() => {
           frameRef.current?.contentWindow?.postMessage(
             { lbf: FRAME_FLAG, ch: channel, type: 'hello' },

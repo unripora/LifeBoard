@@ -547,6 +547,7 @@ const mockHeaderCards: PluginHeaderCardDto[] = [
     tone: 'DEFAULT',
     actionId: null,
     actionValue: null,
+    launch: null,
     error: null,
   },
   {
@@ -560,6 +561,21 @@ const mockHeaderCards: PluginHeaderCardDto[] = [
     tone: 'PRIMARY',
     actionId: null,
     actionValue: null,
+    launch: null,
+    error: null,
+  },
+  {
+    pluginId: 'demo',
+    pluginName: '示例插件',
+    cardId: 'immersive',
+    title: '沉浸式',
+    icon: 'plugin',
+    value: '进入',
+    caption: '',
+    tone: 'DEFAULT',
+    actionId: null,
+    actionValue: null,
+    launch: 'surface',
     error: null,
   },
 ]
@@ -1804,6 +1820,10 @@ const mockBridge: NativeBridge = {
         const { actionId } = params as { pluginId: string; actionId: string; value?: string }
         mockWidgetActionCount += 1
         return { ok: true, message: `已执行：${actionId}` }
+      }
+      case 'surface.enter': {
+        const { pluginId } = params as { pluginId: string }
+        return { accepted: true, pluginId, state: 'ACCEPTED_SURFACE_PENDING' }
       }
       case 'plugin.session.submit': {
         const { text } = params as { pluginId: string; key: string; text: string }

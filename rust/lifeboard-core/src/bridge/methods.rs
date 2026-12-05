@@ -200,6 +200,17 @@ pub fn register_all(dispatcher: &mut Dispatcher, services: Option<&AppServices>)
     super::register_core_methods(dispatcher);
     // 资源卡不依赖业务服务，装配与否都注册
     crate::services::system_usage::register(dispatcher);
+    // 宿主级入口不依赖业务服务：当前只确认参数并返回最小落点，
+    // 真正的全屏 SurfaceHost 在 P0 后续实现，避免顶层卡片点击报「未知方法」。
+    // 不加入 BRIDGE_METHODS，避免破坏与 Kotlin BridgeContract.IMPLEMENTED 的 88 项一致性。
+    dispatcher.register("surface.enter", |params| {
+        let plugin_id = params::string(params, "pluginId")?;
+        Ok(json!({
+            "accepted": true,
+            "pluginId": plugin_id,
+            "state": "ACCEPTED_SURFACE_PENDING",
+        }))
+    });
 
     // 先给全部业务方法挂「未迁移」兜底，再由已迁移域覆盖
     for method in BRIDGE_METHODS {

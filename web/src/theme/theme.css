@@ -3693,3 +3693,143 @@ body {
     transform: rotate(360deg);
   }
 }
+
+/* ── 沉浸式 Surface 覆盖层（P0）─────────────────────────────────
+ * 铺满整个壳、盖住顶栏与侧栏，只认语义令牌。
+ * 前台渲染插件网页，折叠态只留一条极简控制条。
+ */
+.lb-surface {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  background: var(--background);
+  color: var(--on-background);
+}
+
+.lb-surface-topbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 40px;
+  padding: 0 10px 0 14px;
+  border-bottom: 1px solid var(--outline-variant);
+  background: var(--surface);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.lb-surface-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--on-surface);
+}
+
+.lb-surface-memory {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--on-surface-variant);
+  font-variant-numeric: tabular-nums;
+}
+
+.lb-surface-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 28px;
+  border: 1px solid var(--outline-variant);
+  border-radius: 6px;
+  background: var(--surface-variant);
+  color: var(--on-surface);
+  cursor: pointer;
+}
+
+.lb-surface-btn:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.lb-surface-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.lb-surface-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  color: var(--on-surface-variant);
+  font-size: 13px;
+}
+
+/* fill 模式：iframe 铺满容器，忽略页面自报高度 */
+.lb-frame-fill {
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+}
+
+.lb-frame-fill .lb-frame-body {
+  height: 100%;
+}
+
+.lb-surface-collapsed {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  color: var(--on-surface-variant);
+  font-size: 13px;
+}
+
+/* 首次进入的授权确认：只占一个居中卡片，不加载页面 */
+.lb-surface-auth {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.lb-surface-auth-card {
+  width: min(440px, 100%);
+  padding: 22px 22px 18px;
+  border: 1px solid var(--outline-variant);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--on-surface) 12%, transparent);
+}
+
+.lb-surface-auth-title {
+  display: block;
+  margin-bottom: 8px;
+  font-size: 15px;
+  color: var(--on-surface);
+}
+
+.lb-surface-auth-text {
+  margin: 0 0 16px;
+  line-height: 1.6;
+  font-size: 13px;
+  color: var(--on-surface-variant);
+}
+
+.lb-surface-auth-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}

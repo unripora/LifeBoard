@@ -20,6 +20,10 @@ const MAX_CAPTION: usize = 24;
 const MAX_ACTION: usize = 64;
 const MAX_ACTION_VALUE: usize = 128;
 
+/// 宿主级入口动作白名单。与 `actionId` 正交：命中时宿主直接处理，不回传插件。
+/// 新增动作必须同步 `js-plugins/types/plugin-contract.d.ts` 与文档。
+const LAUNCHES: &[&str] = &["surface"];
+
 /// 宿主内置图标名；与前端 `iconGlyphs.ts` + `iconLibrary.ts`（Tabler 扩充）保持同步。
 const ICONS: &[&str] = &[
     // 手写 glyph
@@ -219,6 +223,11 @@ fn parse_card(raw: &Value, plugin_id: &str, plugin_name: &str) -> Option<Value> 
         .get("actionValue")
         .and_then(Value::as_str)
         .and_then(|text| clean(text, MAX_ACTION_VALUE));
+    let launch = object
+        .get("launch")
+        .and_then(Value::as_str)
+        .filter(|name| LAUNCHES.contains(name))
+        .map(str::to_string);
 
     Some(json!({
         "pluginId": plugin_id,
@@ -231,6 +240,7 @@ fn parse_card(raw: &Value, plugin_id: &str, plugin_name: &str) -> Option<Value> 
         "tone": tone,
         "actionId": action_id,
         "actionValue": action_value,
+        "launch": launch,
         "error": Value::Null,
     }))
 }
@@ -359,6 +369,22 @@ mod tests {
         assert_eq!(cards.len(), 1);
         assert_eq!(cards[0]["icon"], "book");
         assert_eq!(cards[0]["tone"], "PRIMARY");
+    }
+
+    #[test]
+    fn launch白名单透传() {
+        let invoker = FakeInvoker(json!([
+            { "id": "music", "value": "播放中", "launch": "surface", "actionId": "ignored" },
+            { "id": "bad", "value": "1", "launch": "shell.exec" },
+        ]));
+        let out = list(Some(&FakeHost), Some(&invoker), None);
+        let cards = out["cards"].as_array().unwrap();
+        assert_eq!(cards.len(), 2);
+        assert_eq!(cards[0]["launch"], "surface");
+        // launch 与 actionId 同时存在时两者都透传，由宿主端决定优先级
+        assert_eq!(cards[0]["actionId"], "ignored");
+        // 白名单外的值回退 null，插件无法伪造宿主动作
+        assert!(cards[1]["launch"].is_null());
     }
 
     #[test]

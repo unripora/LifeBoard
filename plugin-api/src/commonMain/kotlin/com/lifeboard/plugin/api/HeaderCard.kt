@@ -22,4 +22,11 @@ data class HeaderCard(
     /** 可选动作；点击后回传 `onAction` */
     val actionId: String? = null,
     val actionValue: String? = null,
+    /**
+     * 宿主级入口动作；目前仅 `surface`。
+     *
+     * 与 [actionId] 正交：`launch` 由宿主直接处理（如进入全屏 Surface），
+     * 不回传插件；两者同时存在时宿主优先处理 `launch`。
+     */
+    val launch: String? = null,
 )
