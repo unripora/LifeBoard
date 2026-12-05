@@ -1,7 +1,7 @@
 //! 自身资源占用采样与清理（`system.usage` / `system.trim`）。
 //!
 //! 只服务于「资源占用」卡片：返回当前进程与 WebView 子进程的内存，
-//! 并提供一次工作集回收。数字口径见 `docs/custom-css-guide.md` 的性能章节。
+//! 并提供一次工作集回收。数字口径见 `documents/custom-css-guide.md` 的性能章节。
 //!
 //! - Windows：用 ToolHelp 枚举后代进程，按 `msedgewebview2.exe` 归入渲染/GPU 合计；
 //!   清理调用 `EmptyWorkingSet`，只降低工作集，不承诺释放系统内存。

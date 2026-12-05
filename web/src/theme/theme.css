@@ -2972,7 +2972,7 @@ body {
 }
 
 /* ───────── 稳定布局与文本工具类（CSS API v1） ─────────
- * 见 docs/CSS-API.md：这些类供页面替代内联样式，属于对外稳定接口，
+ * 见 documents/CSS-API.md：这些类供页面替代内联样式，属于对外稳定接口，
  * 只增不改名。新增页面请优先复用，不要另写等价的匿名 div + 内联样式。
  */
 .lb-stack {
@@ -3309,7 +3309,7 @@ body {
 /* ---------- 面板网格（GridStack） ----------
  * 桌面与 Android 共用同一套网格：卡片按行单位排布，编辑态可整卡拖动，
  * 也可拖右侧/底部/右下角缩放；列数由 GridStack 的 breakpoints 随窗口宽度切换。
- * `.lb-rgl*` 是 docs/CSS-API.md 里的稳定类名，保留为旧实现别名，避免破坏用户样式。
+ * `.lb-rgl*` 是 documents/CSS-API.md 里的稳定类名，保留为旧实现别名，避免破坏用户样式。
  */
 .lb-gs-wrap,
 .lb-rgl-wrap {
