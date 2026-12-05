@@ -73,6 +73,27 @@ pub fn shell_capabilities(webview: Webview) -> Result<Value, String> {
     ))
 }
 
+/// 前端报错落盘（页面异常 / Promise 未处理拒绝 / 启动阶段自检）。
+///
+/// 页面里的错误默认只进 DevTools 控制台，用户看不到、事后也拿不到；
+/// 这个管理命令把它们并进同一个 `shell.log`，与 Rust 侧日志按时间对齐。
+/// 只接受主窗口调用，并截断超长内容，避免前端把日志写爆。
+#[tauri::command]
+pub fn shell_log(webview: Webview, level: String, message: String) -> Result<(), String> {
+    ensure_main(&webview)?;
+    let level = match level.to_ascii_uppercase().as_str() {
+        "ERROR" | "WARN" | "INFO" => level.to_ascii_uppercase(),
+        _ => "INFO".to_string(),
+    };
+    let message = if message.chars().count() > 4000 {
+        message.chars().take(4000).collect::<String>() + "…（已截断）"
+    } else {
+        message
+    };
+    crate::log_at(&level, &format!("web: {message}"));
+    Ok(())
+}
+
 fn platform_name() -> &'static str {
     if cfg!(target_os = "windows") {
         "windows"

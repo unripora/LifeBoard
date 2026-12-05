@@ -25,7 +25,9 @@ pub(crate) fn tray_available() -> bool {
 ///
 /// 发行版是 GUI 子系统，没有控制台；靠 stderr 看不到任何东西。
 /// 排查启动/退出问题时需要一个真实落盘的通道。
-pub(crate) fn log_line(message: &str) {
+///
+/// 每条都带本地时间戳与级别，方便把「哪一次启动」和「重启后是否复现」分开看。
+pub(crate) fn log_at(level: &str, message: &str) {
     let Ok(home) = std::env::var("USERPROFILE") else {
         return;
     };
@@ -34,19 +36,63 @@ pub(crate) fn log_line(message: &str) {
         let _ = std::fs::create_dir_all(parent);
     }
     if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-        let _ = writeln!(file, "{message}");
+        let stamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
+        let _ = writeln!(file, "{stamp} {level:<5} {message}");
+    }
+}
+
+/// 常规信息。
+pub(crate) fn log_line(message: &str) {
+    log_at("INFO", message);
+}
+
+/// 需要人看一眼的问题（启动失败、能力降级、环境不满足）。
+pub(crate) fn log_error(message: &str) {
+    log_at("ERROR", message);
+}
+
+/// 启动横幅：把「这一次启动是什么环境」一次性记全，省得事后猜。
+fn log_boot() {
+    let profile = if cfg!(debug_assertions) { "debug" } else { "release" };
+    log_line(&format!(
+        "==== shell start v{} [{profile}] pid={} ====",
+        env!("CARGO_PKG_VERSION"),
+        std::process::id()
+    ));
+
+    match std::env::current_exe() {
+        Ok(exe) => log_line(&format!("env: exe={}", exe.display())),
+        Err(error) => log_error(&format!("env: 取可执行路径失败：{error}")),
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        log_line(&format!("env: cwd={}", cwd.display()));
+    }
+    log_line(&format!(
+        "env: argv={:?}",
+        std::env::args().skip(1).collect::<Vec<_>>()
+    ));
+
+    // 本机 Chromium 沙箱起不来，缺了这个参数窗口会白屏，且不会有任何报错声音。
+    let args = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").unwrap_or_default();
+    if args.contains("--no-sandbox") {
+        log_line("env: WebView2 --no-sandbox 已注入");
+    } else {
+        log_error(&format!(
+            "env: 缺少 --no-sandbox（WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS={args:?}），本机大概率白屏；请用 start-local.bat / 桌面快捷方式启动"
+        ));
     }
 }
 
 fn main() {
-    log_line("==== shell start ====");
+    log_boot();
     std::panic::set_hook(Box::new(|info| {
-        log_line(&format!("PANIC: {info}"));
+        log_error(&format!("PANIC: {info}"));
     }));
 
     let app = tauri::Builder::default()
         // 单实例：第二次启动只把已有窗口唤到前台
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            log_line("single-instance: 已有实例，唤起主窗口");
             show_main(app);
         }))
         // 位置/尺寸照常记忆，但不要把 decorations 一起恢复：
@@ -67,6 +113,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             commands::bridge_call,
             commands::shell_frontend_ready,
+            commands::shell_log,
             commands::shell_capabilities,
             commands::core_retry,
             commands::app_exit,
@@ -75,7 +122,7 @@ fn main() {
             log_line("setup: begin");
             // 托盘失败不能挡住应用启动：记日志并退回「关窗即退出」
             if let Err(error) = setup_tray(app.handle()) {
-                log_line(&format!("setup: 托盘创建失败，关窗将直接退出：{error}"));
+                log_error(&format!("setup: 托盘创建失败，关窗将直接退出：{error}"));
             }
             create_main_window(app);
             let handle = app.handle().clone();
@@ -88,13 +135,13 @@ fn main() {
                         emit_core_ready(&handle);
                     }
                     Ok(Err(error)) => {
-                        log_line(&format!("setup: Rust 核心装配失败：{error}"));
+                        log_error(&format!("setup: Rust 核心装配失败：{error}"));
                         handle.state::<core_host::HostState>().fail(&error);
                         commands::emit_core_failed(&handle, &error);
                     }
                     Err(error) => {
                         let message = format!("Rust 核心装配任务失败：{error}");
-                        log_line(&format!("setup: {message}"));
+                        log_error(&format!("setup: {message}"));
                         handle.state::<core_host::HostState>().fail(&message);
                         commands::emit_core_failed(&handle, &message);
                     }
@@ -114,15 +161,26 @@ fn main() {
                 }
             }
         })
-        .build(tauri::generate_context!())
-        .expect("LifeBoard 外壳构建失败");
+        .build(tauri::generate_context!());
+    let app = match app {
+        Ok(app) => app,
+        Err(error) => {
+            // 构建失败 = 起不来，必须留下原因再退出（否则只剩一个什么都没发生过的窗口）
+            log_error(&format!("shell: 外壳构建失败，进程退出：{error}"));
+            std::process::exit(1);
+        }
+    };
 
-    // 心跳：用于区分「外部杀进程」与「应用自身退出」
+    // 心跳：用于区分「外部杀进程」与「应用自身退出」。
+    // 只记 0/5/10… 秒与最后一拍：够判断存活，又不至于把日志刷满（曾 30 行 tick 淹没报错）。
     std::thread::spawn(|| {
         for tick in 0..30 {
             std::thread::sleep(std::time::Duration::from_secs(2));
-            log_line(&format!("alive tick={tick}"));
+            if tick % 5 == 0 || tick == 29 {
+                log_line(&format!("alive tick={tick} ({}s)", tick * 2));
+            }
         }
+        log_line("alive: 心跳线程结束");
     });
 
     app.run(|_app, event| match event {
@@ -227,7 +285,7 @@ fn create_main_window(app: &tauri::App) {
         })
         .unwrap_or_else(|| std::env::temp_dir().join("lifeboard-webview2"));
     if let Err(error) = std::fs::create_dir_all(&data_dir) {
-        log_line(&format!(
+        log_error(&format!(
             "window: 创建 WebView2 数据目录失败：{error}（path={}）",
             data_dir.display()
         ));
@@ -251,6 +309,6 @@ fn create_main_window(app: &tauri::App) {
         .build()
     {
         Ok(_) => log_line("window: 主窗口已创建"),
-        Err(error) => log_line(&format!("window: 主窗口创建失败：{error}")),
+        Err(error) => log_error(&format!("window: 主窗口创建失败：{error}")),
     }
 }
