@@ -60,8 +60,8 @@ function defaultTabIcon(route: string | null): string | null {
  * 页签壳（M4）。
  *
  * 导航完全由 `panel.list` 驱动：库里启用了哪些页签，就显示哪些入口。
- * 宽屏（≥840px）用左侧竖栏，窄屏用底部横栏——与 Compose 版
- * `DashboardHost` 的断点一致，避免两端行为分叉。
+ * 宽屏（≥840px）与横屏（宽 ≥640px）用左侧竖栏，竖屏窄屏用顶部横栏——
+ * 只看宽度会把横屏平板误判成窄屏，所以横屏单独放行。
  *
  * 页签增删改走 `panel.tab.*` 桥方法（M5a），入口在导航末尾的「＋ 页签」按钮。
  */

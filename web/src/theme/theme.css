@@ -107,7 +107,7 @@ body {
 
 /* ---------- 页签壳布局（M4） ----------
  * 窄屏：底部横向导航（单手可达，安全区留白）；
- * 宽屏（≥840px，与 Compose 版 `DashboardHost` 断点一致）：左侧竖向导航。
+ * 宽屏（≥840px）或横屏（宽 ≥640px）：左侧竖向导航。
  */
 .lb-shell {
   display: flex;
@@ -1108,7 +1108,10 @@ body {
   gap: 8px;
 }
 
-@media (min-width: 840px) {
+/* 宽屏与横屏都用左侧竖栏。
+ * 不能只看宽度：8.8 寸等平板的 CSS 视口宽度可能不足 840px，
+ * 横屏后仍会被判成窄屏，页签继续压在顶部。 */
+@media (min-width: 840px), (orientation: landscape) and (min-width: 640px) {
   .lb-body {
     flex-direction: row;
   }
@@ -1123,6 +1126,7 @@ body {
     padding: 16px 8px 12px;
     border-top: 0;
     border-right: 1px solid var(--outline-variant);
+    border-bottom: 0;
     transition: width 0.15s ease;
   }
 
@@ -3229,62 +3233,64 @@ body {
   font-size: 11px;
 }
 
-/* ---------- Android：顶部页签，无 head 栏 / 无侧栏 ----------
- * Android 不做自绘顶栏，也不把导航放到底部。
- * 这里统一覆盖宽屏 media query 的「左侧竖栏」与窄屏的「底部横栏」，
- * 让页签始终是顶部横向 tabs。
+/* ---------- Android：竖屏 / 窄屏把页签放顶部 ----------
+ * Android 不做自绘顶栏。竖屏与窄屏时页签是顶部横向 tabs；
+ * 横屏平板（以及宽屏窗口）与桌面一致，走左侧竖栏——这里的覆盖必须
+ * 只在窄屏生效，否则会无条件压掉宽屏的竖栏布局，平板横屏永远变不回来。
  */
-.lb-shell[data-platform='android'] .lb-body {
-  flex-direction: column;
-}
+@media (max-width: 639px), (max-width: 839px) and (orientation: portrait) {
+  .lb-shell[data-platform='android'] .lb-body {
+    flex-direction: column;
+  }
 
-.lb-shell[data-platform='android'] .lb-nav {
-  order: 0;
-  position: static;
-  flex-direction: row;
-  align-items: center;
-  width: 100%;
-  height: auto;
-  padding: 6px 8px;
-  border-top: 0;
-  border-bottom: 1px solid var(--outline-variant);
-  background: color-mix(in srgb, var(--surface) 88%, transparent);
-}
+  .lb-shell[data-platform='android'] .lb-nav {
+    order: 0;
+    position: static;
+    flex-direction: row;
+    align-items: center;
+    width: 100%;
+    height: auto;
+    padding: 6px 8px;
+    border-top: 0;
+    border-bottom: 1px solid var(--outline-variant);
+    background: color-mix(in srgb, var(--surface) 88%, transparent);
+  }
 
-.lb-shell[data-platform='android'] .lb-brand,
-.lb-shell[data-platform='android'] .lb-nav-toggle,
-.lb-shell[data-platform='android'] .lb-nav-resizer,
-.lb-shell[data-platform='android'] .lb-badge {
-  display: none;
-}
+  .lb-shell[data-platform='android'] .lb-brand,
+  .lb-shell[data-platform='android'] .lb-nav-toggle,
+  .lb-shell[data-platform='android'] .lb-nav-resizer,
+  .lb-shell[data-platform='android'] .lb-badge {
+    display: none;
+  }
 
-.lb-shell[data-platform='android'] .lb-navlist {
-  flex-direction: row;
-  flex: 1;
-  overflow-x: auto;
-  overflow-y: hidden;
-}
+  .lb-shell[data-platform='android'] .lb-navlist {
+    flex-direction: row;
+    flex: 1;
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
 
-.lb-shell[data-platform='android'] .lb-navitem {
-  width: auto;
-  padding: 6px 12px;
-  justify-content: flex-start;
-  border-radius: var(--radius-pill);
-  text-align: left;
-}
+  .lb-shell[data-platform='android'] .lb-navitem {
+    width: auto;
+    padding: 6px 12px;
+    justify-content: flex-start;
+    border-radius: var(--radius-pill);
+    text-align: left;
+  }
 
-.lb-shell[data-platform='android'] .lb-nav-label {
-  display: inline;
-}
+  .lb-shell[data-platform='android'] .lb-nav-label {
+    display: inline;
+  }
 
-.lb-shell[data-platform='android'] .lb-nav-initial {
-  display: none;
-}
+  .lb-shell[data-platform='android'] .lb-nav-initial {
+    display: none;
+  }
 
-.lb-shell[data-platform='android'] .lb-navactions {
-  margin-top: 0;
-  padding: 0 4px;
-  justify-content: flex-end;
+  .lb-shell[data-platform='android'] .lb-navactions {
+    margin-top: 0;
+    padding: 0 4px;
+    justify-content: flex-end;
+  }
 }
 
 .lb-shell[data-platform='android'] .lb-content {
@@ -3293,11 +3299,11 @@ body {
 }
 
 /* ---------- 窄屏：页签统一放顶部 ----------
- * 手机浏览器、桌面窄窗口与 Android 壳保持同一布局：
+ * 手机竖屏、桌面窄窗口与 Android 壳保持同一布局：
  * 顶部横向 tabs + 内容区，不再把导航放到底部。
- * 宽屏（≥840px）仍是左侧竖栏，不受影响。
+ * 宽屏（≥840px）与横屏（宽 ≥640px）走左侧竖栏，不受本规则影响。
  */
-@media (max-width: 839px) {
+@media (max-width: 639px), (max-width: 839px) and (orientation: portrait) {
   .lb-nav {
     order: 0;
     padding: 8px 12px calc(8px + env(safe-area-inset-top, 0px));
