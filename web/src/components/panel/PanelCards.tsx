@@ -232,8 +232,8 @@ function WeekBars({ scores }: { scores: WeekScoreDto[] }) {
  *
  * 空数组时**不能整张 return null**：网格布局是按卡位固定高度画的，
  * 卡片不渲染只会在面板上留一个 4 行高的空洞，看起来像「卡片丢了」。
- * 桌面壳的 `brokenSources` 目前恒为空（M9 的聚合还没接），
- * 所以这里必须自己把「无异常」和「还没读到」区分开并画出来。
+ * 桌面壳的 `brokenSources` 只列 `healthy = 0` 的插件源（M9 聚合），
+ * 因此空数组的语义是「确实没有断源」，但仍要与「还没读到」区分开。
  */
 export function SourceHealthCard({
   entries,
@@ -280,13 +280,13 @@ export function SourceHealthCard({
   return (
     <CardShell title="数据源状态" aside={aside}>
       {entries.map((entry) => {
-        const missing = entry.state === 'NO_PERMISSION'
+        const led = healthStateLabel(entry.state)
         return (
-          <div className="lb-healthrow" key={entry.displayName}>
+          <div className="lb-healthrow" key={`${entry.displayName}-${entry.state}`}>
             <div className="lb-healthrow-main">
               <div className="lb-healthrow-title">
                 <span>{entry.displayName}</span>
-                {!missing && <span className="lb-pill">二期接入</span>}
+                <span className={`lb-pill ${led.className}`}>{led.text}</span>
               </div>
               <Muted>{entry.message}</Muted>
             </div>
@@ -300,6 +300,25 @@ export function SourceHealthCard({
       })}
     </CardShell>
   )
+}
+
+/**
+ * 断源状态 → 胶囊文案。
+ *
+ * `DEGRADED` 是桌面壳聚合出来的真实断源（插件登录过期、接口变了、契约不匹配），
+ * 必须说「断源」而不是「二期接入」——后者会让人以为功能还没做。
+ */
+function healthStateLabel(state: string): { text: string; className: string } {
+  switch (state) {
+    case 'NO_PERMISSION':
+      return { text: '缺权限', className: 'lb-pill-warn' }
+    case 'DEGRADED':
+      return { text: '断源', className: 'lb-pill-danger' }
+    case 'NOT_IMPLEMENTED':
+      return { text: '未接入', className: '' }
+    default:
+      return { text: state || '异常', className: 'lb-pill-danger' }
+  }
 }
 
 /** 指标卡：三态由 Kotlin 侧判定，这里只做展示；「换源」保留卡片位置（S2） */

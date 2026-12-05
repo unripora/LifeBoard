@@ -740,7 +740,7 @@ pub fn overview(db: &Db, tab_id: &str) -> Result<Value, String> {
         "activeCount": active_count,
         "bestCurrentStreak": best_streak,
         "weekScores": week_scores(db, today),
-        "brokenSources": [],
+        "brokenSources": broken_sources(db),
         "rows": rows,
         "metrics": metric_readings(db, tab_id, today),
     }))
@@ -908,6 +908,71 @@ fn metric_display_name(db: &Db, source: &str) -> String {
             .unwrap_or(source)
             .to_string()
     })
+}
+
+/// 断源聚合（M9）：把 `source_health` 里 `healthy = 0` 的行转成面板卡片要的形状。
+///
+/// 只列插件源（`PLUGIN_<pluginId>:<metricKey>`）：内置源（屏幕使用、手动打卡）在桌面端
+/// 没有采集器，检查结果由 Kotlin 侧的 `SourceHealthChecker` 产生，不会写进这个库；
+/// 在这里凭空补一行只会让用户去找一个不存在的授权开关。
+///
+/// 同一插件多个指标各自失败时按指标各列一行，与 Android 侧口径一致。
+/// 健康为 1 的行不列——「一切正常」由前端的空态表达，不占用列表。
+fn broken_sources(db: &Db) -> Value {
+    let rows: Vec<(String, String)> = db
+        .with_writer(|conn| -> Result<Vec<(String, String)>, String> {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT sourceType,message FROM source_health WHERE healthy = 0 \
+                     ORDER BY sourceType",
+                )
+                .map_err(|error| error.to_string())?;
+            let mut cursor = stmt.query([]).map_err(|error| error.to_string())?;
+            let mut out = Vec::new();
+            while let Some(row) = cursor.next().map_err(|error| error.to_string())? {
+                out.push((
+                    row.get::<_, String>(0).map_err(|error| error.to_string())?,
+                    row.get::<_, String>(1).map_err(|error| error.to_string())?,
+                ));
+            }
+            Ok(out)
+        })
+        .unwrap_or_default();
+
+    Value::Array(
+        rows.into_iter()
+            .filter_map(|(source, message)| {
+                let rest = source.strip_prefix("PLUGIN_")?;
+                let (plugin_id, metric_key) = rest.split_once(':')?;
+                Some(json!({
+                    "displayName": plugin_source_label(db, source.as_str(), plugin_id, metric_key),
+                    // 具体原因（登录过期 / 接口变了 / 契约不匹配）由插件自己给，宿主不猜
+                    "message": if message.trim().is_empty() {
+                        "最近一次采集失败，插件未给出原因".to_string()
+                    } else {
+                        message
+                    },
+                    // 桌面端没有可跳转的授权页，state 只有一种：采集失败
+                    "state": "DEGRADED",
+                    "actionKey": Value::Null,
+                }))
+            })
+            .collect(),
+    )
+}
+
+/// 断源条目的展示名：`插件短名·指标名`（如 `mihealth·步数`）。
+///
+/// 桌面核心库里没有插件清单的 `displayName`（它只在壳的注册表里），
+/// 所以用 pluginId 的最后一段代替；指标名优先取 `metric_meta.displayName`。
+fn plugin_source_label(db: &Db, source: &str, plugin_id: &str, metric_key: &str) -> String {
+    let metric = metric_display_name(db, source);
+    let metric = metric.strip_prefix("PLUGIN_").unwrap_or(metric.as_str());
+    // 兜底路径下拿到的是整条 sourceType（`pluginId:metricKey`），只留指标名
+    let metric = metric.rsplit(':').next().unwrap_or(metric);
+    let metric = if metric.trim().is_empty() { metric_key } else { metric };
+    let short = plugin_id.rsplit('.').next().unwrap_or(plugin_id);
+    format!("{short}·{metric}")
 }
 
 fn latest_metric(db: &Db, source: &str, bucket: &str, today: &str) -> Option<(String, f64)> {
@@ -1177,5 +1242,76 @@ mod tests {
         let value = read_card(&db, "card_3", Some("{\"v\":9,\"type\":\"LINE\"}"), NaiveDate::from_ymd_opt(2026, 12, 1).unwrap());
         assert_eq!(value["state"], "CONFIG_ERROR");
         assert_eq!(value["configError"], true);
+    }
+
+    #[test]
+    fn 断源只列健康为0的插件源() {
+        let db = fixture();
+        db.with_writer(|conn| {
+            conn.execute(
+                "INSERT INTO metric_meta(sourceType,pluginId,metricKey,displayName,unit,bucket,updatedAt) \
+                 VALUES('PLUGIN_com.lifeboard.plugin.mihealth:steps','com.lifeboard.plugin.mihealth',\
+                 'steps','步数','步','STEPS',0)",
+                [],
+            )
+            .map_err(|error| error.to_string())?;
+            // healthy=0：登录过期，应当出现在列表里
+            conn.execute(
+                "INSERT INTO source_health(sourceType,healthy,lastSuccessAt,message) \
+                 VALUES('PLUGIN_com.lifeboard.plugin.mihealth:steps',0,0,'登录状态已失效，请重新登录')",
+                [],
+            )
+            .map_err(|error| error.to_string())?;
+            // healthy=1：正常，不该出现
+            conn.execute(
+                "INSERT INTO source_health(sourceType,healthy,lastSuccessAt,message) \
+                 VALUES('PLUGIN_com.lifeboard.demo.web:visits',1,0,'')",
+                [],
+            )
+            .map_err(|error| error.to_string())?;
+            // 内置源即便失败也不列：桌面端没有采集器，补一行会误导用户去找授权开关
+            conn.execute(
+                "INSERT INTO source_health(sourceType,healthy,lastSuccessAt,message) \
+                 VALUES('SCREEN_TIME',0,0,'未授予使用情况访问权限')",
+                [],
+            )
+            .map_err(|error| error.to_string())?;
+            Ok(())
+        })
+        .unwrap();
+
+        let value = broken_sources(&db);
+        let entries = value.as_array().unwrap();
+        assert_eq!(entries.len(), 1, "只有 healthy=0 的插件源应被列出");
+        assert_eq!(entries[0]["displayName"], "mihealth·步数");
+        assert_eq!(entries[0]["state"], "DEGRADED");
+        assert_eq!(entries[0]["message"], "登录状态已失效，请重新登录");
+        assert_eq!(entries[0]["actionKey"], Value::Null);
+    }
+
+    #[test]
+    fn 断源无记录与空原因都能给出可读结果() {
+        let db = fixture();
+        assert_eq!(broken_sources(&db).as_array().unwrap().len(), 0, "无记录应为空数组");
+
+        db.with_writer(|conn| {
+            conn.execute(
+                "INSERT INTO source_health(sourceType,healthy,lastSuccessAt,message) \
+                 VALUES('PLUGIN_com.lifeboard.plugin.dsh:conversations',0,0,'')",
+                [],
+            )
+            .map_err(|error| error.to_string())?;
+            Ok(())
+        })
+        .unwrap();
+
+        let value = broken_sources(&db);
+        let entry = &value.as_array().unwrap()[0];
+        // 没有 metric_meta 时退回指标键，仍能认出是哪个源
+        assert_eq!(entry["displayName"], "dsh·conversations");
+        assert!(
+            entry["message"].as_str().unwrap().contains("未给出原因"),
+            "空原因要换成可读文案，而不是留空白"
+        );
     }
 }
