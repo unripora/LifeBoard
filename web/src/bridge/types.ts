@@ -650,6 +650,8 @@ export interface PluginWebPageDto {
   available: boolean
   entry: string | null
   html: string | null
+  /** manifest `web.external`：非空表示页面是外部网址，iframe 不挂 sandbox、无桥 */
+  external: string | null
   message: string | null
 }
 

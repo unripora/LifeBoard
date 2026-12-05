@@ -16,6 +16,7 @@ pub fn web_page(web: Option<&dyn PluginWeb>, plugin_id: &str) -> Value {
             "available": false,
             "entry": Value::Null,
             "html": Value::Null,
+            "external": Value::Null,
             "message": "插件网页能力未装配",
         });
     };
@@ -24,12 +25,14 @@ pub fn web_page(web: Option<&dyn PluginWeb>, plugin_id: &str) -> Value {
             "available": false,
             "entry": Value::Null,
             "html": Value::Null,
+            "external": Value::Null,
             "message": "这个插件没有网页入口",
         }),
         Some(page) => json!({
             "available": true,
             "entry": page.entry,
             "html": page.html,
+            "external": page.external,
             "message": Value::Null,
         }),
     }

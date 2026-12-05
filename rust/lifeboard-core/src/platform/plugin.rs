@@ -125,10 +125,15 @@ pub struct PluginRawPage {
 }
 
 /// 插件网页入口。
+///
+/// `external` 非空表示 manifest 声明的外部网址（`web.external`）：它不属于插件包，
+/// 由宿主用**不挂 sandbox** 的 iframe 直接加载，因此没有引导脚本、也没有桥。
+/// 两个字段互斥：有 `external` 时不看 `entry`。
 #[derive(Debug, Clone)]
 pub struct PluginWebPage {
     pub entry: String,
     pub html: String,
+    pub external: Option<String>,
 }
 
 /// `http.fetch` 请求；字段与桥参数一一对应。

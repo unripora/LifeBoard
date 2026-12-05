@@ -81,6 +81,22 @@ Web 前端（双端共用）       全屏页面、歌词/可视化、书签 UI
 - **独立窗口仅桌面**：Android 没有“应用内独立进程窗口”，用覆盖层；桌面窗口作为可选项。
 - **权限显式声明**：`surface.fullscreen`、`session.background`、`media.background`，首次调用弹确认，可撤销。
 
+## 🌐 外部网页入口（12-06，桌面端）
+
+插件在 manifest 里写 `web.external`，沉浸页就直接铺那个网址。这一支**不挂 sandbox**：
+页面是那个站点自己的 origin，登录态 / localStorage / Cookie 全归它，代价是宿主注入不进
+引导脚本、也接不上桥（`window.lifeboard` 在外部页面里不存在）。
+
+- **校验**（`package.rs::parse_web_external`）：只接受 http/https；主机限
+  `localhost` / `127.0.0.1` / `10.*` / `172.16-31.*` / `192.168.*`；带用户名密码、
+  `169.254.*`（云元数据端点）一律拒载。
+- **优先级**：声明了就压过包内 `web/index.html`（显式声明优先），此时 `page.entry` 为空。
+- **落点**：`DesktopWeb::page` 返回 `external` → `PluginFrame` 换成不沙箱 iframe
+  （`allow="autoplay; fullscreen; encrypted-media; …"`）→ CSP `frame-src` / `child-src`
+  放行 `http:` / `https:`。
+- **卡片与详情页不内嵌**：只显示「在沉浸页打开」，避免把整站塞进一张卡。
+- **尚未做**：外部页面的桥、公网域名、每插件独立存储目录。
+
 ## 🚨 风险与问题
 
 | 风险 | 影响 | 预案 |
@@ -97,6 +113,7 @@ Web 前端（双端共用）       全屏页面、歌词/可视化、书签 UI
 
 | 时间 | 操作 | 说明 |
 |------|------|------|
+| 12-06 | 🔄 范围变更 | 新增「插件提供外部网址 → 沉浸页不沙箱渲染」；原「不接 Folia」仍指不引入 Docker/不内置 Folia，改由插件侧自备地址。OBS 浏览器源无音频（`ObsWebSourceApp.tsx:24`、`zh-CN.ts:3447`），不可作为沉浸页来源 |
 | 12-01 | 🔄 扩大范围 | 纳入 Android、折叠书签、后台音频；音频设门槛并分平台 |
 | 12-01 | ✅ P 完成 | WBS、DoD、决策门与回滚 |
 | 12-01 | ✅ I 完成 | 覆盖层/独立窗口对比，会话与媒体分层 |

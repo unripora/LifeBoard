@@ -302,6 +302,15 @@ impl DesktopWeb {
 impl PluginWeb for DesktopWeb {
     fn page(&self, plugin_id: &str) -> Option<PluginWebPage> {
         let entry = self.registry.find_trusted(plugin_id)?;
+        // manifest 显式声明的外部网址优先：它不在插件包里，由 iframe 直接加载
+        // （不挂 sandbox，因此没有引导脚本、也没有桥）。校验已在 manifest 解析时做完。
+        if let Some(external) = entry.package.manifest.web_external.clone() {
+            return Some(PluginWebPage {
+                entry: String::new(),
+                html: String::new(),
+                external: Some(external),
+            });
+        }
         let archive = files::read_archive(&entry.archive_name).ok()?;
         for candidate in ["web/index.html", "index.html"] {
             let Some(bytes) = archive.get(candidate) else {
@@ -324,6 +333,7 @@ impl PluginWeb for DesktopWeb {
             return Some(PluginWebPage {
                 entry: candidate.to_string(),
                 html: String::new(),
+                external: None,
             });
         }
         None

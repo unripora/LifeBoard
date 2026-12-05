@@ -63,11 +63,22 @@ export function PluginFrame({
   pluginId,
   title,
   fill = false,
+  external,
 }: {
   pluginId: string
   title?: string
   /** 沉浸式覆盖层用：iframe 铺满容器，忽略页面的 resize 上报 */
   fill?: boolean
+  /**
+   * 插件声明的外部网址（manifest `web.external`）。
+   *
+   * 指向它时 iframe **不挂 sandbox**：这个页面不是插件包里的资源，而是另一套
+   * 完整应用（自带登录、存储、播放器）。挂了 sandbox 它就没有 origin，
+   * localStorage / Cookie 全废，登录和播放都会坏——这正是要放开的那一处。
+   * 代价：宿主注入不进引导脚本，`window.lifeboard` 在这个页面里不存在，
+   * 也就没有桥。地址的主机白名单在 manifest 解析时已校验（本机/私网）。
+   */
+  external?: string | null
 }) {
   const frameRef = useRef<HTMLIFrameElement | null>(null)
   const destroyed = useRef(false)
@@ -126,7 +137,11 @@ export function PluginFrame({
     [pluginId],
   )
 
-  const src = useMemo(() => pluginPageUrl(pluginId), [pluginId])
+  const externalUrl = external?.trim() ? external.trim() : null
+  const src = useMemo(
+    () => externalUrl ?? pluginPageUrl(pluginId),
+    [externalUrl, pluginId],
+  )
 
   useEffect(() => {
     destroyed.current = false
@@ -270,8 +285,14 @@ export function PluginFrame({
         ref={frameRef}
         className="lb-frame-body"
         title={title ?? `插件 ${pluginId}`}
-        sandbox="allow-scripts"
-        referrerPolicy="no-referrer"
+        // 外部网址那一支刻意不挂 sandbox：它要自己的 origin（见 external 注释）
+        sandbox={externalUrl ? undefined : 'allow-scripts'}
+        allow={
+          externalUrl
+            ? 'autoplay; fullscreen; encrypted-media; picture-in-picture; clipboard-write; web-share'
+            : undefined
+        }
+        referrerPolicy={externalUrl ? undefined : 'no-referrer'}
         src={src}
         style={fill ? undefined : { height }}
         onLoad={() => {
@@ -280,7 +301,7 @@ export function PluginFrame({
             '*',
           )
         }}
-        onError={() => setError('插件页面加载失败')}
+        onError={() => setError(externalUrl ? '外部网页加载失败' : '插件页面加载失败')}
       />
       {pendingScan ? (
         <div className="lb-frame-confirm" role="alertdialog" aria-label="插件请求使用相机扫码">

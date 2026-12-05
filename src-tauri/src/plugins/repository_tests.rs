@@ -169,6 +169,26 @@ fn write_web_archive(dir: &Path, id: &str, allowlist: &[&str]) -> PathBuf {
     path
 }
 
+/// 只声明外部网页入口的包：没有 `web/index.html`，页面来自 manifest 的网址。
+fn write_external_archive(dir: &Path, id: &str, url: &str) -> PathBuf {
+    let path = dir.join(format!("{id}.jsplugin"));
+    let file = std::fs::File::create(&path).unwrap();
+    let mut writer = zip::ZipWriter::new(file);
+    let options = SimpleFileOptions::default();
+    let manifest = serde_json::json!({
+        "schemaVersion": 1, "id": id, "name": format!("插件{id}"),
+        "version": "1.0.0", "versionCode": 1, "entry": "main.js", "apiVersion": 1,
+        "lifecycle": "onDemand", "metrics": [],
+        "web": { "external": url }
+    });
+    writer.start_file("manifest.json", options).unwrap();
+    writer.write_all(manifest.to_string().as_bytes()).unwrap();
+    writer.start_file("main.js", options).unwrap();
+    writer.write_all(b"export function fetch() { return { status: 'empty' }; }").unwrap();
+    writer.finish().unwrap();
+    path
+}
+
 fn fetch_request(url: &str) -> PluginWebRequest {
     PluginWebRequest {
         url: url.to_string(), method: "GET".to_string(), headers: BTreeMap::new(),
@@ -451,8 +471,10 @@ fn 撤销信任后网页与代理白名单同时收口() {
 
     let web = DesktopWeb::new(registry.clone());
     let page = web.page("webby").expect("已信任插件应能打开网页");
-    assert!(page.html.contains("<style>"), "{}", page.html);
-    assert!(page.html.contains("data:image/png;base64,"), "{}", page.html);
+    // 页面由 `lbplugin` 协议按 URL 加载，`html` 固定空串（内联是 srcdoc 时代的做法）
+    assert_eq!(page.entry, "web/index.html");
+    assert!(page.external.is_none());
+    assert!(page.html.is_empty());
     let proxy = crate::proxy_host::build_proxy(registry.clone());
     assert_eq!(proxy.allowlist("webby").manifest, vec!["127.0.0.1".to_string()]);
 
@@ -463,6 +485,30 @@ fn 撤销信任后网页与代理白名单同时收口() {
     let result = web.fetch("webby", &fetch_request("http://127.0.0.1:9/"));
     assert_eq!(result.error.as_deref(), Some("插件未信任或未加载"));
     assert!(proxy.allowlist("webby").manifest.is_empty(), "撤销信任后 manifest 白名单不可读");
+}
+
+/// manifest 声明 `web.external` 时：即使包里没有 `web/index.html`，也算有网页入口，
+/// 且入口就是这个网址；包内 HTML 不参与。
+#[test]
+fn 外部网页入口不依赖包内页面() {
+    let _guard = ENV_LOCK.lock().unwrap();
+    let root = unique_home("lifeboard_web_external");
+    let plugins_root = root.join(".lifeboard").join("js-plugins");
+    let _archive = write_external_archive(&plugins_root, "folia", "http://127.0.0.1:3000/");
+
+    let (registry, repo) = test_registry(&root);
+    assert_eq!(repo.pending().len(), 1, "包应先进入待信任列表");
+    assert!(repo.trust("folia", &[]));
+
+    let web = DesktopWeb::new(registry.clone());
+    let page = web.page("folia").expect("声明了外部入口就算有网页");
+    assert_eq!(page.external.as_deref(), Some("http://127.0.0.1:3000/"));
+    assert!(page.entry.is_empty(), "外部入口不看包内页面：{}", page.entry);
+    assert!(page.html.is_empty());
+
+    // 撤销信任后与包内页面同一条规则：一律不可打开
+    assert!(repo.revoke_trust("folia"));
+    assert!(web.page("folia").is_none());
 }
 
 /// 同一插件的后续请求要自动带 Cookie；清除后旧登录态不得保留。

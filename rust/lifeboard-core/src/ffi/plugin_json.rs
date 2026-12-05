@@ -365,6 +365,8 @@ pub fn parse_web_result(text: &str) -> PluginWebResult {
 struct WebPageJson {
     entry: String,
     html: String,
+    #[serde(default)]
+    external: Option<String>,
 }
 
 pub fn parse_web_page(text: Option<String>) -> Option<PluginWebPage> {
@@ -372,6 +374,7 @@ pub fn parse_web_page(text: Option<String>) -> Option<PluginWebPage> {
     Some(PluginWebPage {
         entry: raw.entry,
         html: raw.html,
+        external: raw.external,
     })
 }
 

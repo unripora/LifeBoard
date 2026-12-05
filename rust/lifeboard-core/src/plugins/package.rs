@@ -48,6 +48,8 @@ pub struct PluginManifest {
     pub credential_spec: Vec<CredentialSpec>,
     pub pinned_ca_sha256: Option<String>,
     pub http_allowlist: Vec<String>,
+    /// `web.external`：外部网页入口（本机/私网），存在时沉浸页按它加载且**不挂沙箱**。
+    pub web_external: Option<String>,
     pub requires: Vec<String>,
     pub description: Option<String>,
     pub author: Option<String>,
@@ -140,6 +142,8 @@ impl PluginManifest {
             }
         }
 
+        let web_external = parse_web_external(object.get("web"))?;
+
         let pinned_ca_sha256 = match text(object, "pinnedCaSha256").trim() {
             "" => None,
             value if value.eq_ignore_ascii_case(PINNED_CA_RUNTIME) => {
@@ -179,12 +183,65 @@ impl PluginManifest {
             credential_spec: parse_credentials(object.get("credentialSpec")),
             pinned_ca_sha256,
             http_allowlist: allowlist,
+            web_external,
             requires,
             description: optional_text(object, "description"),
             author: optional_text(object, "author"),
             homepage: optional_text(object, "homepage"),
             default_tab_name: optional_text(object, "defaultTabName"),
         })
+    }
+}
+
+/// `web.external`：外部网页入口。
+///
+/// 这条地址进的是**不挂 sandbox** 的 iframe（见 `SurfaceHost`），页面因此拥有
+/// 自己的 origin：Cookie、localStorage、登录态全归那个站点，宿主也注入不进引导
+/// 脚本、接不上桥。所以只接受 http/https，且主机必须是本机或私网——
+/// 一旦放开公网，插件就能把任意站点塞进沉浸页，用户以为在用自己的插件，
+/// 实际看的是别人家的网站。
+pub fn parse_web_external(web: Option<&Value>) -> Result<Option<String>, String> {
+    let Some(web) = web else {
+        return Ok(None);
+    };
+    let Some(object) = web.as_object() else {
+        return Err("manifest 的 web 必须是对象".to_string());
+    };
+    let raw = object
+        .get("external")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let url = url::Url::parse(raw)
+        .map_err(|_| format!("web.external 不是合法网址：\"{raw}\"（要带 http:// 或 https://）"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(format!("web.external 只接受 http/https，当前为 \"{}\"", url.scheme()));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("web.external 不能带用户名或密码".to_string());
+    }
+    let host = url.host_str().unwrap_or("");
+    if !is_private_host(host) {
+        return Err(format!(
+            "web.external 只接受本机或私网主机（localhost / 127.0.0.1 / 10.* / 172.16-31.* / 192.168.*），当前为 \"{host}\""
+        ));
+    }
+    Ok(Some(raw.to_string()))
+}
+
+/// 本机 / 私网判定。刻意**不含** 169.254.*（链路本地，云上常是元数据端点）。
+fn is_private_host(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if host == "localhost" || host.ends_with(".localhost") {
+        return true;
+    }
+    match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(v4)) => v4.is_loopback() || v4.is_private(),
+        Ok(std::net::IpAddr::V6(v6)) => v6.is_loopback(),
+        Err(_) => false,
     }
 }
 
@@ -478,6 +535,29 @@ mod tests {
         assert_eq!(manifest.pinned_ca_sha256.as_deref(), Some("runtime"));
         assert_eq!(manifest.metrics[0].metric_key, "TURN_DONE");
         assert!(manifest.credential_spec[0].secret);
+    }
+
+    #[test]
+    fn 外部网页入口只收本机与私网() {
+        let parsed = |json: &str| PluginManifest::parse(json).map(|m| m.web_external);
+        assert_eq!(
+            parsed(r#"{"id":"a","web":{"external":"http://127.0.0.1:3000/"}}"#).unwrap().as_deref(),
+            Some("http://127.0.0.1:3000/")
+        );
+        assert_eq!(
+            parsed(r#"{"id":"a","web":{"external":"https://192.168.1.14:3000/x?y=1"}}"#)
+                .unwrap()
+                .as_deref(),
+            Some("https://192.168.1.14:3000/x?y=1")
+        );
+        // 不声明时为空
+        assert_eq!(parsed(r#"{"id":"a"}"#).unwrap(), None);
+        // 公网域名、非 http、带凭据、云元数据地址、web 不是对象：一律拒载
+        assert!(parsed(r#"{"id":"a","web":{"external":"https://music.example.com/"}}"#).is_err());
+        assert!(parsed(r#"{"id":"a","web":{"external":"file:///c:/x.html"}}"#).is_err());
+        assert!(parsed(r#"{"id":"a","web":{"external":"http://u:p@127.0.0.1:1/"}}"#).is_err());
+        assert!(parsed(r#"{"id":"a","web":{"external":"http://169.254.169.254/"}}"#).is_err());
+        assert!(parsed(r#"{"id":"a","web":[]}"#).is_err());
     }
 
     #[test]

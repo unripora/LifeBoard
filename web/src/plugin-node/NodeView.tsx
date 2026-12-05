@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react'
+import { bridge } from '../bridge'
 import type { PluginNodeDto } from '../bridge/types'
 import { Card } from '../components/Card'
 import { PluginFrame } from '../plugin-iframe/PluginFrame'
 import { usePluginWeb } from '../store/pluginWeb'
+import { useSurface } from '../store/surface'
 import { useWidgets } from '../store/widgets'
 import { InputNodeView, SelectNodeView, SliderNodeView } from './NodeControls'
 import { NodeChat } from './NodeChat'
@@ -406,6 +408,33 @@ export function WidgetCard({
     return (
       <Card>
         <div className="lb-card-muted">正在读取插件页面…</div>
+      </Card>
+    )
+  }
+
+  if (page?.available && page.external) {
+    // 外部网页入口不在插件包里，是另一套完整应用：塞进卡片只会得到一张缩小的
+    // 登录页。它该去的地方是沉浸层（那里铺满视口、且不挂 sandbox）。
+    return (
+      <Card>
+        <div className="lb-card-muted">这个插件只有外部网页入口，需要在沉浸式页面里打开。</div>
+        <button
+          type="button"
+          className="lb-btn lb-btn-primary"
+          onClick={() => {
+            void (async () => {
+              try {
+                await bridge.call('surface.enter', { pluginId })
+              } catch {
+                // 宿主未实现 Surface 时不硬闯：保持卡片状态，用户可再试
+                return
+              }
+              await useSurface.getState().enter(pluginId)
+            })()
+          }}
+        >
+          在沉浸页打开
+        </button>
       </Card>
     )
   }

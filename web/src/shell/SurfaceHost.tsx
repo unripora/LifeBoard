@@ -63,7 +63,12 @@ export function SurfaceHost() {
       {phase === 'foreground' && !needsAuth && (
         <div className="lb-surface-stage">
           {page?.available ? (
-            <PluginFrame pluginId={pluginId} title={page.entry ?? undefined} fill />
+            <PluginFrame
+              pluginId={pluginId}
+              external={page.external}
+              title={page.entry || undefined}
+              fill
+            />
           ) : (
             <div className="lb-surface-placeholder">
               {pageChecked

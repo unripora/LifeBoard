@@ -1833,12 +1833,19 @@ const mockBridge: NativeBridge = {
       case 'plugin.web.page': {
         const { pluginId } = params as { pluginId: string }
         if (pluginId !== 'demo') {
-          return { available: false, entry: null, html: null, message: '示例插件没有网页入口' }
+          return {
+            available: false,
+            entry: null,
+            html: null,
+            external: null,
+            message: '示例插件没有网页入口',
+          }
         }
         return {
           available: true,
           entry: 'web/index.html',
           html: MOCK_PLUGIN_WEB_HTML,
+          external: null,
           message: null,
         }
       }

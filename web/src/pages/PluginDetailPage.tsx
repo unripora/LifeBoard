@@ -9,7 +9,7 @@ import { bridge } from '../bridge'
 import type { PluginNodeDto } from '../bridge/types'
 import { usePluginDetail, type RawRangeKey } from '../store/pluginDetail'
 import { usePluginWeb } from '../store/pluginWeb'
-import { readSurfaceAuth, writeSurfaceAuth } from '../store/surface'
+import { readSurfaceAuth, writeSurfaceAuth, useSurface } from '../store/surface'
 
 /** 树上是否有宿主托管值（会话消息/状态/输入开关）：有就需要轮询等快照 */
 function nodeHasBindings(node: PluginNodeDto | null | undefined): boolean {
@@ -429,7 +429,30 @@ export function PluginDetailPage() {
               <div className="lb-block-title">插件自定义</div>
               {info.trusted ? (
                 hasPage ? (
-                  <PluginFrame pluginId={pluginId} title={page?.entry ?? undefined} />
+                  page?.external ? (
+                    // 外部网页是另一套完整应用，详情页这一块放不下，只给入口
+                    <div className="lb-hint">
+                      这个插件使用外部网页入口（{page.external}），需要在沉浸式页面里打开。
+                      <button
+                        type="button"
+                        className="lb-btn"
+                        onClick={() => {
+                          void (async () => {
+                            try {
+                              await bridge.call('surface.enter', { pluginId })
+                            } catch {
+                              return
+                            }
+                            await useSurface.getState().enter(pluginId)
+                          })()
+                        }}
+                      >
+                        在沉浸页打开
+                      </button>
+                    </div>
+                  ) : (
+                    <PluginFrame pluginId={pluginId} title={page?.entry ?? undefined} />
+                  )
                 ) : root ? (
                   <PluginSections
                     root={root}
