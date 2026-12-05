@@ -22,6 +22,14 @@ export const ALLOWED_FRAME_METHODS = [
   // PluginFrame 收到本方法后先弹确认条，用户点「允许扫码」才调用桥。
   // iframe 自报的「用户主动操作」不可信——插件页可以伪造一次点击。
   'barcode.scan',
+  // 媒体播放（P2）：不经过桥，由宿主主文档的播放器执行——折叠 iframe 后声音不能断。
+  // 域名白名单（manifest.httpAllowlist / 代理覆盖）仍在宿主侧校验，见 media/player.ts。
+  'media.play',
+  'media.pause',
+  'media.resume',
+  'media.stop',
+  'media.seek',
+  'media.state',
 ] as const
 
 export type FrameMethod = (typeof ALLOWED_FRAME_METHODS)[number]

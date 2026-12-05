@@ -1,5 +1,10 @@
 import { create } from 'zustand'
 import { bridge } from '../bridge'
+import {
+  restore as restoreMedia,
+  stop as stopMedia,
+  suspendOwner as suspendMediaOwner,
+} from '../media/player'
 
 /**
  * 沉浸式 Surface 的三态与内存度量（P0，桌面先行）。
@@ -187,6 +192,11 @@ export const useSurface = create<SurfaceStore>((set, get) => ({
   async enter(pluginId, meta) {
     if (!pluginId) return
     const ticket = ++operation
+    // 抢占（P2 策略 A）：必须同步发生，不能等授权读写和内存采样——
+    // 那两步都是 await，晚一步就会出现「画面已经切到 B、A 还在响」的空窗。
+    // 被暂停的会话记住位置，回到原插件时由 restoreMedia 续播。
+    const previous = get().pluginId
+    if (previous && previous !== pluginId) suspendMediaOwner(pluginId)
     // 授权与浮标位置并行读，避免进入路径上串行等待两次桥调用
     const [granted, savedPos] = await Promise.all([readSurfaceAuth(pluginId), loadBadgeOnce()])
     if (ticket !== operation) return
@@ -214,6 +224,8 @@ export const useSurface = create<SurfaceStore>((set, get) => ({
       needsAuth: false,
       metrics: { ...EMPTY_METRICS, baselineMb },
     })
+    // 回到这个插件：被抢占时暂停过的会话接着播，用户自己暂停过的保持暂停
+    void restoreMedia(pluginId)
   },
 
   async grant() {
@@ -280,13 +292,17 @@ export const useSurface = create<SurfaceStore>((set, get) => ({
   },
 
   async stop() {
-    // P2 接媒体后：先停后台播放再关闭；当前没有媒体运行时，停止即关闭
+    // 长按浮标 / 停止按钮：先停播放再关闭，与 close 里的停止是同一件事
     await get().close()
   },
 
   async close() {
     if (get().phase === 'closed') return
     const ticket = ++operation
+    // 停止后释放（P2）：先停掉这个插件的播放并丢掉会话快照，再卸页面。
+    // 放在 set 之前是同步的，避免关闭动画期间还有声音在响。
+    const playing = get().pluginId
+    if (playing) stopMedia(playing)
     set({ phase: 'closed', pluginId: null, pluginLabel: null, pluginIcon: null, needsAuth: false })
     await afterUnmount()
     if (ticket !== operation) return

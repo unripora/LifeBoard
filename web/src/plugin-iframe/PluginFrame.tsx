@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { bridge } from '../bridge'
 import type { BridgeMethod } from '../bridge/types'
+import { handleMediaCall, isMediaMethod } from '../media/player'
 import {
   FRAME_FLAG,
   createChannelId,
@@ -159,6 +160,17 @@ export function PluginFrame({
       // 扫码会拉起相机权限与扫码界面，必须经宿主确认后才落到桥上
       if (method === 'barcode.scan') {
         requestScan(requestId, data.params)
+        return
+      }
+      // 媒体播放不进桥：播放器挂在宿主主文档，折叠后仍然活着。
+      // pluginId 一律用宿主掌握的这一个，插件无法冒充别的包去播。
+      if (isMediaMethod(method)) {
+        try {
+          const result = await handleMediaCall(method, data.params, pluginId)
+          reply(requestId, true, result)
+        } catch (cause) {
+          reply(requestId, false, undefined, cause instanceof Error ? cause.message : String(cause))
+        }
         return
       }
       const params = { ...(data.params as Record<string, unknown> | null), pluginId }

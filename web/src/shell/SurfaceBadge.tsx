@@ -1,14 +1,19 @@
 import { useEffect, useRef } from 'react'
 import { Icon, isIconName } from '../components/Icon'
+import { pauseByUser, resumeCurrent, useMedia } from '../media/player'
 import { useSurface } from '../store/surface'
 
 /**
- * 折叠态浮标（P1）。
+ * 折叠态浮标（P1 + P2）。
  *
  * 折叠后页面已被卸载，壳恢复正常可用，只在右侧留一个小浮标：
  * - **点击**：恢复页面（未移动即视为点击，与拖动共用指针事件）
  * - **拖动**：任意位置拖动，松手落盘到宿主设置 `surface.badge.pos`
- * - **长按**：停止后台任务并关闭（P2 接媒体后先停播放再走 `stop`）
+ * - **长按**：停止后台任务并关闭
+ *
+ * P2 起，如果当前插件有播放会话，浮标同时是**遥控器**：显示曲名与进度，
+ * 右侧多两个按钮（播放/暂停、停止）。播放器挂在宿主主文档，所以页面折叠后
+ * 声音不断，进度也照样走。
  *
  * 位置以视口右侧/顶部为基准，避免侧栏宽度变化导致浮标漂移；
  * 视口变化时重新夹进可见区域。键盘可达：Enter/Space 恢复，Delete 停止。
@@ -27,6 +32,14 @@ interface DragState {
   timer: number | null
 }
 
+function formatTime(ms: number | null): string {
+  if (ms == null || !Number.isFinite(ms) || ms < 0) return '--:--'
+  const total = Math.round(ms / 1000)
+  const minutes = Math.floor(total / 60)
+  const seconds = total % 60
+  return `${minutes}:${String(seconds).padStart(2, '0')}`
+}
+
 export function SurfaceBadge() {
   const pluginId = useSurface((s) => s.pluginId)
   const label = useSurface((s) => s.pluginLabel)
@@ -37,6 +50,12 @@ export function SurfaceBadge() {
   const rememberBadge = useSurface((s) => s.rememberBadge)
   const resume = useSurface((s) => s.resume)
   const stop = useSurface((s) => s.stop)
+
+  const mediaPlugin = useMedia((s) => s.pluginId)
+  const mediaStatus = useMedia((s) => s.status)
+  const mediaTitle = useMedia((s) => s.title)
+  const mediaPosition = useMedia((s) => s.positionMs)
+  const mediaDuration = useMedia((s) => s.durationMs)
 
   const dragRef = useRef<DragState | null>(null)
 
@@ -60,6 +79,16 @@ export function SurfaceBadge() {
 
   if (!pluginId) return null
 
+  // 只认当前折叠插件的会话：被别的插件抢占时浮标让位（P2 策略 A）
+  const hasMedia = mediaPlugin === pluginId && mediaStatus !== 'idle'
+  const busy = mediaStatus === 'loading'
+  const playing = mediaStatus === 'playing' || busy
+  const timeText = hasMedia
+    ? mediaDuration != null && mediaDuration > 0
+      ? `${formatTime(mediaPosition)} / ${formatTime(mediaDuration)}`
+      : formatTime(mediaPosition)
+    : ''
+
   function clearTimer(state: DragState | null) {
     if (state?.timer != null) {
       window.clearTimeout(state.timer)
@@ -69,6 +98,8 @@ export function SurfaceBadge() {
 
   function onPointerDown(event: React.PointerEvent<HTMLDivElement>) {
     if (event.button !== 0) return
+    // 控制按钮只接点击：落在这里启动拖动，会把点击吃成「未移动 → 恢复页面」
+    if ((event.target as HTMLElement).closest('[data-badge-action]')) return
     const state: DragState = {
       pointerId: event.pointerId,
       startX: event.clientX,
@@ -137,21 +168,25 @@ export function SurfaceBadge() {
 
   const name = label ?? pluginId
   const iconName = icon && isIconName(icon) ? icon : 'plugin'
-  const status =
-    metrics.savedMb != null ? `已折叠 · 回收 ${metrics.savedMb} MB` : '已折叠 · 内存已清理'
+  const status = hasMedia
+    ? `${name} · ${timeText}`
+    : metrics.savedMb != null
+      ? `已折叠 · 回收 ${metrics.savedMb} MB`
+      : '已折叠 · 内存已清理'
   const detail =
     metrics.baselineMb != null && metrics.afterCollapseMb != null
       ? `内存 ${metrics.baselineMb} → ${metrics.afterCollapseMb} MB`
       : ''
+  const hint = hasMedia ? '点击恢复 · 长按或停止键关闭' : '点击恢复 · 长按停止'
 
   return (
     <div
-      className="lb-surface-badge"
+      className={`lb-surface-badge${hasMedia ? ' lb-surface-badge--media' : ''}`}
       style={{ right: pos.right, top: pos.top }}
       role="button"
       tabIndex={0}
-      aria-label={`${name}：沉浸式页面已折叠，点击恢复，长按停止`}
-      title={[detail, '点击恢复 · 长按停止'].filter(Boolean).join(' · ')}
+      aria-label={`${name}：沉浸式页面已折叠${hasMedia ? `，正在播放 ${mediaTitle ?? ''}` : ''}，点击恢复，长按停止`}
+      title={[detail, hint].filter(Boolean).join(' · ')}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={endDrag}
@@ -162,9 +197,37 @@ export function SurfaceBadge() {
         <Icon name={iconName} size={16} />
       </span>
       <span className="lb-surface-badge-text">
-        <span className="lb-surface-badge-name">{name}</span>
+        <span className="lb-surface-badge-name">{hasMedia ? (mediaTitle ?? name) : name}</span>
         <span className="lb-surface-badge-status">{status}</span>
       </span>
+      {hasMedia ? (
+        <span className="lb-surface-badge-actions" data-badge-action="">
+          <button
+            type="button"
+            className="lb-surface-badge-btn"
+            data-badge-action=""
+            disabled={busy}
+            aria-label={playing ? '暂停播放' : '继续播放'}
+            title={playing ? '暂停' : '播放'}
+            onClick={() => {
+              if (playing) pauseByUser()
+              else void resumeCurrent()
+            }}
+          >
+            <Icon name={playing ? 'player-pause' : 'player-play'} size={15} />
+          </button>
+          <button
+            type="button"
+            className="lb-surface-badge-btn"
+            data-badge-action=""
+            aria-label="停止播放并关闭"
+            title="停止并关闭"
+            onClick={() => void stop()}
+          >
+            <Icon name="player-stop" size={15} />
+          </button>
+        </span>
+      ) : null}
     </div>
   )
 }

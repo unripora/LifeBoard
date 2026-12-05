@@ -719,3 +719,59 @@ export type ActionResult =
     /** 请求宿主立刻跑一次完整采集并落库。 */
     | { type: 'triggerSync' }
     | { type: 'noop' };
+
+// ---------------------------------------------------------------------------
+// 媒体播放（P2）
+// ---------------------------------------------------------------------------
+
+/**
+ * `lifeboard.call('media.play', req)` 的参数。
+ *
+ * 播放器由**宿主**持有（不随沉浸页折叠销毁），所以折叠后声音继续、浮标可以控制。
+ * 插件不能自己在 iframe 里放 `<audio>`——那个文档会被卸载，声音必断。
+ *
+ * 桌面端（S1）限制：
+ * - `headers` 接受但**不生效**：`HTMLAudioElement` 无法设置请求头，需要防盗链头的
+ *   音源在桌面端会失败；Android 在 ExoPlayer 数据源层支持。
+ * - 只接受 `https:`（域名必须在 manifest 的 `httpAllowlist` 内）、`data:` 与 `blob:`。
+ *   `http:` 一律拒绝。`blob:` 由 iframe 创建时宿主也加载不了（跨文档不共享），
+ *   实际只有宿主自建的 blob 可用。
+ */
+export interface MediaRequest {
+    /** 音频直链；直播流也传当前可用的地址 */
+    url: string;
+    /** 防盗链头（Referer / Cookie）；桌面端忽略 */
+    headers?: Record<string, string>;
+    /** 浮标与卡片的标题，必填（空标题会被宿主拒绝） */
+    title: string;
+    artist?: string;
+    artworkUrl?: string;
+    /** 直播流不填；填了用于在 metadata 到达前先显示总长 */
+    durationMs?: number;
+}
+
+/** `media.state` 的返回；`idle` 表示这个插件当前没有会话 */
+export interface MediaState {
+    status: 'idle' | 'loading' | 'playing' | 'paused' | 'ended' | 'error';
+    positionMs: number;
+    durationMs: number | null;
+    sessionId: string | null;
+    title: string | null;
+    error: string | null;
+}
+
+/**
+ * 媒体能力的调用方式（与 `lifeboard.call` 一致）：
+ *
+ * - `media.play(MediaRequest)` → `{ sessionId }`
+ * - `media.pause()` / `media.resume()` / `media.stop()` → `{ ok: true }`
+ * - `media.seek({ positionMs })` → `{ ok: true }`
+ * - `media.state()` → `MediaState`
+ *
+ * 失败时 reject 的 `message` 以错误码开头：`MEDIA_BAD_REQUEST` /
+ * `MEDIA_UNSUPPORTED` / `MEDIA_FORBIDDEN`（域名不在白名单）/
+ * `MEDIA_LOAD_FAILED` / `MEDIA_NO_SESSION`。
+ *
+ * 宿主抢占语义：播放中进入另一个插件的沉浸页，本插件的播放会被**暂停并记住位置**，
+ * 回到本插件时自动续播；用户自己按的暂停不会自动恢复。
+ */

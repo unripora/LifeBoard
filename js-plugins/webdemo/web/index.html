@@ -20,6 +20,20 @@
     <div class="hint" id="line">点击「刷新」经宿主调用 plugin.action</div>
     <div class="data" id="data">尚未取数</div>
   </div>
+
+  <div class="card">
+    <div class="title">后台播放（P2）</div>
+    <div class="hint">
+      播放器在宿主主文档，不在这个 iframe 里：折叠本页后声音继续，右侧浮标变成遥控器。
+    </div>
+    <div class="row" style="justify-content: flex-start; gap: 8px; margin-top: 10px;">
+      <button id="play">播放测试音</button>
+      <button id="pause">暂停 / 继续</button>
+      <button id="stop">停止</button>
+    </div>
+    <div class="hint" id="media">未播放</div>
+  </div>
+
   <script>
     var count = 0;
     var button = document.getElementById('refresh');
@@ -43,6 +57,102 @@
           document.getElementById('data').textContent = '取数失败：' + error.message;
         });
     });
+  </script>
+
+  <script>
+    // 测试音源在页面里现生成：15 秒 440Hz 单声道 WAV，转成 data: URI。
+    // 不依赖任何外网地址，也顺带验证宿主 CSP 的 media-src 是否放开了 data:。
+    function buildTone(seconds, rate) {
+      var total = Math.floor(seconds * rate);
+      var buffer = new ArrayBuffer(44 + total * 2);
+      var view = new DataView(buffer);
+      function ascii(offset, text) {
+        for (var i = 0; i < text.length; i += 1) view.setUint8(offset + i, text.charCodeAt(i));
+      }
+      ascii(0, 'RIFF');
+      view.setUint32(4, 36 + total * 2, true);
+      ascii(8, 'WAVE');
+      ascii(12, 'fmt ');
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true);
+      view.setUint16(22, 1, true);
+      view.setUint32(24, rate, true);
+      view.setUint32(28, rate * 2, true);
+      view.setUint16(32, 2, true);
+      view.setUint16(34, 16, true);
+      ascii(36, 'data');
+      view.setUint32(40, total * 2, true);
+      for (var index = 0; index < total; index += 1) {
+        var at = index / rate;
+        // 两端淡入淡出，避免爆音
+        var fade = Math.min(1, at / 0.2, (seconds - at) / 0.5);
+        var sample = 0.22 * Math.sin(2 * Math.PI * 440 * at) * Math.max(0, fade);
+        view.setInt16(44 + index * 2, sample * 32767, true);
+      }
+      var bytes = new Uint8Array(buffer);
+      var binary = '';
+      for (var offset = 0; offset < bytes.length; offset += 8192) {
+        binary += String.fromCharCode.apply(null, bytes.subarray(offset, offset + 8192));
+      }
+      return 'data:audio/wav;base64,' + btoa(binary);
+    }
+
+    var TONE_SECONDS = 15;
+    var tone = buildTone(TONE_SECONDS, 8000);
+    var mediaLine = document.getElementById('media');
+
+    function report(text) {
+      mediaLine.textContent = text;
+    }
+
+    function describe(state) {
+      if (state.status === 'idle') return '未播放';
+      var seconds = (state.positionMs / 1000).toFixed(1);
+      var total = state.durationMs ? ' / ' + (state.durationMs / 1000).toFixed(1) : '';
+      return state.status + ' · ' + seconds + total + 's' + (state.error ? ' · ' + state.error : '');
+    }
+
+    document.getElementById('play').addEventListener('click', function () {
+      window.lifeboard
+        .call('media.play', {
+          url: tone,
+          title: '测试音 · 440Hz',
+          artist: 'webdemo',
+          durationMs: TONE_SECONDS * 1000,
+        })
+        .then(function () {
+          report('已开始播放');
+        })
+        .catch(function (error) {
+          report('播放失败：' + error.message);
+        });
+    });
+
+    document.getElementById('pause').addEventListener('click', function () {
+      window.lifeboard
+        .call('media.state')
+        .then(function (state) {
+          return window.lifeboard.call(state.status === 'paused' ? 'media.resume' : 'media.pause', {});
+        })
+        .catch(function (error) {
+          report('操作失败：' + error.message);
+        });
+    });
+
+    document.getElementById('stop').addEventListener('click', function () {
+      window.lifeboard.call('media.stop', {}).catch(function () {});
+      report('已停止');
+    });
+
+    // S1 还没有 media.state 事件推送，先每秒拉一次（折叠后 iframe 卸载，轮询自然停止）
+    setInterval(function () {
+      window.lifeboard
+        .call('media.state')
+        .then(function (state) {
+          report(describe(state));
+        })
+        .catch(function () {});
+    }, 1000);
   </script>
 </body>
 </html>
