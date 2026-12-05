@@ -3785,15 +3785,68 @@ body {
   height: 100%;
 }
 
-.lb-surface-collapsed {
-  flex: 1;
+/* 折叠态浮标（P1）：不盖住壳，只在右侧留一枚可拖动的小胶囊 */
+.lb-surface-badge {
+  position: fixed;
+  z-index: 80;
   display: flex;
-  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  max-width: 196px;
+  padding: 7px 12px 7px 9px;
+  border: 1px solid var(--outline-variant);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--on-surface);
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--on-surface) 16%, transparent);
+  font-size: 11px;
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+  /* 拖动时不要让浏览器接管手势（触屏滚动/长按选中） */
+  touch-action: none;
+}
+
+.lb-surface-badge:active {
+  cursor: grabbing;
+}
+
+.lb-surface-badge:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.lb-surface-badge-icon {
+  flex: 0 0 auto;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 14px;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--surface-variant);
+  color: var(--primary);
+}
+
+.lb-surface-badge-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.25;
+}
+
+.lb-surface-badge-name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 600;
+  color: var(--on-surface);
+}
+
+.lb-surface-badge-status {
   color: var(--on-surface-variant);
-  font-size: 13px;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
 }
 
 /* 首次进入的授权确认：只占一个居中卡片，不加载页面 */

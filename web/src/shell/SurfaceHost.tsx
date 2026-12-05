@@ -3,19 +3,20 @@ import { Icon } from '../components/Icon'
 import { PluginFrame } from '../plugin-iframe/PluginFrame'
 import { usePluginWeb } from '../store/pluginWeb'
 import { useSurface } from '../store/surface'
+import { SurfaceBadge } from './SurfaceBadge'
 
 /**
- * 沉浸式 Surface 覆盖层（P0）。
+ * 沉浸式 Surface 覆盖层（P0）与折叠态浮标（P1）。
  *
- * 前台时铺满视口渲染插件网页；折叠时卸载 iframe 并让 store 触发 trim + 采样。
- * 状态与内存时序都在 `store/surface.ts`，这里只负责渲染与快捷键：
+ * 前台时铺满视口渲染插件网页；折叠时卸载 iframe，覆盖层整体撤离（壳恢复可用），
+ * 只剩右侧一个可拖动浮标。状态与内存时序都在 `store/surface.ts`，这里只负责渲染与快捷键：
  *
  * - 首次进入先弹授权确认，按插件记忆到宿主设置，详情页可撤销；
  * - 单实例：由 store 的 phase 保证，同一时刻只有一个 pluginId；
  * - Esc 退出：前台时折叠页面（回到壳）；确认面板上等同于取消；
  * - 事件解绑：所有监听都随组件卸载返回清理函数。
  *
- * Android 通知入口、可拖动浮标、后台媒体播放分别属于 P0-A / P1 / P2，本层不做。
+ * Android 通知入口、后台媒体播放分别属于 P0-A / P2，本层不做。
  */
 export function SurfaceHost() {
   const phase = useSurface((s) => s.phase)
@@ -49,6 +50,9 @@ export function SurfaceHost() {
   }, [phase, needsAuth, collapse, deny])
 
   if (phase === 'closed' || !pluginId) return null
+
+  // 折叠态不盖壳：只留浮标，壳的顶栏、侧栏、面板都可正常使用
+  if (phase === 'collapsed') return <SurfaceBadge />
 
   const html = page?.available ? page.html : null
 
@@ -111,26 +115,6 @@ export function SurfaceHost() {
               </button>
             </div>
           </div>
-        </div>
-      )}
-
-      {phase === 'collapsed' && (
-        <div className="lb-surface-collapsed">
-          <span>页面已折叠，内存已清理</span>
-          <button
-            type="button"
-            className="lb-btn lb-btn-primary"
-            onClick={() => void useSurface.getState().resume()}
-          >
-            恢复页面
-          </button>
-          <button
-            type="button"
-            className="lb-btn"
-            onClick={() => void useSurface.getState().close()}
-          >
-            关闭
-          </button>
         </div>
       )}
     </div>

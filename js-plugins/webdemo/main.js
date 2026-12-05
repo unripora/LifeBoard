@@ -31,3 +31,23 @@ export async function onAction(actionId) {
 export async function health() {
   return { status: 'healthy', message: '' }
 }
+
+/**
+ * 顶栏卡片：给沉浸式（surface）一个真实入口。
+ *
+ * `launch: 'surface'` 由宿主直接处理，点卡片即进入全屏沉浸页，
+ * 不会回传 `onAction`；`actionId` 与 `launch` 同时存在时后者优先。
+ */
+export async function headerUi() {
+  return [
+    {
+      id: 'demo-surface',
+      title: '网页卡片示例 · 沉浸式入口',
+      icon: 'panel',
+      value: '沉浸式',
+      caption: '全屏页面',
+      tone: 'PRIMARY',
+      launch: 'surface',
+    },
+  ]
+}

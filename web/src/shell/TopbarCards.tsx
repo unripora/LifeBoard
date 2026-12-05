@@ -160,7 +160,10 @@ export function TopbarCards() {
       try {
         // 先经桥落到宿主（授权/后端任务登记都在这里），成功后再进前台
         await bridge.call('surface.enter', { pluginId: card.pluginId })
-        await useSurface.getState().enter(card.pluginId)
+        // 带上卡片的名字与图标：折叠成浮标后仍能认出是哪个插件
+        await useSurface
+          .getState()
+          .enter(card.pluginId, { label: card.pluginName || card.title, icon: card.icon })
       } catch {
         // 宿主未实现 Surface 时静默，用户可重试；不弹错打断顶栏
       } finally {

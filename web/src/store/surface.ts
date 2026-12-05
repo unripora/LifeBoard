@@ -18,6 +18,32 @@ import { bridge } from '../bridge'
  */
 export type SurfacePhase = 'closed' | 'foreground' | 'collapsed'
 
+/** 浮标位置：以视口右侧、顶部为基准，避免受侧栏宽度变化影响 */
+export interface SurfaceBadgePos {
+  right: number
+  top: number
+}
+
+/** 浮标尺寸（估算值，用于把位置夹在视口内；CSS 上按此上限约束） */
+const BADGE_W = 196
+const BADGE_H = 46
+
+/** 默认位置：右侧留一格间距，纵向避开顶栏 */
+const DEFAULT_BADGE_POS: SurfaceBadgePos = { right: 18, top: 96 }
+
+/** 浮标位置的宿主设置键；全局唯一，所有插件共用一个浮标 */
+const BADGE_POS_KEY = 'surface.badge.pos'
+
+/** 把位置夹进视口：留出边距，且不压住顶栏 */
+export function clampBadgePos(pos: SurfaceBadgePos): SurfaceBadgePos {
+  const maxRight = Math.max(8, window.innerWidth - BADGE_W - 8)
+  const maxTop = Math.max(48, window.innerHeight - BADGE_H - 8)
+  return {
+    right: Math.min(Math.max(8, pos.right), maxRight),
+    top: Math.min(Math.max(48, pos.top), maxTop),
+  }
+}
+
 export interface SurfaceMetrics {
   /** 进入前基线（MB） */
   baselineMb: number | null
@@ -34,11 +60,16 @@ export interface SurfaceMetrics {
 interface SurfaceStore {
   phase: SurfacePhase
   pluginId: string | null
+  /** 入口卡带来的展示名与图标，供浮标与顶栏复用；缺失时按 pluginId 兜底 */
+  pluginLabel: string | null
+  pluginIcon: string | null
   /** 首次进入的前台门：true 时只渲染授权确认，不加载页面 */
   needsAuth: boolean
   metrics: SurfaceMetrics
+  /** 折叠态浮标位置（右侧/顶部为基准），拖动时实时更新并夹进视口 */
+  badgePos: SurfaceBadgePos
   /** 顶栏入口卡点击：进入前台并记录基线，不 trim */
-  enter: (pluginId: string) => Promise<void>
+  enter: (pluginId: string, meta?: { label?: string; icon?: string }) => Promise<void>
   /** 用户在确认面板点「允许」：写记忆、采样基线、放行页面 */
   grant: () => Promise<void>
   /** 用户点「取消」：拒绝只作用于本次，不记忆 */
@@ -47,6 +78,12 @@ interface SurfaceStore {
   collapse: () => Promise<void>
   /** 恢复：重建 iframe，不 trim */
   resume: () => Promise<void>
+  /** 拖动中更新位置（不落盘） */
+  setBadgePos: (pos: SurfaceBadgePos) => void
+  /** 拖动结束：把位置写进宿主设置 */
+  rememberBadge: () => Promise<void>
+  /** 长按浮标：停止后台任务后关闭；P2 接媒体后先停播放再走这里 */
+  stop: () => Promise<void>
   /** 关闭：释放 iframe、trim、采样落回 */
   close: () => Promise<void>
 }
@@ -113,6 +150,26 @@ function afterUnmount(): Promise<void> {
 }
 
 /**
+ * 浮标位置只在本会话读一次：位置是全局偏好，每次进入都读一次会多一次桥调用，
+ * 也会让浮标先跳到默认位置再回弹。读失败就保持默认，不重试。
+ */
+let badgeLoaded = false
+
+async function loadBadgeOnce(): Promise<SurfaceBadgePos | null> {
+  if (badgeLoaded) return null
+  badgeLoaded = true
+  try {
+    const raw = await bridge.call('settings.get', { key: BADGE_POS_KEY })
+    if (typeof raw !== 'string' || !raw) return null
+    const [right, top] = raw.split(',').map((part) => Number.parseFloat(part))
+    if (!Number.isFinite(right) || !Number.isFinite(top)) return null
+    return clampBadgePos({ right, top })
+  } catch {
+    return null
+  }
+}
+
+/**
  * 异步动作的操作序号。折叠/关闭过程中的采样是异步的，
  * 若用户中途又点了进入或关闭，旧结果不能覆盖新状态。
  */
@@ -121,17 +178,29 @@ let operation = 0
 export const useSurface = create<SurfaceStore>((set, get) => ({
   phase: 'closed',
   pluginId: null,
+  pluginLabel: null,
+  pluginIcon: null,
   needsAuth: false,
   metrics: EMPTY_METRICS,
+  badgePos: DEFAULT_BADGE_POS,
 
-  async enter(pluginId) {
+  async enter(pluginId, meta) {
     if (!pluginId) return
     const ticket = ++operation
-    const granted = await readSurfaceAuth(pluginId)
+    // 授权与浮标位置并行读，避免进入路径上串行等待两次桥调用
+    const [granted, savedPos] = await Promise.all([readSurfaceAuth(pluginId), loadBadgeOnce()])
     if (ticket !== operation) return
+    if (savedPos) set({ badgePos: savedPos })
     if (!granted) {
       // 首次进入：先停在确认面板，不采样、不加载，避免白占内存
-      set({ phase: 'foreground', pluginId, needsAuth: true, metrics: EMPTY_METRICS })
+      set({
+        phase: 'foreground',
+        pluginId,
+        pluginLabel: meta?.label ?? null,
+        pluginIcon: meta?.icon ?? null,
+        needsAuth: true,
+        metrics: EMPTY_METRICS,
+      })
       return
     }
     // 基线在进入前采样；故意不 trim，页面马上要分配内存
@@ -140,6 +209,8 @@ export const useSurface = create<SurfaceStore>((set, get) => ({
     set({
       phase: 'foreground',
       pluginId,
+      pluginLabel: meta?.label ?? null,
+      pluginIcon: meta?.icon ?? null,
       needsAuth: false,
       metrics: { ...EMPTY_METRICS, baselineMb },
     })
@@ -192,10 +263,31 @@ export const useSurface = create<SurfaceStore>((set, get) => ({
     set({ phase: 'foreground' })
   },
 
+  setBadgePos(pos) {
+    set({ badgePos: clampBadgePos(pos) })
+  },
+
+  async rememberBadge() {
+    const { right, top } = get().badgePos
+    try {
+      await bridge.call('settings.set', {
+        key: BADGE_POS_KEY,
+        value: `${Math.round(right)},${Math.round(top)}`,
+      })
+    } catch {
+      // 位置存不下只影响下次落点，不打断当前操作
+    }
+  },
+
+  async stop() {
+    // P2 接媒体后：先停后台播放再关闭；当前没有媒体运行时，停止即关闭
+    await get().close()
+  },
+
   async close() {
     if (get().phase === 'closed') return
     const ticket = ++operation
-    set({ phase: 'closed', pluginId: null, needsAuth: false })
+    set({ phase: 'closed', pluginId: null, pluginLabel: null, pluginIcon: null, needsAuth: false })
     await afterUnmount()
     if (ticket !== operation) return
     await trimOnce()
