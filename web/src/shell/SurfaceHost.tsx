@@ -1,5 +1,4 @@
 import { useEffect } from 'react'
-import { Icon } from '../components/Icon'
 import { PluginFrame } from '../plugin-iframe/PluginFrame'
 import { usePluginWeb } from '../store/pluginWeb'
 import { useSurface } from '../store/surface'
@@ -16,13 +15,18 @@ import { SurfaceBadge } from './SurfaceBadge'
  * - Esc 退出：前台时折叠页面（回到壳）；确认面板上等同于取消；
  * - 事件解绑：所有监听都随组件卸载返回清理函数。
  *
+ * ## 为什么没有顶栏
+ *
+ * 沉浸页不该有宿主痕迹。早期为 P0 的内存验收加过一条「入口名 + 内存读数 + 折叠键」
+ * 的调试条，现在验收结束、回收量已在折叠后的浮标上显示，所以整条去掉。
+ * 退出路径是 Esc，进入时用一条 3 秒自动淡出的提示告知一次。
+ *
  * Android 通知入口、后台媒体播放分别属于 P0-A / P2，本层不做。
  */
 export function SurfaceHost() {
   const phase = useSurface((s) => s.phase)
   const pluginId = useSurface((s) => s.pluginId)
   const needsAuth = useSurface((s) => s.needsAuth)
-  const metrics = useSurface((s) => s.metrics)
   const collapse = useSurface((s) => s.collapse)
   const grant = useSurface((s) => s.grant)
   const deny = useSurface((s) => s.deny)
@@ -54,40 +58,12 @@ export function SurfaceHost() {
   // 折叠态不盖壳：只留浮标，壳的顶栏、侧栏、面板都可正常使用
   if (phase === 'collapsed') return <SurfaceBadge />
 
-  const html = page?.available ? page.html : null
-
   return (
     <div className="lb-surface" data-phase={phase} role="dialog" aria-modal="true" aria-label="沉浸式页面">
-      <div className="lb-surface-topbar">
-        <span className="lb-surface-title">
-          {needsAuth ? '沉浸式页面' : (page?.entry ?? `插件 ${pluginId}`)}
-        </span>
-        {!needsAuth && (
-          <span className="lb-surface-memory" title="进入前 → 折叠后（MB），差值为回收量">
-            {metrics.baselineMb != null
-              ? `${metrics.baselineMb} → ${metrics.afterCollapseMb ?? '…'} MB${
-                  metrics.savedMb != null ? `（回收 ${metrics.savedMb}）` : ''
-                }`
-              : '内存采样中…'}
-          </span>
-        )}
-        {!needsAuth && (
-          <button
-            type="button"
-            className="lb-surface-btn"
-            onClick={() => void collapse()}
-            title="折叠页面并清理内存（Esc）"
-            aria-label="折叠页面"
-          >
-            <Icon name="win-minimize" size={16} />
-          </button>
-        )}
-      </div>
-
       {phase === 'foreground' && !needsAuth && (
         <div className="lb-surface-stage">
-          {html ? (
-            <PluginFrame pluginId={pluginId} html={html} title={page?.entry ?? undefined} fill />
+          {page?.available ? (
+            <PluginFrame pluginId={pluginId} title={page.entry ?? undefined} fill />
           ) : (
             <div className="lb-surface-placeholder">
               {pageChecked
@@ -95,6 +71,10 @@ export function SurfaceHost() {
                 : '正在载入插件页面…'}
             </div>
           )}
+          {/* 只出现一次：默认界面没有任何宿主元素，需要告诉用户怎么退出去 */}
+          <div className="lb-surface-hint" aria-hidden="true">
+            Esc 折叠
+          </div>
         </div>
       )}
 

@@ -9,7 +9,18 @@ import {
   type FrameToHostMessage,
   type HostToFrameMessage,
 } from './protocol'
-import { injectFrameRuntime } from './runtime'
+
+/**
+ * 插件网页的协议 origin。
+ *
+ * Windows/WebView2 只认 http(s)，Tauri 把自定义 scheme `lbplugin` 映射成这个
+ * host，Rust 侧只看 `uri.path()`，所以这里写死是对的。换平台时只改这一处。
+ */
+export const PLUGIN_ORIGIN = 'http://lbplugin.localhost'
+
+export function pluginPageUrl(pluginId: string): string {
+  return `${PLUGIN_ORIGIN}/${pluginId}/index.html`
+}
 
 /** 宿主侧待确认的扫码请求；iframe 只能给出 requestId 和 continuous */
 interface PendingScan {
@@ -20,12 +31,22 @@ interface PendingScan {
 /**
  * 插件网页容器（M7）。
  *
+ * ## 加载方式
+ *
+ * iframe 的 `src` 指向宿主自定义协议 `http://lbplugin.localhost/<pluginId>/index.html`，
+ * Rust 侧从插件归档里按路径取文件（见 `src-tauri/src/plugins/protocol.rs`）。
+ * 因此插件网页就是**一个真站点**：相对路径的 CSS/JS/图片/字体、ES module、
+ * 动态 import 全部可用，Vite/React 的构建产物丢进 `web/` 就能跑。
+ *
+ * 早期版本把整页内联成字符串塞 `srcDoc`：那样相对路径失效、module 无法工作，
+ * 且要受 1.5 MB 内联上限约束。已废弃。
+ *
  * ## 隔离
  *
- * `sandbox="allow-scripts"` 且**不加** `allow-same-origin`：iframe 得到的是
- * 不透明 origin，读不到宿主的 DOM、localStorage、cookie，也不能把宿主页面
- * 导航走。代价是它也不能直接请求同包的相对资源，所以页面资源由宿主内联
- * （见 `SharedPluginWebBackend`）。
+ * `sandbox="allow-scripts"` 且**不加** `allow-same-origin`：文档是 opaque origin，
+ * 读不到宿主的 DOM、localStorage、cookie，也不能把宿主页面导航走，插件之间也互不可见。
+ * 代价是该 origin 下 `localStorage` / Cookie 不可用（要持久化必须走宿主），
+ * 以此换零串扰。
  *
  * ## 代理
  *
@@ -40,12 +61,10 @@ interface PendingScan {
  */
 export function PluginFrame({
   pluginId,
-  html,
   title,
   fill = false,
 }: {
   pluginId: string
-  html: string
   title?: string
   /** 沉浸式覆盖层用：iframe 铺满容器，忽略页面的 resize 上报 */
   fill?: boolean
@@ -101,23 +120,22 @@ export function PluginFrame({
 
   const cancelScan = () => settlePendingScan('用户取消了扫码')
 
-  // 页面被整体替换后，旧页的待确认请求已无处回包：一并作废，避免留下过期的相机提示
+  // 页面地址一旦变化（换插件），旧页的待确认请求已无处回包：一并作废
   useEffect(
     () => () => settlePendingScan('插件页面已更新，扫码请求已取消'),
-    [html],
+    [pluginId],
   )
 
-  const srcDoc = useMemo(() => injectFrameRuntime(html), [html])
+  const src = useMemo(() => pluginPageUrl(pluginId), [pluginId])
 
   useEffect(() => {
     destroyed.current = false
 
     // StrictMode 下首次挂载后立刻会跑一次 cleanup，而 cleanup 把 iframe 导航到了
-    // about:blank（为了尽早释放旧文档）。React 认为 `srcDoc` 属性值没变、不会重设，
-    // 于是文档永远停在空白页：属性上是完整 HTML，F12 里 iframe 却是空的。
-    // 这里显式再赋一次（重复赋相同值浏览器会重新导航），保证挂载后文档与属性一致。
+    // about:blank（为了尽早释放旧文档）。React 认为 `src` 属性值没变、不会重设，
+    // 于是文档永远停在空白页。这里显式再赋一次，保证挂载后文档与属性一致。
     const mounted = frameRef.current
-    if (mounted) mounted.srcdoc = srcDoc
+    if (mounted) mounted.src = src
 
     const post = (message: Partial<HostToFrameMessage>) => {
       const target = frameRef.current?.contentWindow
@@ -244,7 +262,7 @@ export function PluginFrame({
       window.removeEventListener('message', onMessage)
       unsubscribe()
     }
-  }, [channel, pluginId, srcDoc, title, fill])
+  }, [channel, pluginId, src, title, fill])
 
   return (
     <div className={`lb-frame${fill ? ' lb-frame-fill' : ''}`}>
@@ -254,7 +272,7 @@ export function PluginFrame({
         title={title ?? `插件 ${pluginId}`}
         sandbox="allow-scripts"
         referrerPolicy="no-referrer"
-        srcDoc={srcDoc}
+        src={src}
         style={fill ? undefined : { height }}
         onLoad={() => {
           frameRef.current?.contentWindow?.postMessage(

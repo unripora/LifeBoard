@@ -54,6 +54,11 @@ impl Default for PluginCookieJars {
 ///
 /// 插件 iframe 用 `srcDoc` 加载，origin 不透明：相对路径的 CSS/脚本/图片取不到，
 /// 这里以 `entry` 所在目录为基准写进文档；外链、`data:`、绝对路径与 `..` 引用保留原样。
+/// 把相对资源内联成 data URI（srcdoc 时代）。
+///
+/// 桌面端已改用 `lbplugin` 协议按 URL 加载（`protocol.rs`），这里只剩单测在用；
+/// 保留是为了不动 `repository_tests` 里已经覆盖到的边界（跳过外链、畸形标签原样返回）。
+#[allow(dead_code)]
 pub(crate) fn inline_assets(html: &str, entry: &str, files: &BTreeMap<String, Vec<u8>>) -> String {
     let base = entry.rsplit_once('/').map(|(dir, _)| dir).unwrap_or("");
     let mut out = String::with_capacity(html.len());
@@ -302,20 +307,23 @@ impl PluginWeb for DesktopWeb {
             let Some(bytes) = archive.get(candidate) else {
                 continue;
             };
-            let source = String::from_utf8_lossy(bytes);
-            let html = inline_assets(&source, candidate, &archive);
-            // 整页要作为 srcDoc 进 iframe：超限会让 WebView 卡死，拒绝而不是截断
-            if html.len() > MAX_PAGE_BYTES {
+            // 桌面端页面由 `lbplugin` 协议按 URL 加载（见 `protocol.rs`），这里只回答
+            // 「有没有网页入口」，不再把资源内联进 html。
+            //
+            // 内联是 srcdoc 时代的产物：Vite/React 的 `index.html` + `assets/*.js`
+            // 内联后必然超过 MAX_PAGE_BYTES，会把本可正常加载的页面判成不可用。
+            // `html` 字段因此固定为空串，前端不应再读它。
+            if bytes.len() > MAX_PAGE_BYTES {
                 crate::log_line(&format!(
-                    "plugin {plugin_id}: 页面内联后 {} KB，超过 {} KB 上限",
-                    html.len() / 1024,
+                    "plugin {plugin_id}: 页面 {} KB，超过 {} KB 上限",
+                    bytes.len() / 1024,
                     MAX_PAGE_BYTES / 1024
                 ));
                 return None;
             }
             return Some(PluginWebPage {
                 entry: candidate.to_string(),
-                html,
+                html: String::new(),
             });
         }
         None

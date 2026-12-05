@@ -36,6 +36,14 @@ pub struct CoreHost {
 }
 
 impl CoreHost {
+    /// 插件注册表（未装配插件宿主时为 `None`）。
+    ///
+    /// 给 `plugins/protocol.rs` 用：网页协议要按 pluginId 校验「这个包是否已信任」，
+    /// 否则任何本地页面都能通过协议读到未信任包里的静态资源。
+    pub fn plugin_registry(&self) -> Option<Arc<PluginRegistry>> {
+        self.registry.clone()
+    }
+
     /// 派发一次桥调用，永远返回 `{ok,result|error}` 信封。
     pub fn call(&self, method: &str, params: Option<&Value>) -> Value {
         if method.starts_with("sync.") {

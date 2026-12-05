@@ -109,6 +109,12 @@ fn main() {
                 .build(),
         )
         .plugin(tauri_plugin_dialog::init())
+        // 插件网页按「真站点」加载：`http://lbplugin.localhost/<pluginId>/...`
+        // 不再把整页内联成字符串塞 srcDoc，插件可以用相对路径、ES module、
+        // 字体与动态 import——Vite/React 的构建产物因此能直接跑。
+        .register_uri_scheme_protocol("lbplugin", |ctx, request| {
+            crate::plugins::protocol::handle(&ctx, &request)
+        })
         .manage(core_host::HostState::default())
         .invoke_handler(tauri::generate_handler![
             commands::bridge_call,

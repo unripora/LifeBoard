@@ -168,9 +168,26 @@ fn is_web_asset(name: &str) -> bool {
             | "jpeg"
             | "gif"
             | "webp"
+            | "avif"
+            | "ico"
             | "woff"
             | "woff2"
+            // 前端构建产物常见：部分库只出 ttf/otf，wasm 用于解码与压缩库
+            | "ttf"
+            | "otf"
+            | "wasm"
+            | "map"
             | "json"
+            | "txt"
+            // 网页自带音视频（与 P2 的后台播放是两条路：这里是页面内的素材，
+            // 播放仍应交给宿主，否则折叠即断）
+            | "mp3"
+            | "wav"
+            | "ogg"
+            | "oga"
+            | "m4a"
+            | "webm"
+            | "mp4"
     )
 }
 

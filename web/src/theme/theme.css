@@ -3708,54 +3708,29 @@ body {
   color: var(--on-background);
 }
 
-.lb-surface-topbar {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  height: 40px;
-  padding: 0 10px 0 14px;
-  border-bottom: 1px solid var(--outline-variant);
-  background: var(--surface);
-  user-select: none;
-  -webkit-user-select: none;
-}
-
-.lb-surface-title {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--on-surface);
-}
-
-.lb-surface-memory {
-  flex: 0 0 auto;
-  font-size: 11px;
-  color: var(--on-surface-variant);
-  font-variant-numeric: tabular-nums;
-}
-
-.lb-surface-btn {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 30px;
-  height: 28px;
+/* 进入时提示一次退出方式，3 秒后自动淡出。
+   之后沉浸页上不存在任何宿主元素——顶栏在 P0 验收结束后已整条移除。 */
+.lb-surface-hint {
+  position: absolute;
+  top: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 6px 14px;
   border: 1px solid var(--outline-variant);
-  border-radius: 6px;
-  background: var(--surface-variant);
-  color: var(--on-surface);
-  cursor: pointer;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--background) 82%, transparent);
+  color: var(--on-surface-variant);
+  font-size: 12px;
+  letter-spacing: 0.02em;
+  pointer-events: none;
+  animation: lb-surface-hint-out 3.2s ease forwards;
 }
 
-.lb-surface-btn:hover {
-  border-color: var(--primary);
-  color: var(--primary);
+@keyframes lb-surface-hint-out {
+  0% { opacity: 0; }
+  12% { opacity: 1; }
+  70% { opacity: 1; }
+  100% { opacity: 0; }
 }
 
 .lb-surface-stage {

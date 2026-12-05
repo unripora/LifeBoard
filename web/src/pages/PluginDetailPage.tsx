@@ -423,17 +423,13 @@ export function PluginDetailPage() {
 
         if (block === 'plugin') {
           // 插件自带网页时整页交给它自己画；只有节点树形态才由宿主分节
-          const pageHtml = page?.available ? page.html : null
+          const hasPage = page?.available === true
           return (
-            <div key="plugin" className={pageHtml ? 'lb-block' : 'lb-plugin-group'}>
+            <div key="plugin" className={hasPage ? 'lb-block' : 'lb-plugin-group'}>
               <div className="lb-block-title">插件自定义</div>
               {info.trusted ? (
-                pageHtml ? (
-                  <PluginFrame
-                    pluginId={pluginId}
-                    html={pageHtml}
-                    title={page?.entry ?? undefined}
-                  />
+                hasPage ? (
+                  <PluginFrame pluginId={pluginId} title={page?.entry ?? undefined} />
                 ) : root ? (
                   <PluginSections
                     root={root}

@@ -13,6 +13,7 @@ pub mod context;
 pub mod http;
 mod http_codec;
 pub mod invoker;
+pub mod protocol;
 pub mod proxy;
 pub mod repository;
 #[cfg(test)]

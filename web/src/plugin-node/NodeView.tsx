@@ -329,7 +329,8 @@ export function WidgetCard({
   const loadPage = usePluginWeb((s) => s.load)
   // 网页入口查询失败时暂时回落到节点树（下次挂载或缓存失效后会重试）
   const pageSettled = pageChecked || !!pageError
-  const useTree = pageSettled && !(page?.available && page.html)
+  // 只看「有没有网页入口」：页面内容由协议按 URL 加载，不再经过 html 字段
+  const useTree = pageSettled && page?.available !== true
 
   const tree = useWidgets((s) => s.trees[key])
   const loading = useWidgets((s) => s.loading[key])
@@ -409,10 +410,10 @@ export function WidgetCard({
     )
   }
 
-  if (page?.available && page.html) {
+  if (page?.available) {
     return (
       <Card>
-        <PluginFrame pluginId={pluginId} html={page.html} title={page.entry ?? undefined} />
+        <PluginFrame pluginId={pluginId} title={page.entry ?? undefined} />
       </Card>
     )
   }
