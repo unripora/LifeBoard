@@ -111,6 +111,13 @@ export function PluginFrame({
   useEffect(() => {
     destroyed.current = false
 
+    // StrictMode 下首次挂载后立刻会跑一次 cleanup，而 cleanup 把 iframe 导航到了
+    // about:blank（为了尽早释放旧文档）。React 认为 `srcDoc` 属性值没变、不会重设，
+    // 于是文档永远停在空白页：属性上是完整 HTML，F12 里 iframe 却是空的。
+    // 这里显式再赋一次（重复赋相同值浏览器会重新导航），保证挂载后文档与属性一致。
+    const mounted = frameRef.current
+    if (mounted) mounted.srcdoc = srcDoc
+
     const post = (message: Partial<HostToFrameMessage>) => {
       const target = frameRef.current?.contentWindow
       if (!target) return
@@ -225,7 +232,7 @@ export function PluginFrame({
       window.removeEventListener('message', onMessage)
       unsubscribe()
     }
-  }, [channel, pluginId, title, fill])
+  }, [channel, pluginId, srcDoc, title, fill])
 
   return (
     <div className={`lb-frame${fill ? ' lb-frame-fill' : ''}`}>
