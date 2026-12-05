@@ -558,6 +558,14 @@ export async function resumeCurrent(): Promise<void> {
   }
 }
 
+/** 出错后重试：用记下的请求从失败位置重新加载（浮标的「重试」键） */
+export async function retryCurrent(): Promise<void> {
+  const state = useMedia.getState()
+  if (!state.pluginId || !currentRequest) return
+  const from = state.positionMs > 0 ? state.positionMs : 0
+  await start(state.pluginId, currentRequest, from, true)
+}
+
 /** 停止当前插件的播放并丢掉快照（关闭沉浸页时调用） */
 export function stopCurrent(): void {
   const state = useMedia.getState()

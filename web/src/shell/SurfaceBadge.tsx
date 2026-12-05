@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { Icon, isIconName } from '../components/Icon'
-import { pauseByUser, resumeCurrent, useMedia } from '../media/player'
+import { pauseByUser, resumeCurrent, retryCurrent, useMedia } from '../media/player'
 import { useSurface } from '../store/surface'
 
 /**
@@ -56,6 +56,7 @@ export function SurfaceBadge() {
   const mediaTitle = useMedia((s) => s.title)
   const mediaPosition = useMedia((s) => s.positionMs)
   const mediaDuration = useMedia((s) => s.durationMs)
+  const mediaError = useMedia((s) => s.error)
 
   const dragRef = useRef<DragState | null>(null)
 
@@ -82,6 +83,10 @@ export function SurfaceBadge() {
   // 只认当前折叠插件的会话：被别的插件抢占时浮标让位（P2 策略 A）
   const hasMedia = mediaPlugin === pluginId && mediaStatus !== 'idle'
   const busy = mediaStatus === 'loading'
+  // 出错不等于暂停：状态行要给失败文案，播放键要变成重试。
+  // 之前这里只判 idle，error 被当成暂停态照常显示，播放键点下去 restore() 找不到快照、
+  // 静默返回——用户看到的是「按了没反应」。
+  const failed = hasMedia && mediaStatus === 'error'
   const playing = mediaStatus === 'playing' || busy
   const timeText = hasMedia
     ? mediaDuration != null && mediaDuration > 0
@@ -168,24 +173,31 @@ export function SurfaceBadge() {
 
   const name = label ?? pluginId
   const iconName = icon && isIconName(icon) ? icon : 'plugin'
-  const status = hasMedia
-    ? `${name} · ${timeText}`
-    : metrics.savedMb != null
-      ? `已折叠 · 回收 ${metrics.savedMb} MB`
-      : '已折叠 · 内存已清理'
-  const detail =
-    metrics.baselineMb != null && metrics.afterCollapseMb != null
+  const status = failed
+    ? `${name} · 播放失败`
+    : hasMedia
+      ? `${name} · ${timeText}`
+      : metrics.savedMb != null
+        ? `已折叠 · 回收 ${metrics.savedMb} MB`
+        : '已折叠 · 内存已清理'
+  const detail = failed
+    ? (mediaError ?? '播放失败')
+    : metrics.baselineMb != null && metrics.afterCollapseMb != null
       ? `内存 ${metrics.baselineMb} → ${metrics.afterCollapseMb} MB`
       : ''
-  const hint = hasMedia ? '点击恢复 · 长按或停止键关闭' : '点击恢复 · 长按停止'
+  const hint = failed
+    ? '点击恢复 · 重试键重新播放'
+    : hasMedia
+      ? '点击恢复 · 长按或停止键关闭'
+      : '点击恢复 · 长按停止'
 
   return (
     <div
-      className={`lb-surface-badge${hasMedia ? ' lb-surface-badge--media' : ''}`}
+      className={`lb-surface-badge${hasMedia ? ' lb-surface-badge--media' : ''}${failed ? ' lb-surface-badge--error' : ''}`}
       style={{ right: pos.right, top: pos.top }}
       role="button"
       tabIndex={0}
-      aria-label={`${name}：沉浸式页面已折叠${hasMedia ? `，正在播放 ${mediaTitle ?? ''}` : ''}，点击恢复，长按停止`}
+      aria-label={`${name}：沉浸式页面已折叠${failed ? '，播放失败' : hasMedia ? `，正在播放 ${mediaTitle ?? ''}` : ''}，点击恢复，长按停止`}
       title={[detail, hint].filter(Boolean).join(' · ')}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
@@ -204,17 +216,22 @@ export function SurfaceBadge() {
         <span className="lb-surface-badge-actions" data-badge-action="">
           <button
             type="button"
-            className="lb-surface-badge-btn"
+            className={`lb-surface-badge-btn${failed ? ' lb-surface-badge-btn--retry' : ''}`}
             data-badge-action=""
             disabled={busy}
-            aria-label={playing ? '暂停播放' : '继续播放'}
-            title={playing ? '暂停' : '播放'}
+            aria-label={failed ? '重试播放' : playing ? '暂停播放' : '继续播放'}
+            title={failed ? '重试' : playing ? '暂停' : '播放'}
             onClick={() => {
+              if (failed) {
+                // 失败态没有挂起快照，走 retry 用同一份请求重新加载；错误已写进 store
+                void retryCurrent().catch(() => {})
+                return
+              }
               if (playing) pauseByUser()
               else void resumeCurrent()
             }}
           >
-            <Icon name={playing ? 'player-pause' : 'player-play'} size={15} />
+            <Icon name={failed ? 'refresh' : playing ? 'player-pause' : 'player-play'} size={15} />
           </button>
           <button
             type="button"

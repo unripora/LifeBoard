@@ -3855,6 +3855,17 @@ body {
   padding-right: 6px;
 }
 
+/* 播放失败：状态行与「重试」键转错误色；停止键保持中性，它不带失败语义。
+   选择器要带 .lb-surface-badge--error 前缀：单类与 .lb-surface-badge-btn 同权重，
+   而那条基础样式在本文件更靠后，会被它盖掉。 */
+.lb-surface-badge--error .lb-surface-badge-status {
+  color: var(--error);
+}
+
+.lb-surface-badge--error .lb-surface-badge-btn--retry {
+  color: var(--error);
+}
+
 .lb-surface-badge-actions {
   flex: 0 0 auto;
   display: inline-flex;
