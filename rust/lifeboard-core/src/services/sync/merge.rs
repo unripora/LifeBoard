@@ -253,6 +253,22 @@ fn filter_tombstones(snapshot: &mut SyncSnapshot, stats: &mut MergeStats) {
         &tombstones,
     );
     stats.deleted += removed;
+
+    // 同时过滤已删除父项的子行。被更新恢复的父项仍保留其子行。
+    let live_tasks: std::collections::HashSet<_> =
+        snapshot.tables.task.iter().filter_map(|row| row.get("uid")?.as_str()).collect();
+    snapshot.tables.daily_record.retain(|row| {
+        row.get("taskUid").and_then(Value::as_str).map_or(true, |uid| {
+            live_tasks.contains(uid) || !tombstones.contains_key(&("task".to_string(), uid.to_string()))
+        })
+    });
+    let live_tabs: std::collections::HashSet<_> =
+        snapshot.tables.dashboard_tab.iter().filter_map(|row| row.get("tabId")?.as_str()).collect();
+    snapshot.tables.dashboard_card.retain(|row| {
+        row.get("tabId").and_then(Value::as_str).map_or(true, |id| {
+            live_tabs.contains(id) || !tombstones.contains_key(&("dashboard_tab".to_string(), id.to_string()))
+        })
+    });
 }
 
 /// 清掉超过保留期的墓碑：它们不再参与合并，也没必要继续上传。
@@ -298,7 +314,7 @@ fn merge_settings(
         let local_value = local.get(key);
         let remote_value = remote.get(key);
         let base_value = base.get(key);
-        let chosen = if local_value == remote_value {
+        let chosen = if local_value == remote_value || remote_value.is_none() {
             local_value.cloned()
         } else if local_value == base_value {
             remote_value.cloned()

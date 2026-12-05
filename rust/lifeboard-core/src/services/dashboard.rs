@@ -374,9 +374,14 @@ impl<'a> DashboardService<'a> {
             return Ok(false);
         }
         self.db.with_writer(|conn| {
-            conn.execute("DELETE FROM dashboard_tab WHERE tabId = ?", [tab_id])
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            let deleted = tx.execute("DELETE FROM dashboard_tab WHERE tabId = ?", [tab_id])
                 .map_err(|e| e.to_string())?;
-            Ok(())
+            if deleted > 0 {
+                super::sync::deletion::record_key_delete(&tx, "dashboard_tab", tab_id)
+                    .map_err(|e| e.to_string())?;
+            }
+            tx.commit().map_err(|e| e.to_string())
         })?;
         Ok(true)
     }
@@ -588,9 +593,14 @@ impl<'a> DashboardService<'a> {
             return Ok(false);
         }
         self.db.with_writer(|conn| {
-            conn.execute("DELETE FROM dashboard_card WHERE cardId = ?", [card_id])
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            let deleted = tx.execute("DELETE FROM dashboard_card WHERE cardId = ?", [card_id])
                 .map_err(|e| e.to_string())?;
-            Ok(())
+            if deleted > 0 {
+                super::sync::deletion::record_key_delete(&tx, "dashboard_card", card_id)
+                    .map_err(|e| e.to_string())?;
+            }
+            tx.commit().map_err(|e| e.to_string())
         })?;
         self.rewrite_card_order(tab_id)?;
         Ok(true)

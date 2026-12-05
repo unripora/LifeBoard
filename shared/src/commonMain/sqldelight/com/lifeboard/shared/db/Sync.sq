@@ -22,3 +22,12 @@ CREATE TABLE `sync_tombstone` (
     `deletedAt` INTEGER NOT NULL,
     PRIMARY KEY(`kind`, `uid`)
 );
+
+recordUidDeletion:
+INSERT OR REPLACE INTO sync_tombstone(kind, uid, deletedAt)
+SELECT kind, uid, CAST(strftime('%s','now') AS INTEGER) * 1000
+FROM sync_uid WHERE kind = ? AND localId = ?;
+
+recordKeyDeletion:
+INSERT OR REPLACE INTO sync_tombstone(kind, uid, deletedAt)
+VALUES (?, ?, CAST(strftime('%s','now') AS INTEGER) * 1000);

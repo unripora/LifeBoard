@@ -48,14 +48,10 @@ class DashboardCardsTest {
         )
 
     @Test
-    fun metricAndChartAreOfferableAndLast() {
-        // 指标卡与图表卡都可以加，且都不是「选了就完」的选项：
-        // 前者要再选数据源与指标，后者要再配图表，所以排在最后两位
-        assertTrue(CardType.METRIC in DashboardCards.OFFERABLE)
-        assertTrue(CardType.CHART in DashboardCards.OFFERABLE)
+    fun metricChartAndResourceAreOfferable() {
         assertEquals(
-            listOf(CardType.METRIC, CardType.CHART),
-            DashboardCards.OFFERABLE.takeLast(2),
+            listOf(CardType.METRIC, CardType.CHART, CardType.RESOURCE),
+            DashboardCards.OFFERABLE.takeLast(3),
         )
     }
 
@@ -69,7 +65,7 @@ class DashboardCardsTest {
     fun addableExcludesAlreadyPresent() {
         val existing = listOf(CardType.SCORE, CardType.WEEK)
         assertEquals(
-            listOf(CardType.TODO, CardType.SOURCE_HEALTH, CardType.METRIC, CardType.CHART),
+            listOf(CardType.TODO, CardType.SOURCE_HEALTH, CardType.METRIC, CardType.CHART, CardType.RESOURCE),
             DashboardCards.addableTo(existing),
         )
     }

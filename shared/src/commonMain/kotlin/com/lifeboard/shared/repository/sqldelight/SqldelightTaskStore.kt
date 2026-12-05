@@ -24,7 +24,7 @@ import kotlinx.coroutines.flow.map
  * @param lookup 解析自建源用。桌面端与 Android 端注入同一份实现即可
  */
 class SqldelightTaskStore(
-    db: LifeBoardDb,
+    private val db: LifeBoardDb,
     private val lookup: SourceKeys.CustomSourceLookup,
 ) : TaskStore {
 
@@ -106,6 +106,7 @@ class SqldelightTaskStore(
 
     override suspend fun deleteById(id: Long) {
         q.transaction {
+            db.syncQueries.recordUidDeletion("task", id)
             q.deleteTaskById(id)
             q.deleteRecordsByTask(id)
             q.deleteStreakByTask(id)

@@ -1180,7 +1180,10 @@ mod tests {
         let mut dispatcher = Dispatcher::new();
         register_all(&mut dispatcher, None);
         let registered = dispatcher.implemented_methods();
-        assert_eq!(registered.len(), BRIDGE_METHODS.len() + 1, "应覆盖 88 个业务方法 + core.version");
+        for method in ["core.version", "system.usage", "system.trim"] {
+            assert!(registered.contains(&method), "缺少注册：{method}");
+        }
+        assert_eq!(registered.len(), BRIDGE_METHODS.len() + 3);
         for method in BRIDGE_METHODS {
             assert!(registered.contains(&method), "缺少注册：{method}");
         }

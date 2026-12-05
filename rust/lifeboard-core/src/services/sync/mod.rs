@@ -13,9 +13,11 @@
 
 pub mod backup;
 pub mod codec;
+pub(crate) mod deletion;
 pub mod merge;
 pub mod runner;
 pub mod snapshot;
+mod source_keys;
 pub mod transport;
 
 #[cfg(test)]
@@ -31,7 +33,7 @@ pub use snapshot::{
     apply_settings, apply_snapshot, decode_snapshot, encode_snapshot, export_snapshot,
     replace_snapshot, ApplyStats, SyncSnapshot, SyncTables, FORMAT_VERSION,
 };
-pub use transport::{join_url, RemoteObject, SyncTransport, TransportError};
+pub use transport::{join_url, RemoteObject, SyncTransport, TransportError, CREATE_ONLY};
 
 use std::fmt;
 
@@ -122,6 +124,9 @@ impl From<std::io::Error> for SyncError {
 ///
 /// 只放「跨设备有意义」的用户偏好：外观、自定义 CSS、配色与主题库。
 /// 代理、窗口尺寸、Android 专属开关、`plugin_trust.*`（安全边界）都不在内。
+const PANEL_GRID_PREFIX: &str = "web.panel.grid.";
+const PANEL_GRID_MODE_PREFIX: &str = "web.panel.grid.free.";
+
 pub const SETTINGS_KEYS: &[&str] = &[
     "theme_mode",
     "custom_css",

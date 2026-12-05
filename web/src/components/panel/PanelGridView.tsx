@@ -105,7 +105,6 @@ export function PanelGrid({
   const [gridItems, setGridItems] = useState<PanelGridItem[] | null>(null)
   // null = 还没读完排列模式；false = 自动补充（默认），true = 自由排列（允许留空）
   const [freeLayout, setFreeLayout] = useState<boolean | null>(null)
-  const persistTimer = useRef<number | undefined>(undefined)
   const busyRef = useRef(false)
   const storageKey = panelGridStorageKey(tab.tabId)
   const freeKey = `web.panel.grid.free.${tab.tabId}`
@@ -115,28 +114,29 @@ export function PanelGrid({
     let cancelled = false
     setGridItems(null)
     setFreeLayout(null)
-    void Promise.all([
-      bridge.call('settings.get', { key: storageKey }),
-      bridge.call('settings.get', { key: freeKey }),
-    ])
-      .then(([layout, free]) => {
+    const loadLayout = async () => {
+      try {
+        const [layout, free] = await Promise.all([
+          bridge.call('settings.get', { key: storageKey }),
+          bridge.call('settings.get', { key: freeKey }),
+        ])
         if (cancelled) return
-        setGridItems(parsePanelGrid(typeof layout === 'string' ? layout : null) ?? [])
+        setGridItems(parsePanelGrid(layout) ?? [])
         setFreeLayout(free === 'true')
-      })
-      .catch(() => {
-        // 读不出来时按自动排布走，不阻塞面板
+      } catch {
         if (!cancelled) {
           setGridItems([])
           setFreeLayout(false)
         }
-      })
+      }
+    }
+    void loadLayout()
+    window.addEventListener('lb:sync-applied', loadLayout)
     return () => {
       cancelled = true
+      window.removeEventListener('lb:sync-applied', loadLayout)
     }
   }, [storageKey, freeKey])
-
-  useEffect(() => () => window.clearTimeout(persistTimer.current), [])
 
   /** 统一的忙碌/错误兜底；回调本身保持稳定，不随渲染变化 */
   const run = useCallback((action: () => Promise<boolean>, failMessage: string) => {
@@ -316,21 +316,18 @@ export function PanelGrid({
     [freeLayout, columns, widthBucket, visible],
   )
 
-  /** 拖动/缩放结束：把当前几何折回 12 列布局，防抖 200ms 落库 */
+  /** 拖动或缩放结束后将几何折回 12 列并保存，切页后也能保留。 */
   function captureLayout() {
     const grid = gridRef.current?.getGrid()
     if (!grid) return
     const items = capturePanelGrid(grid.engine.nodes, grid.getColumn())
     setGridItems(items)
-    window.clearTimeout(persistTimer.current)
-    persistTimer.current = window.setTimeout(() => {
-      void bridge
-        .call('settings.set', {
-          key: storageKey,
-          value: JSON.stringify({ v: PANEL_GRID_VERSION, items }),
-        })
-        .catch(() => undefined)
-    }, 200)
+    void bridge
+      .call('settings.set', {
+        key: storageKey,
+        value: JSON.stringify({ v: PANEL_GRID_VERSION, items }),
+      })
+      .catch(() => setError('保存面板布局失败'))
   }
 
   const editingChart = editingChartId

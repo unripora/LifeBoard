@@ -79,8 +79,11 @@ export function initAutoSync() {
   started = true
 
   window.addEventListener('lb:bridge-call', (event) => {
-    const method = (event as CustomEvent<string>).detail
-    if (typeof method !== 'string') return
+    const { method, settingKey } = (event as CustomEvent<{ method: string; settingKey?: string }>).detail
+    if (method === 'settings.set' && settingKey?.startsWith('web.panel.grid.')) {
+      scheduleUpload()
+      return
+    }
     if (method.startsWith('settings.') || method.startsWith('sync.')) return
     if (MUTATION_SUFFIX.test(method)) scheduleUpload()
   })

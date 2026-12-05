@@ -38,6 +38,10 @@ impl std::fmt::Display for TransportError {
     }
 }
 
+/// 条件写传这个值时使用 `If-None-Match: *`，仅在对象尚不存在时创建。
+/// 实际 HTTP 实体标签含引号，和这个标记不同。
+pub const CREATE_ONLY: &str = "*";
+
 /// 同步通道。所有 URL 都是完整地址，由调用方拼接。
 pub trait SyncTransport: Send + Sync {
     /// 确保目录存在。对象存储实现可以什么都不做。

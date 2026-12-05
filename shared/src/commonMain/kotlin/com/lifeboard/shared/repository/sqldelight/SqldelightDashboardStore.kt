@@ -19,7 +19,7 @@ import kotlinx.coroutines.flow.map
  * - `deleteTab` 显式删两次：外键虽有 CASCADE，但两端 SQLite 的
  *   `foreign_keys` 开关状态不完全可控，显式删一遍是廉价的保险
  */
-class SqldelightDashboardStore(db: LifeBoardDb) : DashboardStore {
+class SqldelightDashboardStore(private val db: LifeBoardDb) : DashboardStore {
 
     private val q: DashboardQueries = db.dashboardQueries
 
@@ -99,7 +99,9 @@ class SqldelightDashboardStore(db: LifeBoardDb) : DashboardStore {
 
     override suspend fun deleteTab(tabId: String) {
         q.transaction {
-            // 先删卡片再删页签：反过来会让中间态出现「卡片指向不存在页签」的孤儿行
+            if (q.selectTabById(tabId).executeAsOneOrNull() != null) {
+                db.syncQueries.recordKeyDeletion("dashboard_tab", tabId)
+            }
             q.deleteCardsByTab(tabId)
             q.deleteTabById(tabId)
         }
@@ -182,7 +184,12 @@ class SqldelightDashboardStore(db: LifeBoardDb) : DashboardStore {
     }
 
     override suspend fun deleteCard(cardId: String) {
-        q.deleteCardById(cardId)
+        q.transaction {
+            if (q.selectCardById(cardId).executeAsOneOrNull() != null) {
+                db.syncQueries.recordKeyDeletion("dashboard_card", cardId)
+            }
+            q.deleteCardById(cardId)
+        }
     }
 
     override suspend fun deleteCardsByTab(tabId: String): Int =

@@ -51,7 +51,7 @@ pub fn run_sync(
         .map_err(SyncError::from)?;
 
     let devices_url = join_url(root, "devices.json");
-    let (mut devices, etag) = read_device_list(transport, &devices_url)?;
+    let (devices, etag) = read_device_list(transport, &devices_url)?;
 
     let mut remotes = Vec::new();
     for other in devices
@@ -61,7 +61,9 @@ pub fn run_sync(
     {
         let url = join_url(root, &format!("devices/{other}.json.gz"));
         if let Some(object) = transport.get(&url).map_err(SyncError::from)? {
-            remotes.push(decode_snapshot(&object.bytes)?);
+            let snapshot = decode_snapshot(&object.bytes)?;
+            super::snapshot::validate_snapshot(&snapshot)?;
+            remotes.push(snapshot);
         }
     }
 
@@ -95,38 +97,40 @@ pub fn run_sync(
             .map_err(SyncError::from)?;
     }
 
-    // 设备列表用条件写；撞 412 说明另一台设备刚加进来，重读合并后再写一次
-    if !devices.devices.iter().any(|id| id == device_id) {
-        devices.devices.push(device_id.to_string());
-    }
-    match transport.put(&devices_url, &serde_json::to_vec(&devices)?, etag.as_deref()) {
-        Ok(_) => {}
-        Err(TransportError::PreconditionFailed) => {
-            let (latest, latest_etag) = read_device_list(transport, &devices_url)?;
-            let mut merged_list = latest;
-            for id in devices.devices {
-                if !merged_list.devices.iter().any(|existing| existing == &id) {
-                    merged_list.devices.push(id);
-                }
-            }
-            transport
-                .put(
-                    &devices_url,
-                    &serde_json::to_vec(&merged_list)?,
-                    latest_etag.as_deref(),
-                )
-                .map_err(SyncError::from)?;
-            devices = merged_list;
-        }
-        Err(error) => return Err(SyncError::from(error)),
-    }
+    let device_count = register_device(transport, &devices_url, device_id, devices, etag)?;
 
     Ok(SyncOutcome {
         merged,
         stats,
         applied,
-        devices: devices.devices.len(),
+        devices: device_count,
     })
+}
+
+fn register_device(
+    transport: &dyn SyncTransport,
+    url: &str,
+    device_id: &str,
+    mut devices: DeviceList,
+    mut etag: Option<String>,
+) -> Result<usize, SyncError> {
+    for attempt in 0..3 {
+        if devices.devices.iter().any(|id| id == device_id) {
+            return Ok(devices.devices.len());
+        }
+        let condition = etag.as_deref().ok_or_else(|| {
+            TransportError::Protocol("设备列表缺少 ETag，无法安全登记新设备".into())
+        })?;
+        devices.devices.push(device_id.to_string());
+        match transport.put(url, &serde_json::to_vec(&devices)?, Some(condition)) {
+            Ok(_) => return Ok(devices.devices.len()),
+            Err(TransportError::PreconditionFailed) if attempt < 2 => {
+                (devices, etag) = read_device_list(transport, url)?;
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    unreachable!("最后一次写入会返回结果")
 }
 
 fn read_device_list(
@@ -135,10 +139,47 @@ fn read_device_list(
 ) -> Result<(DeviceList, Option<String>), SyncError> {
     match transport.get(url).map_err(SyncError::from)? {
         Some(object) => {
-            let list = serde_json::from_slice(&object.bytes).unwrap_or_default();
+            let list = serde_json::from_slice(&object.bytes)?;
             Ok((list, object.etag))
         }
-        None => Ok((DeviceList::default(), None)),
+        None => Ok((DeviceList::default(), Some(super::CREATE_ONLY.to_string()))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn 首次登记遇到另一设备先写时重读并保留它() {
+        struct ConcurrentCreate(AtomicBool);
+        impl SyncTransport for ConcurrentCreate {
+            fn ensure_dir(&self, _: &str) -> Result<(), TransportError> {
+                Ok(())
+            }
+            fn get(&self, _: &str) -> Result<Option<super::super::RemoteObject>, TransportError> {
+                Ok(Some(super::super::RemoteObject {
+                    bytes: br#"{"devices":["other"]}"#.to_vec(),
+                    etag: Some("\"committed\"".into()),
+                }))
+            }
+            fn put(&self, _: &str, bytes: &[u8], condition: Option<&str>) -> Result<Option<String>, TransportError> {
+                if !self.0.swap(true, Ordering::SeqCst) {
+                    assert_eq!(condition, Some(super::super::CREATE_ONLY));
+                    return Err(TransportError::PreconditionFailed);
+                }
+                assert_eq!(condition, Some("\"committed\""));
+                assert_eq!(serde_json::from_slice::<DeviceList>(bytes).unwrap().devices, ["other", "local"]);
+                Ok(Some("\"updated\"".into()))
+            }
+        }
+
+        let transport = ConcurrentCreate(AtomicBool::new(false));
+        let count = register_device(
+            &transport, "fake://root/devices.json", "local", DeviceList::default(), Some(super::super::CREATE_ONLY.to_string()),
+        ).unwrap();
+        assert_eq!(count, 2);
     }
 }
 

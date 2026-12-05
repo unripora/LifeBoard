@@ -55,8 +55,11 @@ impl CloudflareTransport {
                 .body(bytes.to_vec());
         }
         if let Some(tag) = if_match {
-            // Worker 内部会去掉引号再比较，这里按标准补引号
-            request = request.header(IF_MATCH, format!("\"{}\"", tag.trim_matches('"')));
+            request = if tag == lifeboard_core::services::sync::CREATE_ONLY {
+                request.header(reqwest::header::IF_NONE_MATCH, "*")
+            } else {
+                request.header(IF_MATCH, tag)
+            };
         }
 
         let response = request
@@ -67,7 +70,7 @@ impl CloudflareTransport {
             .headers()
             .get(ETAG)
             .and_then(|value| value.to_str().ok())
-            .map(normalize_etag);
+            .map(str::to_owned);
         let bytes = response
             .bytes()
             .map_err(|error| TransportError::Network(error.to_string()))?
@@ -105,24 +108,5 @@ impl SyncTransport for CloudflareTransport {
             401 | 403 => Err(TransportError::Unauthorized),
             other => Err(TransportError::Protocol(format!("PUT 返回 {other}"))),
         }
-    }
-}
-
-fn normalize_etag(raw: &str) -> String {
-    raw.trim()
-        .trim_start_matches("W/")
-        .trim_matches('"')
-        .to_string()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn etag_去掉弱校验前缀与引号() {
-        assert_eq!(normalize_etag("\"abc123\""), "abc123");
-        assert_eq!(normalize_etag("W/\"abc123\""), "abc123");
-        assert_eq!(normalize_etag("abc123"), "abc123");
     }
 }

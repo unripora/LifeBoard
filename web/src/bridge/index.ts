@@ -2488,7 +2488,13 @@ export const bridge = {
       const result = (await native().call(method, params)) as BridgeMethods[M]['result']
       // 只广播成功调用：自动同步据此识别「用户改过数据」，失败调用不该触发上传
       if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('lb:bridge-call', { detail: method }))
+        const settingKey =
+          method === 'settings.set' ? (params as BridgeMethods['settings.set']['params']).key : undefined
+        window.dispatchEvent(new CustomEvent('lb:bridge-call', { detail: { method, settingKey } }))
+        const cancelled = result && typeof result === 'object' && 'cancelled' in result && result.cancelled
+        if (!cancelled && (method === 'sync.run' || method === 'sync.restore' || method === 'sync.restore.local')) {
+          window.dispatchEvent(new Event('lb:sync-applied'))
+        }
       }
       return result
     } catch (error) {

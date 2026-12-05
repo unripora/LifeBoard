@@ -169,9 +169,14 @@ pub fn save_rule(db: &Db, rule: &CaptureRule) -> Result<i64, String> {
 
 pub fn delete_rule(db: &Db, id: i64) -> Result<(), String> {
     db.with_writer(|conn| {
-        conn.execute("DELETE FROM capture_rule WHERE id = ?", [id])
+        let tx = conn.transaction().map_err(|error| error.to_string())?;
+        let deleted = tx.execute("DELETE FROM capture_rule WHERE id = ?", [id])
             .map_err(|error| error.to_string())?;
-        Ok(())
+        if deleted > 0 {
+            super::sync::deletion::record_uid_delete(&tx, "capture_rule", id)
+                .map_err(|error| error.to_string())?;
+        }
+        tx.commit().map_err(|error| error.to_string())
     })
 }
 

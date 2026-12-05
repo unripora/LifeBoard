@@ -13,7 +13,8 @@ use crate::db::{Db, SCHEMA_VERSION};
 use crate::platform::SettingsStore;
 
 /// 快照格式版本。字段结构变化时 +1，旧版本快照会被明确拒绝。
-pub const FORMAT_VERSION: i64 = 1;
+pub const FORMAT_VERSION: i64 = 2;
+const LEGACY_FORMAT_VERSION: i64 = 1;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncSnapshot {
@@ -63,9 +64,14 @@ pub fn encode_snapshot(snapshot: &SyncSnapshot) -> Result<Vec<u8>, SyncError> {
 /// gzip 字节 → 快照。
 pub fn decode_snapshot(bytes: &[u8]) -> Result<SyncSnapshot, SyncError> {
     let raw = codec::gunzip(bytes)?;
-    let snapshot: SyncSnapshot = serde_json::from_slice(&raw)?;
-    if snapshot.format != FORMAT_VERSION {
-        return Err(SyncError::UnsupportedFormat(snapshot.format));
+    let mut snapshot: SyncSnapshot = serde_json::from_slice(&raw)?;
+    match snapshot.format {
+        FORMAT_VERSION => {}
+        LEGACY_FORMAT_VERSION => {
+            super::source_keys::make_portable(&mut snapshot.tables);
+            snapshot.format = FORMAT_VERSION;
+        }
+        version => return Err(SyncError::UnsupportedFormat(version)),
     }
     Ok(snapshot)
 }
@@ -142,12 +148,22 @@ fn export_with(
     tables.dashboard_tab = read_rows_as_values(conn, "SELECT * FROM dashboard_tab")?;
     tables.dashboard_card = read_rows_as_values(conn, "SELECT * FROM dashboard_card")?;
     tables.sync_tombstone = read_rows_as_values(conn, "SELECT * FROM sync_tombstone")?;
+    super::source_keys::make_portable(&mut tables);
 
     let mut settings_map = BTreeMap::new();
     if let Some(store) = settings {
         for key in SETTINGS_KEYS {
             if store.contains(key) {
                 settings_map.insert((*key).to_string(), store.get(key));
+            }
+        }
+        for tab in &tables.dashboard_tab {
+            let Some(id) = tab.get("tabId").and_then(Value::as_str) else { continue };
+            for prefix in [super::PANEL_GRID_PREFIX, super::PANEL_GRID_MODE_PREFIX] {
+                let key = format!("{prefix}{id}");
+                if store.contains(&key) {
+                    settings_map.insert(key.clone(), store.get(&key));
+                }
             }
         }
     }
@@ -207,7 +223,7 @@ pub fn replace_snapshot(db: &Db, snapshot: &SyncSnapshot) -> Result<ApplyStats, 
     .map_err(SyncError::Db)
 }
 
-fn validate_snapshot(snapshot: &SyncSnapshot) -> Result<(), SyncError> {
+pub(super) fn validate_snapshot(snapshot: &SyncSnapshot) -> Result<(), SyncError> {
     if snapshot.format != FORMAT_VERSION {
         return Err(SyncError::UnsupportedFormat(snapshot.format));
     }
@@ -228,17 +244,20 @@ fn validate_snapshot(snapshot: &SyncSnapshot) -> Result<(), SyncError> {
 
 fn apply_with(tx: &Transaction<'_>, snapshot: &SyncSnapshot) -> Result<ApplyStats, SyncError> {
     let mut rows = 0;
+    super::deletion::apply_deletions(tx, &snapshot.tables.sync_tombstone)?;
 
-    // 顺序有依赖：自建源 → 规则 → 任务 → 打卡记录；页签 → 卡片。
+    // 顺序有依赖：先落地自建源并取得本地 ID，再还原数据源引用与其他关联。
     for row in &snapshot.tables.custom_source {
         upsert_uid_row(tx, "custom_source", "custom_source", row)?;
         rows += 1;
     }
-    for row in &snapshot.tables.capture_rule {
+    let mut tables = snapshot.tables.clone();
+    super::source_keys::bind_to_local(tx, &mut tables)?;
+    for row in &tables.capture_rule {
         upsert_uid_row(tx, "capture_rule", "capture_rule", row)?;
         rows += 1;
     }
-    for row in &snapshot.tables.task {
+    for row in &tables.task {
         let object = as_object(row)?;
         let rule_uid = object
             .get("ruleUid")
@@ -256,7 +275,7 @@ fn apply_with(tx: &Transaction<'_>, snapshot: &SyncSnapshot) -> Result<ApplyStat
         upsert_uid_row(tx, "task", "task", &Value::Object(copy))?;
         rows += 1;
     }
-    for row in &snapshot.tables.daily_record {
+    for row in &tables.daily_record {
         let object = as_object(row)?;
         let task_uid = object
             .get("taskUid")
@@ -271,23 +290,23 @@ fn apply_with(tx: &Transaction<'_>, snapshot: &SyncSnapshot) -> Result<ApplyStat
         write_row(tx, "daily_record", &copy, None, false)?;
         rows += 1;
     }
-    for row in &snapshot.tables.dashboard_tab {
+    for row in &tables.dashboard_tab {
         write_row(tx, "dashboard_tab", as_object(row)?, None, false)?;
         rows += 1;
     }
-    for row in &snapshot.tables.dashboard_card {
+    for row in &tables.dashboard_card {
         write_row(tx, "dashboard_card", as_object(row)?, None, false)?;
         rows += 1;
     }
-    for row in &snapshot.tables.metric {
+    for row in &tables.metric {
         write_row(tx, "metric", as_object(row)?, None, false)?;
         rows += 1;
     }
-    for row in &snapshot.tables.metric_meta {
+    for row in &tables.metric_meta {
         write_row(tx, "metric_meta", as_object(row)?, None, false)?;
         rows += 1;
     }
-    for row in &snapshot.tables.sync_tombstone {
+    for row in &tables.sync_tombstone {
         write_row(tx, "sync_tombstone", as_object(row)?, None, false)?;
         rows += 1;
     }
@@ -330,7 +349,7 @@ fn upsert_uid_row(
     Ok(())
 }
 
-fn lookup_local_id(
+pub(super) fn lookup_local_id(
     tx: &Transaction<'_>,
     kind: &str,
     uid: &str,
@@ -369,10 +388,15 @@ fn write_row(
         values.push(json_to_sql(value));
     }
     let placeholders = std::iter::repeat("?").take(columns.len()).collect::<Vec<_>>().join(",");
-    let sql = format!(
-        "INSERT OR REPLACE INTO `{table}` ({}) VALUES ({placeholders})",
-        columns.join(",")
-    );
+    let column_list = columns.join(",");
+    let sql = if table == "dashboard_tab" {
+        // REPLACE 会触发页签的 ON DELETE CASCADE，误删未包含在本次快照的本地卡片。
+        format!("INSERT INTO dashboard_tab ({column_list}) VALUES ({placeholders})
+                 ON CONFLICT(tabId) DO UPDATE SET name = excluded.name, `order` = excluded.`order`,
+                     isBuiltin = excluded.isBuiltin, enabled = excluded.enabled, updatedAt = excluded.updatedAt")
+    } else {
+        format!("INSERT OR REPLACE INTO `{table}` ({column_list}) VALUES ({placeholders})")
+    };
     tx.execute(&sql, params_from_iter(values.iter()))?;
     Ok(())
 }
@@ -480,7 +504,9 @@ fn json_to_sql(value: &Value) -> SqlValue {
 /// 空串也要写：它表示「用户把这一项清空了」，跳过会让清空动作无法跨端生效。
 pub fn apply_settings(store: &dyn SettingsStore, settings: &BTreeMap<String, String>) {
     for (key, value) in settings {
-        if SETTINGS_KEYS.contains(&key.as_str()) {
+        if SETTINGS_KEYS.contains(&key.as_str())
+                || key.starts_with(super::PANEL_GRID_PREFIX)
+                || key.starts_with(super::PANEL_GRID_MODE_PREFIX) {
             store.put(key, value);
         }
     }

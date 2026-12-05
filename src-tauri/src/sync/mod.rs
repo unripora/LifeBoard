@@ -83,7 +83,11 @@ impl WebdavTransport {
                     .body(bytes.to_vec());
             }
             if let Some(tag) = if_match {
-                request = request.header(IF_MATCH, tag);
+                request = if tag == lifeboard_core::services::sync::CREATE_ONLY {
+                    request.header(reqwest::header::IF_NONE_MATCH, "*")
+                } else {
+                    request.header(IF_MATCH, tag)
+                };
             }
 
             let response = request
@@ -106,7 +110,7 @@ impl WebdavTransport {
                 .headers()
                 .get(ETAG)
                 .and_then(|value| value.to_str().ok())
-                .map(|value| value.trim_matches('"').to_string());
+                .map(str::to_owned);
             let bytes = response
                 .bytes()
                 .map_err(|error| TransportError::Network(error.to_string()))?

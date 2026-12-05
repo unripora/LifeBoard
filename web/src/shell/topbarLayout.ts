@@ -84,8 +84,12 @@ function parseLayout(raw: string | null): TopbarItem[] | null {
  * 已经不存在的 id 直接丢弃，避免插件卸载后留下脏数据。
  */
 export function reconcileTopbarLayout(saved: TopbarItem[], ids: string[]): TopbarItem[] {
-  const known = new Map(saved.map((item) => [item.id, item]))
-  return ids.map((id) => known.get(id) ?? { id, pinned: false, hidden: false })
+  const known = new Set(saved.map((item) => item.id))
+  const layout = saved.filter((item) => ids.includes(item.id))
+  for (const id of ids) {
+    if (!known.has(id)) layout.push({ id, pinned: false, hidden: false })
+  }
+  return layout
 }
 
 /** 渲染顺序：固定项在前，其余按布局顺序 */

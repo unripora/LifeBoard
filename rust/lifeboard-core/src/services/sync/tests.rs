@@ -273,6 +273,112 @@ fn 远端schema更高时拒绝落地() {
     cleanup(&path);
 }
 
+#[test]
+fn 两设备同步后删除任务及附属记录且不会复活() {
+    let transport = FakeTransport::default();
+    let root = "fake://root";
+    let (path_a, a) = temp_db("deleted-a");
+    let (path_b, b) = temp_db("deleted-b");
+    let task = insert_task(&a, "删除测试", 1000);
+    insert_record(&a, task);
+    let base_a = run_sync(&transport, root, &a, "a", None, None).unwrap().merged;
+    let base_b = run_sync(&transport, root, &b, "b", None, None).unwrap().merged;
+    assert_eq!(count(&b, "SELECT count(*) FROM daily_record"), 1);
+
+    crate::services::task_store::delete_task(&a, task).unwrap();
+    let next = run_sync(&transport, root, &a, "a", None, Some(&base_a)).unwrap();
+    assert_eq!(next.stats.deleted, 1);
+    assert_eq!(count(&a, "SELECT count(*) FROM task"), 0);
+    run_sync(&transport, root, &b, "b", None, Some(&base_b)).unwrap();
+    assert_eq!(count(&b, "SELECT count(*) FROM task"), 0);
+    assert_eq!(count(&b, "SELECT count(*) FROM daily_record"), 0);
+    drop((a, b));
+    cleanup(&path_a);
+    cleanup(&path_b);
+}
+
+#[test]
+fn 旧快照中的同编号自建源及指标映射到正确来源() {
+    let (path_a, a) = temp_db("source-a");
+    let (path_b, b) = temp_db("source-b");
+    for (db, name, value) in [(&a, "来源 A", 4), (&b, "来源 B", 8)] {
+        db.with_writer(|conn| {
+            conn.execute(
+                "INSERT INTO custom_source(id,displayName,bucket,createdAt,updatedAt)
+                 VALUES (1,?,'COUNT',0,0)",
+                [name],
+            ).map_err(|e| e.to_string())?;
+            conn.execute(
+                "INSERT INTO metric(sourceType,date,bucket,value,updatedAt)
+                 VALUES ('CUSTOM_1','2026-12-01','COUNT',?,1000)",
+                [value],
+            ).map_err(|e| e.to_string())?;
+            Ok(())
+        }).unwrap();
+    }
+    let task = insert_task(&a, "使用 A", 1000);
+    a.with_writer(|conn| {
+        conn.execute("UPDATE task SET sourceType = 'CUSTOM_1' WHERE id = ?", [task])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }).unwrap();
+    let mut legacy = export_snapshot(&a, "a", None).unwrap();
+    legacy.format = 1;
+    legacy.tables.task[0]["sourceType"] = json!("CUSTOM_1");
+    legacy.tables.metric[0]["sourceType"] = json!("CUSTOM_1");
+    let remote = decode_snapshot(&encode_snapshot(&legacy).unwrap()).unwrap();
+
+    let local = export_snapshot(&b, "b", None).unwrap();
+    let (merged, _) = merge_snapshots(&empty_snapshot("b"), &local, &[remote]).unwrap();
+    apply_snapshot(&b, &merged).unwrap();
+    assert_eq!(count(&b, "SELECT count(*) FROM metric"), 2);
+    assert_eq!(count(&b, "SELECT count(*) FROM task WHERE sourceType = 'CUSTOM_2'"), 1);
+    assert_eq!(count(&b, "SELECT count(*) FROM metric WHERE sourceType = 'CUSTOM_2' AND value = 4"), 1);
+    assert_eq!(count(&b, "SELECT count(*) FROM metric WHERE sourceType = 'CUSTOM_1' AND value = 8"), 1);
+    drop((a, b));
+    cleanup(&path_a);
+    cleanup(&path_b);
+}
+
+#[test]
+fn 网格布局随备份写入并在目标设备还原() {
+    #[derive(Default)]
+    struct MemorySettings(std::sync::Mutex<BTreeMap<String, String>>);
+    impl crate::platform::SettingsStore for MemorySettings {
+        fn contains(&self, key: &str) -> bool { self.0.lock().unwrap().contains_key(key) }
+        fn get(&self, key: &str) -> String { self.0.lock().unwrap().get(key).cloned().unwrap_or_default() }
+        fn put(&self, key: &str, value: &str) {
+            self.0.lock().unwrap().insert(key.to_owned(), value.to_owned());
+        }
+    }
+
+    use crate::platform::SettingsStore;
+    let (path_a, a) = temp_db("grid-a");
+    let (path_b, b) = temp_db("grid-b");
+    a.with_writer(|conn| {
+        conn.execute(
+            "INSERT INTO dashboard_tab(tabId,name,`order`,isBuiltin,enabled,updatedAt)
+             VALUES ('tab-grid','面板',0,0,1,1000)",
+            [],
+        ).map_err(|e| e.to_string())?;
+        Ok(())
+    }).unwrap();
+    let settings_a = MemorySettings::default();
+    settings_a.put("web.panel.grid.tab-grid", r#"{"v":1,"items":[]}"#);
+    settings_a.put("web.panel.grid.free.tab-grid", "true");
+    settings_a.put("proxy_url", "unsynced");
+    let settings_b = MemorySettings::default();
+
+    let bytes = export_local(&a, "a", Some(&settings_a)).unwrap();
+    import_local(&b, &bytes, Some(&settings_b)).unwrap();
+    assert_eq!(settings_b.get("web.panel.grid.tab-grid"), r#"{"v":1,"items":[]}"#);
+    assert_eq!(settings_b.get("web.panel.grid.free.tab-grid"), "true");
+    assert!(!settings_b.contains("proxy_url"));
+    drop((a, b));
+    cleanup(&path_a);
+    cleanup(&path_b);
+}
+
 /// 进程内假传输：验证编排流程，不涉及真实网络。
 #[derive(Default)]
 struct FakeTransport {

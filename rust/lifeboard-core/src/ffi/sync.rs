@@ -37,7 +37,7 @@ pub trait HostSyncTransport: Send + Sync {
     /// 读取一个远端对象；不存在返回 `ok=true,found=false`。
     fn get(&self, url: String) -> String;
 
-    /// 写入；`if_match` 有值时要求服务端做条件写。
+    /// 写入：`if_match` 为裸星号时发送 If-None-Match: *，其余值原样用作 If-Match。
     fn put(&self, url: String, body: Vec<u8>, if_match: Option<String>) -> String;
 }
 

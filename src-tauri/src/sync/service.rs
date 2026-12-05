@@ -306,9 +306,14 @@ impl SyncContext {
 
         // 恢复前把当前状态写到本地安全备份，误操作后可再恢复回来
         let device = config::device_id(self.settings.as_ref());
-        if let Ok(current) = export_local(self.db.as_ref(), &device, Some(self.settings.as_ref())) {
-            let _ = std::fs::create_dir_all(&self.dir);
-            let _ = std::fs::write(self.dir.join("before-restore.json.gz"), current);
+        let current = match export_local(self.db.as_ref(), &device, Some(self.settings.as_ref())) {
+            Ok(current) => current,
+            Err(error) => return err(error.code(), &format!("无法创建恢复前备份：{error}")),
+        };
+        if let Err(error) = std::fs::create_dir_all(&self.dir)
+            .and_then(|_| std::fs::write(self.dir.join("before-restore.json.gz"), current))
+        {
+            return err("SYNC_IO_ERROR", &format!("无法保存恢复前备份：{error}"));
         }
 
         match import_local(self.db.as_ref(), &bytes, Some(self.settings.as_ref())) {

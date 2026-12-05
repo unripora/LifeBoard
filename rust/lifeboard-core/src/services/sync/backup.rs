@@ -112,8 +112,7 @@ pub fn list_backups(
 
 /// 从远端备份恢复。
 ///
-/// 恢复前会把当前状态作为一条 `auto` 备份写回同一索引（失败不阻断恢复），
-/// 这样「恢复错了」还能再恢复回来。
+/// 恢复前先把当前状态作为一条 `auto` 备份写回同一索引，成功后才替换本地数据。
 pub fn restore_backup(
     transport: &dyn SyncTransport,
     root: &str,
@@ -133,12 +132,11 @@ pub fn restore_backup(
         .map_err(|error| SyncError::Codec(format!("备份数据损坏：{error}")))?;
     let snapshot = decode_snapshot(&raw)?;
 
-    if let Ok(current) = export_snapshot(db, device_id, settings) {
-        if let Ok(current_bytes) = encode_snapshot(&current) {
-            push_entry(&mut archive, &current_bytes, &current, "auto");
-            let _ = write_archive(transport, root, device_id, &archive);
-        }
-    }
+    super::snapshot::validate_snapshot(&snapshot)?;
+    let current = export_snapshot(db, device_id, settings)?;
+    let current_bytes = encode_snapshot(&current)?;
+    push_entry(&mut archive, &current_bytes, &current, "auto");
+    write_archive(transport, root, device_id, &archive)?;
 
     let applied = replace_snapshot(db, &snapshot)?;
     if let Some(store) = settings {
@@ -354,6 +352,34 @@ mod tests {
         let after = list_backups(&transport, root, "dev-a").unwrap();
         assert_eq!(after.len(), 2);
         assert_eq!(after[0].source, "auto");
+        cleanup(&path);
+    }
+
+    #[test]
+    fn 安全备份被拒时保留当前任务() {
+        struct ReadOnly(MemoryTransport);
+        impl SyncTransport for ReadOnly {
+            fn ensure_dir(&self, url: &str) -> Result<(), super::super::TransportError> {
+                self.0.ensure_dir(url)
+            }
+            fn get(&self, url: &str) -> Result<Option<super::super::RemoteObject>, super::super::TransportError> {
+                self.0.get(url)
+            }
+            fn put(&self, _: &str, _: &[u8], _: Option<&str>) -> Result<Option<String>, super::super::TransportError> {
+                Err(super::super::TransportError::Unauthorized)
+            }
+        }
+
+        let (path, db) = temp_db("failed-safety");
+        insert_task(&db, "备份时任务");
+        let transport = MemoryTransport::default();
+        let backups = backup_now(&transport, "fake://root", &db, "dev-a", None, "manual").unwrap();
+        insert_task(&db, "必须保留的任务");
+
+        let result = restore_backup(&ReadOnly(transport), "fake://root", &db, "dev-a", None, &backups[0].id);
+        assert_eq!(result.unwrap_err().code(), "SYNC_TRANSPORT_ERROR");
+        assert_eq!(count_tasks(&db), 2);
+        drop(db);
         cleanup(&path);
     }
 

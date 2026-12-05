@@ -185,8 +185,12 @@ pub fn save_task(db: &Db, task: &TaskRecord) -> Result<i64, String> {
 pub fn delete_task(db: &Db, id: i64) -> Result<(), String> {
     db.with_writer(|conn| {
         let tx = conn.transaction().map_err(|error| error.to_string())?;
-        tx.execute("DELETE FROM task WHERE id = ?", [id])
+        let deleted = tx.execute("DELETE FROM task WHERE id = ?", [id])
             .map_err(|error| error.to_string())?;
+        if deleted > 0 {
+            super::sync::deletion::record_uid_delete(&tx, "task", id)
+                .map_err(|error| error.to_string())?;
+        }
         tx.execute("DELETE FROM daily_record WHERE taskId = ?", [id])
             .map_err(|error| error.to_string())?;
         tx.execute("DELETE FROM streak WHERE taskId = ?", [id])

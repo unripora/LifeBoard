@@ -159,13 +159,17 @@ internal class OkHttpSyncTransport(
         } else {
             builder.method(method, body.toRequestBody(OCTET_STREAM))
         }
-        ifMatch?.let { builder.header("If-Match", it) }
+        // 核心用裸星号表示仅在对象不存在时创建；正常实体标签保留引号。
+        ifMatch?.let { tag ->
+            if (tag == "*") builder.header("If-None-Match", "*")
+            else builder.header("If-Match", tag)
+        }
 
         client.newCall(builder.build()).execute().use { response ->
             return WireResponse(
                 status = response.code,
                 location = response.header("Location"),
-                etag = response.header("ETag")?.trim('"'),
+                etag = response.header("ETag"),
                 bytes = response.body?.bytes() ?: ByteArray(0),
             )
         }

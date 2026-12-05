@@ -234,15 +234,18 @@ internal class AndroidSyncService(
         val bytes = access.open() ?: return ok(JSONObject().put("cancelled", true))
 
         // 恢复前把当前状态写到本地安全备份，误操作后可再恢复回来
+        val export = RustCoreRuntime.syncExportLocal(AndroidSyncConfig.deviceId(settings))
+            ?: return err("SYNC_UNAVAILABLE", "当前内核不支持同步")
+        val current = parseEnvelope(export)
+            ?: return err("SYNC_CODEC_ERROR", "无法读取恢复前备份")
+        if (!current.optBoolean("ok")) return passError(current)
         runCatching {
-            RustCoreRuntime.syncExportLocal(AndroidSyncConfig.deviceId(settings))?.let { export ->
-                val data = parseEnvelope(export)?.optString("data").orEmpty()
-                if (data.isNotEmpty()) {
-                    syncDir.mkdirs()
-                    File(syncDir, "before-restore.json.gz")
-                        .writeBytes(Base64.decode(data, Base64.NO_WRAP))
-                }
-            }
+            val data = current.getString("data")
+            require(data.isNotEmpty()) { "备份内容为空" }
+            syncDir.mkdirs()
+            File(syncDir, "before-restore.json.gz").writeBytes(Base64.decode(data, Base64.NO_WRAP))
+        }.onFailure {
+            return err("SYNC_IO_ERROR", "无法保存恢复前备份：${it.message}")
         }
 
         val response = RustCoreRuntime.syncImportLocal(bytes)

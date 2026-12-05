@@ -88,7 +88,10 @@ class SqldelightRuleStore(private val db: LifeBoardDb) : RuleStore {
     }
 
     override suspend fun deleteRule(id: Long) {
-        q.deleteRuleById(id)
+        q.transaction {
+            db.syncQueries.recordUidDeletion("capture_rule", id)
+            q.deleteRuleById(id)
+        }
     }
 
     override suspend fun countRulesBySource(sourceName: String): Int =
@@ -121,7 +124,10 @@ class SqldelightRuleStore(private val db: LifeBoardDb) : RuleStore {
     }
 
     override suspend fun deleteCustomSource(id: Long) {
-        q.deleteCustomSourceById(id)
+        q.transaction {
+            db.syncQueries.recordUidDeletion("custom_source", id)
+            q.deleteCustomSourceById(id)
+        }
     }
 
     override suspend fun insertRawNotification(entry: RawNotificationRecord) {

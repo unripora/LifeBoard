@@ -102,36 +102,25 @@ async function handlePut(request, env, parsed) {
   const declared = Number(request.headers.get('content-length') || 0)
   if (declared > MAX_BODY_BYTES) return textResponse(413, 'payload too large')
 
-  const ifMatch = normalizeEtag(request.headers.get('if-match'))
-  const ifNoneMatch = normalizeEtag(request.headers.get('if-none-match'))
-
-  let existing = null
-  if (ifMatch || ifNoneMatch) {
-    existing = await env.BUCKET.head(parsed.key)
-  }
-
-  if (ifMatch) {
-    const current = existing ? normalizeEtag(existing.etag) : null
-    if (ifMatch === '*') {
-      if (!existing) return textResponse(412, 'precondition failed')
-    } else if (!existing || current !== ifMatch) {
-      return textResponse(412, 'precondition failed')
-    }
-  }
-
-  if (ifNoneMatch === '*' && existing) {
-    return textResponse(412, 'precondition failed')
+  const conditions = new Headers()
+  for (const name of ['if-match', 'if-none-match']) {
+    const value = request.headers.get(name)?.trim()
+    if (!value) continue
+    // 兼容旧版客户端传来的无引号实体标签。
+    conditions.set(name, /^[a-zA-Z0-9_-]+$/.test(value) ? `"${value}"` : value)
   }
 
   const body = await request.arrayBuffer()
   if (body.byteLength > MAX_BODY_BYTES) return textResponse(413, 'payload too large')
 
   const object = await env.BUCKET.put(parsed.key, body, {
+    onlyIf: conditions,
     httpMetadata: { contentType: 'application/octet-stream' },
   })
+  if (!object) return textResponse(412, 'precondition failed')
 
   return new Response(null, {
-    status: existing ? 200 : 201,
+    status: 201,
     headers: {
       etag: object.httpEtag,
       'access-control-allow-origin': '*',
