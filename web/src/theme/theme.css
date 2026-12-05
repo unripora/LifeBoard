@@ -20,6 +20,9 @@
   --space-4: 16px;
   --space-5: 24px;
   --space-6: 32px;
+  /* 顶栏高度与卡片高度：用户 CSS 可直接覆盖 */
+  --topbar-height: 42px;
+  --topbar-card-size: 30px;
 }
 
 /* ---------- 默认配色 · 浅色 ---------- */
@@ -112,6 +115,219 @@ body {
   height: 100%;
 }
 
+/* 顶栏下方的页面主体：宽屏横向（侧栏 + 内容），窄屏纵向 */
+.lb-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* ---------- 桌面自绘顶栏 ---------- */
+.lb-topbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--topbar-height);
+  padding: 0 6px 0 10px;
+  border-bottom: 1px solid var(--outline-variant);
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  backdrop-filter: blur(12px);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* 窄屏桌面才显示顶栏品牌；宽屏品牌在侧栏 */
+.lb-topbar-brand {
+  display: none;
+  align-items: center;
+  gap: 6px;
+  color: var(--on-surface);
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.lb-topbar-spacer {
+  flex: 1 1 auto;
+  min-width: 12px;
+  height: 100%;
+}
+
+.lb-topbar-cards {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.lb-topbar-cards::-webkit-scrollbar {
+  display: none;
+}
+
+.lb-topbar-card {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  height: var(--topbar-card-size);
+  padding: 0 9px;
+  border: 1px solid var(--outline-variant);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--on-surface);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.lb-topbar-card:hover {
+  border-color: var(--primary);
+  background: var(--surface-variant);
+}
+
+.lb-topbar-card-icon {
+  color: var(--primary);
+}
+
+.lb-topbar-card-value {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.lb-topbar-card-caption {
+  color: var(--on-surface-variant);
+  font-size: 11px;
+}
+
+.lb-topbar-card-primary {
+  border-color: color-mix(in srgb, var(--primary) 40%, var(--outline-variant));
+}
+
+.lb-topbar-card-warning {
+  border-color: var(--tertiary);
+}
+
+.lb-topbar-card-error {
+  border-color: var(--error);
+  color: var(--error);
+}
+
+.lb-window-controls {
+  display: flex;
+  align-self: stretch;
+  align-items: center;
+  margin-left: 2px;
+}
+
+.lb-window-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--on-surface-variant);
+  font: inherit;
+  cursor: pointer;
+}
+
+.lb-window-btn:hover {
+  background: var(--surface-variant);
+  color: var(--on-surface);
+}
+
+.lb-window-btn-close:hover {
+  background: var(--error);
+  color: var(--on-error);
+}
+
+@media (max-width: 839px) {
+  .lb-topbar-brand {
+    display: flex;
+  }
+}
+
+.lb-icon {
+  display: inline-block;
+  flex: 0 0 auto;
+  vertical-align: middle;
+}
+
+.lb-icon-mask {
+  display: inline-block;
+  flex: 0 0 auto;
+  background-color: currentColor;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-size: contain;
+  mask-size: contain;
+  vertical-align: middle;
+}
+
+.lb-icon-picker {
+  width: min(520px, 100%);
+}
+
+.lb-icon-picker-search {
+  margin-bottom: 8px;
+}
+
+.lb-icon-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(40px, 1fr));
+  gap: 6px;
+  max-height: 280px;
+  overflow: auto;
+}
+
+.lb-icon-picker-item {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  aspect-ratio: 1;
+  padding: 0;
+  border: 1px solid var(--outline-variant);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--on-surface);
+  cursor: pointer;
+}
+
+.lb-icon-picker-item:hover {
+  border-color: var(--primary);
+  background: var(--surface-variant);
+}
+
+.lb-icon-picker-item-active {
+  border-color: var(--primary);
+  background: var(--primary-container);
+  color: var(--on-primary-container);
+}
+
+.lb-icon-btn {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  min-width: 34px;
+  padding: 0;
+}
+
 .lb-nav {
   order: 2;
   flex: 0 0 auto;
@@ -126,15 +342,39 @@ body {
 
 .lb-brand {
   display: none;
+  align-items: center;
+  gap: 8px;
   font-size: 15px;
   font-weight: 700;
   letter-spacing: 0.4px;
 }
 
+.lb-brand-mark {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  overflow: hidden;
+  border-radius: 7px;
+  color: var(--primary);
+}
+
+.lb-brand-mark img {
+  display: block;
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+}
+
 /* 折叠态专用元素：宽屏折叠时才显示 */
-.lb-brand-short,
 .lb-nav-initial {
   display: none;
+}
+
+.lb-nav-icon {
+  display: block;
 }
 
 /* 改宽条与折叠按钮只在宽屏竖栏出现（媒体查询里打开） */
@@ -176,7 +416,10 @@ body {
 }
 
 .lb-navitem {
+  display: flex;
   flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
   padding: 6px 12px;
   border: 0;
   border-radius: var(--radius-pill);
@@ -229,12 +472,17 @@ body {
   min-height: 0;
   padding: 16px;
   overflow: auto;
+  /* 滚动条出现/消失不再改变内容宽度，避免网格随滚动条来回抖动 */
+  scrollbar-gutter: stable;
 }
 
 .lb-grid {
   display: grid;
-  /* 桌面固定 4 列、手机 2 列：卡片宽度按「列」表达，跨端可预期 */
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  /* 列数随可用宽度自适应：每列最少 220px，屏幕越宽列越多；
+   * 手机（<840px）单独固定 2 列，见下方媒体查询。 */
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  /* 卡片高度各管各的：不被同一行更高的卡片拉长 */
+  align-items: start;
   gap: 12px;
   margin-top: 16px;
 }
@@ -353,6 +601,38 @@ body {
   border-top-color: transparent;
   border-radius: 50%;
   animation: lb-taskring-spin 0.9s linear infinite;
+}
+
+/* ---------- 任务浮层（S1 / E8） ----------
+ * 透明 click-catcher 承接外部点击，挡掉插件 iframe 吞事件；
+ * 面板固定定位，不参与侧栏布局，侧栏展开/收起不会把它拉伸。
+ */
+.lb-taskpanel-catcher {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  background: transparent;
+}
+
+.lb-taskpanel {
+  position: fixed;
+  z-index: 71;
+  display: flex;
+  max-width: calc(100vw - 16px);
+}
+
+.lb-taskpanel-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  max-height: min(70vh, 480px);
+  padding: 16px;
+  overflow: auto;
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.25);
 }
 
 /* ---------- 页签管理（M5a） ---------- */
@@ -665,6 +945,8 @@ body {
 .lb-weekbar {
   display: flex;
   flex: 1;
+  /* 双列卡片里一列只有半屏宽：允许柱子压缩，否则七根柱子会把卡片撑破 */
+  min-width: 0;
   flex-direction: column;
   align-items: center;
   height: 100%;
@@ -736,6 +1018,15 @@ body {
 
 .lb-cardslot {
   height: 100%;
+}
+
+/* 用户拖过高度时卡片是固定高：铺满槽位并内部滚动；
+ * 未拖过时高度为 auto，这条 100% 不生效，卡片仍由内容决定。 */
+.lb-cardslot > .lb-card {
+  height: 100%;
+  overflow-y: auto;
+  /* 卡片内容超宽时裁剪，避免每张卡都冒出横向滚动条 */
+  overflow-x: hidden;
 }
 
 /* 隐藏的卡在编辑态仍显示，用降透明度区分 */
@@ -818,7 +1109,7 @@ body {
 }
 
 @media (min-width: 840px) {
-  .lb-shell {
+  .lb-body {
     flex-direction: row;
   }
 
@@ -856,7 +1147,7 @@ body {
     display: flex;
   }
 
-  /* 折叠态：只留首字，任务环居中 */
+  /* 折叠态：只留图标/首字，任务环居中 */
   .lb-shell[data-nav-collapsed='true'] .lb-nav {
     width: 56px;
     padding-left: 4px;
@@ -868,12 +1159,13 @@ body {
     display: none;
   }
 
-  .lb-shell[data-nav-collapsed='true'] .lb-brand-short,
   .lb-shell[data-nav-collapsed='true'] .lb-nav-initial {
     display: inline;
   }
 
   .lb-shell[data-nav-collapsed='true'] .lb-navitem {
+    justify-content: center;
+    gap: 0;
     padding: 6px 0;
     text-align: center;
   }
@@ -891,7 +1183,7 @@ body {
   }
 
   .lb-brand {
-    display: block;
+    display: flex;
     padding: 0 8px 12px;
   }
 
@@ -1075,7 +1367,7 @@ body {
 
 /* ───────── 插件卡片与节点树（M5b-E） ───────── */
 
-/* 卡片宽度（U2）：1-4 列；手机统一 2 列，3/4 列卡压成整行 */
+/* 卡片宽度（U2）：1-6 列；手机统一 2 列，3 列及以上压成整行 */
 .lb-span-1 {
   grid-column: span 1;
 }
@@ -1092,13 +1384,23 @@ body {
   grid-column: span 4;
 }
 
+.lb-span-5 {
+  grid-column: span 5;
+}
+
+.lb-span-6 {
+  grid-column: span 6;
+}
+
 @media (max-width: 839px) {
   .lb-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .lb-span-3,
-  .lb-span-4 {
+  .lb-span-4,
+  .lb-span-5,
+  .lb-span-6 {
     grid-column: span 2;
   }
 }
@@ -2609,6 +2911,66 @@ body {
   overflow-wrap: anywhere;
 }
 
+/* 手机：预览头从多行挤成两行，舞台留出可读高度，抽屉不再占满下半屏 */
+@media (max-width: 720px) {
+  .lb-pv {
+    padding: 8px;
+    gap: 6px;
+  }
+
+  .lb-pv-head {
+    gap: 6px;
+  }
+
+  .lb-pv-title {
+    font-size: 13px;
+  }
+
+  /* 分类标签独立一行、横向滚动，避免换行吃掉预览高度 */
+  .lb-pv-tabs {
+    order: 5;
+    flex: 1 0 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding-bottom: 2px;
+  }
+
+  .lb-pv-tab {
+    flex: none;
+    padding: 4px 10px;
+  }
+
+  .lb-pv-badge {
+    display: none;
+  }
+
+  .lb-pv-btn {
+    padding: 5px 10px;
+  }
+
+  .lb-pv-stagewrap {
+    min-height: 160px;
+  }
+
+  .lb-pv-stage {
+    padding: 10px;
+  }
+
+  .lb-pv-drawer {
+    padding: 8px;
+  }
+
+  .lb-pv-textarea {
+    min-height: 96px;
+    max-height: 28vh;
+    resize: none;
+  }
+
+  .lb-pv-count {
+    font-size: 11px;
+  }
+}
+
 /* ───────── 稳定布局与文本工具类（CSS API v1） ─────────
  * 见 docs/CSS-API.md：这些类供页面替代内联样式，属于对外稳定接口，
  * 只增不改名。新增页面请优先复用，不要另写等价的匿名 div + 内联样式。
@@ -2865,4 +3227,463 @@ body {
   color: var(--on-surface);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11px;
+}
+
+/* ---------- Android：顶部页签，无 head 栏 / 无侧栏 ----------
+ * Android 不做自绘顶栏，也不把导航放到底部。
+ * 这里统一覆盖宽屏 media query 的「左侧竖栏」与窄屏的「底部横栏」，
+ * 让页签始终是顶部横向 tabs。
+ */
+.lb-shell[data-platform='android'] .lb-body {
+  flex-direction: column;
+}
+
+.lb-shell[data-platform='android'] .lb-nav {
+  order: 0;
+  position: static;
+  flex-direction: row;
+  align-items: center;
+  width: 100%;
+  height: auto;
+  padding: 6px 8px;
+  border-top: 0;
+  border-bottom: 1px solid var(--outline-variant);
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+}
+
+.lb-shell[data-platform='android'] .lb-brand,
+.lb-shell[data-platform='android'] .lb-nav-toggle,
+.lb-shell[data-platform='android'] .lb-nav-resizer,
+.lb-shell[data-platform='android'] .lb-badge {
+  display: none;
+}
+
+.lb-shell[data-platform='android'] .lb-navlist {
+  flex-direction: row;
+  flex: 1;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.lb-shell[data-platform='android'] .lb-navitem {
+  width: auto;
+  padding: 6px 12px;
+  justify-content: flex-start;
+  border-radius: var(--radius-pill);
+  text-align: left;
+}
+
+.lb-shell[data-platform='android'] .lb-nav-label {
+  display: inline;
+}
+
+.lb-shell[data-platform='android'] .lb-nav-initial {
+  display: none;
+}
+
+.lb-shell[data-platform='android'] .lb-navactions {
+  margin-top: 0;
+  padding: 0 4px;
+  justify-content: flex-end;
+}
+
+.lb-shell[data-platform='android'] .lb-content {
+  order: 1;
+  padding: 12px;
+}
+
+/* ---------- 窄屏：页签统一放顶部 ----------
+ * 手机浏览器、桌面窄窗口与 Android 壳保持同一布局：
+ * 顶部横向 tabs + 内容区，不再把导航放到底部。
+ * 宽屏（≥840px）仍是左侧竖栏，不受影响。
+ */
+@media (max-width: 839px) {
+  .lb-nav {
+    order: 0;
+    padding: 8px 12px calc(8px + env(safe-area-inset-top, 0px));
+    border-top: 0;
+    border-bottom: 1px solid var(--outline-variant);
+  }
+}
+
+/* ---------- 面板网格（GridStack） ----------
+ * 桌面与 Android 共用同一套网格：卡片按行单位排布，编辑态可整卡拖动，
+ * 也可拖右侧/底部/右下角缩放；列数由 GridStack 的 breakpoints 随窗口宽度切换。
+ * `.lb-rgl*` 是 docs/CSS-API.md 里的稳定类名，保留为旧实现别名，避免破坏用户样式。
+ */
+.lb-gs-wrap,
+.lb-rgl-wrap {
+  margin-top: 16px;
+  /* 网格按百分比铺满，兜底裁掉横向溢出 */
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: clip;
+}
+
+/* 空态占位：没有卡片时不留多余空白 */
+.lb-gs-wrap-empty {
+  margin-top: 0;
+  height: 0;
+  overflow: hidden;
+}
+
+/* 网格本身不额外留白，间距由 cellHeight / margin 选项控制 */
+.lb-gs.grid-stack,
+.lb-rgl {
+  margin: 0;
+}
+
+/* 卡片内容铺满格子；滚动只发生在卡片内部，避免双层滚动条 */
+.lb-gs .grid-stack-item-content {
+  overflow: visible;
+}
+
+.lb-gsitem,
+.lb-rglitem {
+  position: relative;
+  height: 100%;
+}
+
+.lb-gsitem > .lb-cardslot,
+.lb-rglitem > .lb-cardslot {
+  height: 100%;
+}
+
+/* 拖动占位块用主题色 */
+.lb-gs .grid-stack-placeholder > .placeholder-content {
+  background: var(--primary);
+  opacity: 0.15;
+  border-radius: var(--radius-card);
+  margin: 0;
+}
+
+/* 编辑条浮在卡片底部：不参与高度计算，卡片仍占满网格单元 */
+.lb-gsitem > .lb-card-edit,
+.lb-rglitem > .lb-card-edit {
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: 6px;
+  z-index: 3;
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--outline-variant);
+  background: color-mix(in srgb, var(--surface) 94%, transparent);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.12);
+  backdrop-filter: none;
+}
+
+/* 非编辑态不显示缩放把手，也不给“可拖动”的手型 */
+.lb-gs .grid-stack-item > .ui-resizable-handle {
+  display: none;
+}
+
+.lb-gs-editing .grid-stack-item,
+.lb-gs-editing .lb-gsitem,
+.lb-gs-editing .grid-stack-item-content {
+  cursor: grab;
+  /* 编辑态必须由 GridStack 接管触摸：manipulation 会让浏览器先判定为滚动，
+     长按后模拟的拖动会被 touchcancel 打断，表现为"按了没反应"。 */
+  touch-action: none;
+}
+
+/* 编辑态禁止选中文字：手机长按会先弹选择/放大镜，取消后拖拽状态就丢了 */
+.lb-gs-editing .grid-stack-item,
+.lb-gs-editing .grid-stack-item * {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* 编辑态盖一层透明遮罩：卡片内的按钮/图表不再接收点击，手势只用于拖动卡片。
+   层级低于编辑条（z-index 3）和缩放手柄（z-index 20），不影响它们操作。 */
+.lb-gs-editing .lb-gsitem::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  background: transparent;
+  cursor: grab;
+  touch-action: none;
+}
+
+.lb-gs .grid-stack-item.ui-draggable-dragging > .grid-stack-item-content {
+  cursor: grabbing;
+}
+
+/* 编辑态常显缩放把手（GridStack 默认只在 hover 时出现） */
+.lb-gs-editing .grid-stack-item > .ui-resizable-handle,
+.lb-rgl-editing .grid-stack-item > .ui-resizable-handle {
+  display: block;
+  z-index: 20;
+}
+
+/* 触摸屏上把手太小根本点不中：放大命中区域 */
+.lb-gs-editing .grid-stack-item > .ui-resizable-se {
+  width: 28px;
+  height: 28px;
+  right: 4px;
+  bottom: 4px;
+}
+
+.lb-gs-editing .grid-stack-item > .ui-resizable-e {
+  width: 14px;
+}
+
+.lb-gs-editing .grid-stack-item > .ui-resizable-s {
+  height: 14px;
+}
+
+/* 窄屏：图表卡保持 16:9，避免整行宽卡被拉成一块又扁又宽的画布 */
+@media (max-width: 839px) {
+  .lb-gs .lb-chart-box {
+    height: auto;
+    aspect-ratio: 16 / 9;
+    min-height: 160px;
+    max-height: 240px;
+  }
+
+  /* 触摸屏的缩放把手要够大，否则手指点不中 */
+  .lb-gs-editing .grid-stack-item > .ui-resizable-handle {
+    width: 28px;
+    height: 28px;
+  }
+}
+
+/* ── 资源占用卡（feature_resource_card） ── */
+
+.lb-resource-head {
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.lb-resource-head:hover .lb-card-title {
+  color: var(--primary);
+}
+
+.lb-resource-bars {
+  display: flex;
+  gap: 2px;
+  height: 8px;
+  margin: 10px 0;
+  border-radius: var(--radius-pill);
+  overflow: hidden;
+  background: var(--surface-variant);
+}
+
+.lb-resource-bar {
+  height: 100%;
+  transition: width 240ms ease;
+}
+
+.lb-resource-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  margin-bottom: 4px;
+}
+
+/* 详情浮层：无遮罩，固定在视口，避免被卡片 overflow 裁切 */
+.lb-resource-pop {
+  position: fixed;
+  z-index: 1200;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: 0 18px 48px color-mix(in srgb, #000 28%, transparent);
+}
+
+.lb-resource-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.lb-resource-broom {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--surface-variant);
+  color: var(--on-surface);
+  cursor: pointer;
+}
+
+.lb-resource-broom:hover:not(:disabled) {
+  color: var(--primary);
+}
+
+.lb-resource-broom:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.lb-resource-broom-busy svg {
+  animation: lb-spin 900ms linear infinite;
+}
+
+.lb-resource-result {
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--primary) 14%, transparent);
+  color: var(--primary);
+  font-size: 12px;
+}
+
+.lb-resource-result-muted {
+  background: var(--surface-variant);
+  color: var(--on-surface-variant);
+}
+
+.lb-resource-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.lb-resource-group-title {
+  color: var(--on-surface-variant);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.lb-resource-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+}
+
+.lb-resource-row > span:first-child {
+  color: var(--on-surface-variant);
+}
+
+.lb-resource-hint {
+  color: var(--on-surface-variant);
+  font-size: 11px;
+  opacity: 0.8;
+}
+
+/* 顶栏内存卡：点击回收工作集，回收后短暂显示减少量 */
+.lb-topbar-card-memory:disabled {
+  cursor: default;
+}
+
+.lb-topbar-card-delta {
+  color: var(--primary);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── 顶栏编辑态 ── */
+
+/* 编辑态卡片更宽，允许横向滚动而不是挤压 */
+.lb-topbar-cards-editing {
+  overflow-x: auto;
+  padding: 2px 0;
+}
+
+.lb-topbar-slot {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--surface-variant) 60%, transparent);
+}
+
+.lb-topbar-slot-dragging {
+  z-index: 2;
+  box-shadow: 0 6px 18px color-mix(in srgb, #000 25%, transparent);
+}
+
+.lb-topbar-slot-hidden {
+  opacity: 0.45;
+}
+
+.lb-topbar-grip {
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  color: var(--on-surface-variant);
+  font-size: 12px;
+  line-height: 1;
+  cursor: grab;
+}
+
+.lb-topbar-grip:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.lb-topbar-tool {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--on-surface-variant);
+  cursor: pointer;
+}
+
+.lb-topbar-tool:hover {
+  color: var(--primary);
+  background: var(--surface-variant);
+}
+
+.lb-topbar-tool-active {
+  color: var(--primary);
+}
+
+.lb-topbar-edit {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: var(--topbar-card-size);
+  border: 1px dashed var(--outline-variant);
+  border-radius: 10px;
+  background: none;
+  color: var(--on-surface-variant);
+  cursor: pointer;
+}
+
+.lb-topbar-edit:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.lb-topbar-edit-active {
+  border-style: solid;
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+@keyframes lb-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }

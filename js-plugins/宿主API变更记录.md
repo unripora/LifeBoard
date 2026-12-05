@@ -72,6 +72,21 @@
 **旧宿主会怎样**：`ctx.notify` 不存在，调用会以 `is not a function` 失败。
 用到它的插件请在 manifest 里把 `apiVersion` 提到 5，并提示用户升级 App。
 
+### v5 同代增补 — 顶栏 / 常驻通知卡片
+
+纯增量，**不递增 `apiVersion`**：旧宿主不会调用 `headerUi`，插件行为不变。
+
+| 变化 | 说明 |
+|---|---|
+| 新导出 `headerUi()` | 可选返回 `HeaderCard[]`。桌面显示在自绘顶栏，Android 显示在常驻通知 |
+| 卡片字段 | `id`、`title`、`icon`、`value`、可选 `caption` / `tone` / `actionId` / `actionValue` |
+| 数量与长度 | 单插件最多 4 张；`title ≤ 40`、`value ≤ 16`、`caption ≤ 24`；超出或非法项被丢弃 |
+| 图标 | 只能是宿主内置图标名（book / weather / steps / star / dot 等），未知回退 `dot` |
+| 点击 | 有 `actionId` 时回传 `onAction`；没有则打开插件详情 |
+| 性能 | 宿主会定时刷新；不要在 `headerUi` 里做重网络请求，失败返回空数组 |
+
+**旧宿主会怎样**：不会调用 `headerUi`，插件顶栏卡片不显示，但采集、详情页等既有能力不受影响。
+
 ### v5 同代增补 — 滑块与条件/网格布局
 
 纯增量，**不递增 `apiVersion`**：老插件不写这些节点就完全不受影响。

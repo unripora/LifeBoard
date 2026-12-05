@@ -1,0 +1,24 @@
+-- 多设备同步的辅助表（v21 引入，对应 `migrations/20.sqm`）。
+--
+-- 为什么 `uid` 不放进业务表、为什么墓碑独立建表的完整理由见 20.sqm 顶部注释。
+
+-- 自增主键业务表（task / capture_rule / custom_source）的跨设备稳定标识。
+--
+-- 本地写入路径完全不感知这张表：uid 在首次同步导出时为没有映射的行补齐。
+-- 主键用 (kind, localId)：按本地 id 反查；唯一索引保证一个 uid 只对应一行。
+CREATE TABLE `sync_uid` (
+    `kind`    TEXT NOT NULL,
+    `localId` INTEGER NOT NULL,
+    `uid`     TEXT NOT NULL,
+    PRIMARY KEY(`kind`, `localId`)
+);
+
+CREATE UNIQUE INDEX `index_sync_uid_kind_uid` ON `sync_uid` (`kind`, `uid`);
+
+-- 删除墓碑。业务表照常物理删除，读路径不需要过滤「已删除」行。
+CREATE TABLE `sync_tombstone` (
+    `kind`      TEXT NOT NULL,
+    `uid`       TEXT NOT NULL,
+    `deletedAt` INTEGER NOT NULL,
+    PRIMARY KEY(`kind`, `uid`)
+);

@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { isTauri } from '@tauri-apps/api/core'
 import type { ThemeMode } from '../bridge/types'
 import { bridge } from '../bridge'
+import { useCapability } from '../bridge/capabilities'
 import { Card, PageTitle } from '../components/Card'
 import { AboutPanel } from '../components/settings/AboutPanel'
 import { CollectionPanel } from '../components/settings/CollectionPanel'
 import { CustomThemePanel } from '../components/settings/CustomThemePanel'
 import { LogPanel } from '../components/settings/LogPanel'
 import { ProxyPanel } from '../components/settings/ProxyPanel'
+import { SyncPanel } from '../components/settings/SyncPanel'
 import { SystemPanel } from '../components/settings/SystemPanel'
 import { useAppearance } from '../store/appearance'
 
@@ -16,7 +19,7 @@ const MODE_LABELS: Record<ThemeMode, string> = {
   DARK: '黑夜',
 }
 
-type SettingsSubPage = 'root' | 'collection' | 'system' | 'proxy' | 'about' | 'logs' | 'theme'
+type SettingsSubPage = 'root' | 'collection' | 'system' | 'proxy' | 'sync' | 'about' | 'logs' | 'theme'
 
 /**
  * 设置页（M5d）。
@@ -38,6 +41,43 @@ export function SettingsPage() {
   const [proxyUrl, setProxyUrl] = useState('')
   const savedProxyUrl = useRef('')
   const proxyUrlSaveSeq = useRef(0)
+
+  // 桌面关闭按钮行为：默认隐藏到托盘，可改为退出应用
+  const [closeAction, setCloseAction] = useState<'hide' | 'exit'>('hide')
+  const trayState = useCapability('tray')
+  const isAndroid =
+    !isTauri() &&
+    typeof window !== 'undefined' &&
+    (window as Window & { lifeboardNative?: unknown }).lifeboardNative != null
+  const [headerNotificationEnabled, setHeaderNotificationEnabled] = useState(true)
+
+  useEffect(() => {
+    if (!isTauri()) return
+    let cancelled = false
+    void bridge
+      .call('settings.get', { key: 'web.window.close_action' })
+      .then((value) => {
+        if (!cancelled) setCloseAction(value === 'exit' ? 'exit' : 'hide')
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!isAndroid) return
+    let cancelled = false
+    void bridge
+      .call('settings.get', { key: 'android.header_notification.enabled' })
+      .then((value) => {
+        if (!cancelled) setHeaderNotificationEnabled(value !== 'false')
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [isAndroid])
 
   useEffect(() => {
     void Promise.all([
@@ -83,9 +123,38 @@ export function SettingsPage() {
     }
   }
 
+  async function chooseCloseAction(value: 'hide' | 'exit') {
+    const previous = closeAction
+    setSaveError(null)
+    setCloseAction(value)
+    try {
+      await bridge.call('settings.set', { key: 'web.window.close_action', value })
+    } catch (error) {
+      setCloseAction(previous)
+      setSaveError(`保存窗口关闭行为失败：${errorText(error)}`)
+    }
+  }
+
+  async function chooseHeaderNotification(enabled: boolean) {
+    const previous = headerNotificationEnabled
+    setSaveError(null)
+    setHeaderNotificationEnabled(enabled)
+    try {
+      await bridge.call('settings.set', {
+        key: 'android.header_notification.enabled',
+        value: enabled ? 'true' : 'false',
+      })
+      await bridge.call('app.statusNotification.set', { enabled })
+    } catch (error) {
+      setHeaderNotificationEnabled(previous)
+      setSaveError(`保存常驻通知设置失败：${errorText(error)}`)
+    }
+  }
+
   if (subPage === 'collection') return <CollectionPanel onBack={() => setSubPage('root')} />
   if (subPage === 'system') return <SystemPanel onBack={() => setSubPage('root')} />
   if (subPage === 'proxy') return <ProxyPanel onBack={() => setSubPage('root')} />
+  if (subPage === 'sync') return <SyncPanel onBack={() => setSubPage('root')} />
   if (subPage === 'about') return <AboutPanel onBack={() => setSubPage('root')} />
   if (subPage === 'logs') return <LogPanel onBack={() => setSubPage('root')} />
   if (subPage === 'theme') return <CustomThemePanel onBack={() => setSubPage('root')} />
@@ -125,6 +194,13 @@ export function SettingsPage() {
           hint="插件网页直连本机端口的入口；默认只允许本机，可改绑局域网。"
           onClick={() => setSubPage('proxy')}
         />
+        {(isTauri() || isAndroid) && (
+          <Entry
+            title="多设备同步"
+            hint="手机与电脑之间同步任务、打卡与面板布局；支持坚果云/群晖等 WebDAV。"
+            onClick={() => setSubPage('sync')}
+          />
+        )}
         <Entry
           title="关于"
           hint="应用图标、版本号与运行环境。反馈问题时先说版本号，能省掉一轮来回确认。"
@@ -185,6 +261,54 @@ export function SettingsPage() {
           ))}
         </Chips>
       </Card>
+
+      {isTauri() && (
+        <Card>
+          <SectionTitle>桌面窗口</SectionTitle>
+          <p className="lb-hint">
+            自绘标题栏的关闭按钮行为。隐藏到托盘后，可从系统托盘图标重新打开。
+          </p>
+          <Chips>
+            <Chip selected={closeAction === 'hide'} onClick={() => void chooseCloseAction('hide')}>
+              隐藏到托盘
+            </Chip>
+            <Chip selected={closeAction === 'exit'} onClick={() => void chooseCloseAction('exit')}>
+              退出应用
+            </Chip>
+          </Chips>
+          {trayState !== 'available' && (
+            <p className="lb-hint lb-mt-2">
+              当前未检测到托盘。「隐藏到托盘」时关闭仍会直接退出。
+            </p>
+          )}
+        </Card>
+      )}
+
+      {isAndroid && (
+        <Card>
+          <SectionTitle>常驻通知</SectionTitle>
+          <p className="lb-hint">
+            Android 不做顶栏，插件卡片显示在常驻通知里；前台服务同时帮助无障碍采集保持进程。
+          </p>
+          <Chips>
+            <Chip
+              selected={headerNotificationEnabled}
+              onClick={() => void chooseHeaderNotification(true)}
+            >
+              开启
+            </Chip>
+            <Chip
+              selected={!headerNotificationEnabled}
+              onClick={() => void chooseHeaderNotification(false)}
+            >
+              关闭
+            </Chip>
+          </Chips>
+          <p className="lb-hint lb-mt-2">
+            关闭后通知与服务都会停止；系统通知权限被禁用时，常驻卡片不可见。
+          </p>
+        </Card>
+      )}
 
       <Card>
         <Entry

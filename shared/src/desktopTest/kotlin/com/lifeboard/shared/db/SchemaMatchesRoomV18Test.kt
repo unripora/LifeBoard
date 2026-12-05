@@ -53,10 +53,11 @@ class SchemaMatchesRoomV18Test {
                 "dashboard_card", "dashboard_tab", "metric", "metric_meta",
                 "notification_log",
                 "plugin_credential", "plugin_metric_query", "plugin_raw_record",
-                "raw_notification", "remote_profile", "remote_session_cache", "source_health", "streak", "task",
+                "raw_notification", "remote_profile", "remote_session_cache", "source_health", "streak",
+                "sync_tombstone", "sync_uid", "task",
             ),
             tables,
-            "表清单必须与 Room v18 基线及 SQLDelight migrations 18/19 一致",
+            "表清单必须与 Room v18 基线及 SQLDelight migrations 18/19/20 一致",
         )
     }
 
@@ -92,9 +93,10 @@ class SchemaMatchesRoomV18Test {
                 "index_raw_notification_packageName",
                 "index_raw_notification_postedAt",
                 "index_remote_session_cache_host",
+                "index_sync_uid_kind_uid",
             ),
             actual,
-            "索引清单必须与 v18 schema 一致（含 metric_meta 与 remote_session_cache 索引，共 16 个）",
+            "索引清单必须与 v18 schema 一致（含 metric_meta、remote_session_cache 与 sync_uid 索引，共 17 个）",
         )
     }
 
@@ -214,14 +216,15 @@ private val EXPECTED_SCHEMA_COLUMNS: Map<String, List<String>> = mapOf(
         "windows|TEXT|NN", "startDate|TEXT|NN", "endDate|TEXT|NN", "repeatType|TEXT|NN",
         "weekdayMask|TEXT|NN", "anchorDay|INTEGER|NN", "anchorMonth|INTEGER|NN",
         "ruleId|INTEGER|NN", "timeSource|TEXT|NN", "doneRemindLevel|INTEGER|NN",
-        "doneToastEnabled|INTEGER|NN", "windowOffsetMinutes|INTEGER|NN",
+        "doneToastEnabled|INTEGER|NN", "windowOffsetMinutes|INTEGER|NN", "updatedAt|INTEGER|NN",
     ),
     "daily_record" to listOf(
         "taskId|INTEGER|NN PK1", "date|TEXT|NN PK2", "value|REAL|NN",
-        "completed|INTEGER|NN", "score|REAL|NN", "origin|TEXT|NN",
+        "completed|INTEGER|NN", "score|REAL|NN", "origin|TEXT|NN", "updatedAt|INTEGER|NN",
     ),
     "metric" to listOf(
         "sourceType|TEXT|NN PK1", "date|TEXT|NN PK2", "bucket|TEXT|NN PK3", "value|REAL|NN",
+        "updatedAt|INTEGER|NN",
     ),
     "streak" to listOf(
         "taskId|INTEGER|NN PK1", "currentStreak|INTEGER|NN", "bestStreak|INTEGER|NN", "lastDate|TEXT|--",
@@ -243,10 +246,11 @@ private val EXPECTED_SCHEMA_COLUMNS: Map<String, List<String>> = mapOf(
         "windowStartMinute|INTEGER|NN", "windowEndMinute|INTEGER|NN", "dailyOnce|INTEGER|NN",
         "enabled|INTEGER|NN", "createdAt|INTEGER|NN", "windows|TEXT|NN", "startDate|TEXT|NN",
         "endDate|TEXT|NN", "repeatType|TEXT|NN", "weekdayMask|TEXT|NN",
-        "anchorDay|INTEGER|NN", "anchorMonth|INTEGER|NN",
+        "anchorDay|INTEGER|NN", "anchorMonth|INTEGER|NN", "updatedAt|INTEGER|NN",
     ),
     "custom_source" to listOf(
         "id|INTEGER|NN PK1", "displayName|TEXT|NN", "bucket|TEXT|NN", "createdAt|INTEGER|NN",
+        "updatedAt|INTEGER|NN",
     ),
     "app_usage" to listOf(
         "date|TEXT|NN PK1", "packageName|TEXT|NN PK2", "minutes|REAL|NN", "label|TEXT|NN",
@@ -256,11 +260,18 @@ private val EXPECTED_SCHEMA_COLUMNS: Map<String, List<String>> = mapOf(
     ),
     "dashboard_tab" to listOf(
         "tabId|TEXT|NN PK1", "name|TEXT|NN", "order|INTEGER|NN", "isBuiltin|INTEGER|NN",
-        "enabled|INTEGER|NN",
+        "enabled|INTEGER|NN", "updatedAt|INTEGER|NN",
     ),
     "dashboard_card" to listOf(
         "cardId|TEXT|NN PK1", "type|TEXT|NN", "sourceKey|TEXT|--", "metricKey|TEXT|--",
         "order|INTEGER|NN", "tabId|TEXT|NN", "configJson|TEXT|--", "enabled|INTEGER|NN",
+        "updatedAt|INTEGER|NN",
+    ),
+    "sync_uid" to listOf(
+        "kind|TEXT|NN PK1", "localId|INTEGER|NN PK2", "uid|TEXT|NN",
+    ),
+    "sync_tombstone" to listOf(
+        "kind|TEXT|NN PK1", "uid|TEXT|NN PK2", "deletedAt|INTEGER|NN",
     ),
     "app_log" to listOf(
         "id|INTEGER|NN PK1", "level|TEXT|NN", "tag|TEXT|NN", "location|TEXT|NN",

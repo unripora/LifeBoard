@@ -22,6 +22,7 @@ import com.lifeboard.plugin.api.CredentialSpec
 import com.lifeboard.plugin.api.DividerNode
 import com.lifeboard.plugin.api.Emphasis
 import com.lifeboard.plugin.api.FetchResult
+import com.lifeboard.plugin.api.HeaderCard
 import com.lifeboard.plugin.api.ImageNode
 import com.lifeboard.plugin.api.InputField
 import com.lifeboard.plugin.api.InputNode
@@ -439,6 +440,62 @@ object JsTypeConverter {
      * 单文件上限）。这里只留一个转调入口，调用方不需要知道它在哪个文件。
      */
     fun toUiTree(json: String): UiTreeParseResult = JsUiNodeParser.parse(json)
+
+    /**
+     * 解析 `headerUi()` 返回值。
+     *
+     * 与 Rust 核心的 `plugin_header` 保持同口径：最多 4 张、裁剪文本、
+     * 未知图标回退 `dot`、未知色调回退 `DEFAULT`。解析失败返回 null，
+     * 与「插件明确没有卡片」区分开。
+     */
+    fun toHeaderCards(json: String): List<HeaderCard>? {
+        val arr = runCatching { PluginJsonArray(json) }.getOrNull() ?: return null
+        val icons = setOf(
+            // 手写 glyph
+            "panel", "rules", "trend", "metrics", "remind", "notice", "plugin", "debug",
+            "settings", "book", "weather", "steps", "heart", "sleep", "calendar", "chart",
+            "bell", "star", "clock", "check", "plus", "dot",
+            // Tabler 扩充图标（与 web/src/components/iconLibrary.ts 同名）
+            "heart-rate-monitor", "activity", "walk", "run", "bike", "swimming", "bed",
+            "moon", "sun", "pill", "thermometer", "scale", "droplet", "wind", "cloud",
+            "cloud-rain", "cloud-storm", "umbrella", "coffee", "apple", "leaf", "paw",
+            "checklist", "calendar-event", "alarm", "hourglass", "target", "flag",
+            "bookmark", "sparkles", "bell-off", "music", "headphones", "photo", "camera",
+            "video", "movie", "book-2", "notebook", "pencil", "palette", "file", "folder",
+            "archive", "download", "upload", "database", "chart-bar", "chart-line",
+            "chart-pie", "table", "receipt", "home", "map", "map-pin", "compass",
+            "arrow-up", "arrow-down", "arrow-left", "arrow-right", "chevron-down",
+            "external-link", "minus", "x", "trash", "search", "filter", "refresh", "lock",
+            "eye", "link", "share", "info-circle", "alert-triangle", "circle-check",
+            "device-mobile", "device-desktop", "device-laptop", "keyboard", "mouse", "wifi",
+            "battery", "server", "cpu", "robot", "user", "users", "message", "mail",
+            "phone", "send", "mood-smile",
+        )
+        val tones = setOf("DEFAULT", "PRIMARY", "WARNING", "ERROR")
+        return (0 until arr.length()).mapNotNull { index ->
+            val o = arr.optJSONObject(index) ?: return@mapNotNull null
+            val id = headerClean(o.optString("id"), 64) ?: return@mapNotNull null
+            val value = headerClean(o.optString("value"), 16) ?: return@mapNotNull null
+            val title = headerClean(o.optString("title"), 40) ?: id
+            val icon = o.optString("icon").takeIf { it in icons } ?: "dot"
+            val tone = o.optString("tone").takeIf { it in tones } ?: "DEFAULT"
+            HeaderCard(
+                id = id,
+                title = title,
+                icon = icon,
+                value = value,
+                caption = headerClean(o.optString("caption"), 24),
+                tone = tone,
+                actionId = headerClean(o.optString("actionId"), 64),
+                actionValue = headerClean(o.optString("actionValue"), 128),
+            )
+        }.take(4)
+    }
+
+    private fun headerClean(raw: String, maxChars: Int): String? {
+        val cleaned = raw.filterNot { it.isISOControl() }.trim()
+        return cleaned.takeIf { it.isNotEmpty() && it.length <= maxChars }
+    }
 
     // ---------- 解析上限 ----------
     //

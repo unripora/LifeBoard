@@ -14,6 +14,7 @@ const OPTIONS: { type: string; hint?: string }[] = [
   { type: 'SOURCE_HEALTH' },
   { type: 'METRIC', hint: '需要选择数据源与指标' },
   { type: 'CHART', hint: '需要先完成配置' },
+  { type: 'RESOURCE', hint: '实时内存占用与清理' },
   { type: 'PLUGIN_WIDGET', hint: '从插件声明的卡片里选' },
 ]
 

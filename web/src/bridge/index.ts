@@ -14,6 +14,7 @@ import type {
   PanelTaskRowDto,
   PendingPluginDto,
   PluginDetailDto,
+  PluginHeaderCardDto,
   PluginInstallResultDto,
   PluginListDto,
   PluginNodeDto,
@@ -531,6 +532,36 @@ const mockChartSources: ChartSourceDto[] = [
 const mockWidgets: PluginWidgetDto[] = [
   { pluginId: 'demo', pluginName: '示例插件', widgetId: 'overview', title: '今日概览', size: 'SMALL' },
   { pluginId: 'demo', pluginName: '示例插件', widgetId: 'chat', title: '示例对话', size: 'LARGE' },
+]
+
+/** 浏览器调试用的插件顶栏卡片 */
+const mockHeaderCards: PluginHeaderCardDto[] = [
+  {
+    pluginId: 'demo',
+    pluginName: '示例插件',
+    cardId: 'book-count',
+    title: '藏书数量',
+    icon: 'book',
+    value: '128',
+    caption: '本',
+    tone: 'DEFAULT',
+    actionId: null,
+    actionValue: null,
+    error: null,
+  },
+  {
+    pluginId: 'demo',
+    pluginName: '示例插件',
+    cardId: 'weather',
+    title: '今日天气',
+    icon: 'weather',
+    value: '26°',
+    caption: '晴',
+    tone: 'PRIMARY',
+    actionId: null,
+    actionValue: null,
+    error: null,
+  },
 ]
 
 /**
@@ -1357,13 +1388,59 @@ const mockBridge: NativeBridge = {
       }
       case 'app.ipc.debug':
         return { available: false, lines: [] }
+      case 'system.usage': {
+        // 浏览器只能读到 Chromium 的 JS 堆，作为降级展示
+        const memory = (performance as Performance & {
+          memory?: { usedJSHeapSize: number }
+        }).memory
+        const mb = memory ? memory.usedJSHeapSize / 1048576 : 0
+        return {
+          platform: 'web',
+          totalMb: Math.round(mb),
+          appMb: Math.round(mb),
+          renderMb: 0,
+          gpuMb: 0,
+          cpuPercent: null,
+          heapUsedMb: Math.round(mb),
+          heapMaxMb: null,
+          threads: null,
+          uptimeSec: Math.round(performance.now() / 1000),
+          sampledAt: Date.now(),
+          processes: [],
+        }
+      }
+      case 'system.trim':
+        return {
+          supported: false,
+          beforeMb: 0,
+          afterMb: 0,
+          freedMb: 0,
+          actions: [],
+          note: '浏览器调试模式不支持清理',
+        }
       case 'settings.get': {
         const key = (params as { key?: string } | undefined)?.key
+        if (!key) return null
         if (key === 'theme_mode') return 'SYSTEM'
-        return null
+        // 浏览器调试没有宿主数据库：落到 localStorage，
+        // 这样页签图标、面板布局等设置刷新后仍在
+        try {
+          return localStorage.getItem(`lifeboard.mock.settings.${key}`)
+        } catch {
+          return null
+        }
       }
-      case 'settings.set':
+      case 'settings.set': {
+        const { key, value } = params as { key?: string; value?: string }
+        if (key && typeof value === 'string') {
+          try {
+            localStorage.setItem(`lifeboard.mock.settings.${key}`, value)
+          } catch {
+            // 隐私模式等写不进去时忽略，调试页仍可继续用
+          }
+        }
         return undefined
+      }
       case 'panel.list': {
         const result: PanelListDto = { tabs: mockTabs, cardsByTab: mockCardsByTab }
         return result
@@ -1717,6 +1794,11 @@ const mockBridge: NativeBridge = {
       case 'panel.widget.tree': {
         const { pluginId, widgetId } = params as { pluginId: string; widgetId: string }
         return { root: mockWidgetTree(pluginId, widgetId) }
+      }
+      case 'plugin.header.list': {
+        const { pluginIds } = (params ?? {}) as { pluginIds?: string[] }
+        if (pluginIds && pluginIds.length > 0 && !pluginIds.includes('demo')) return { cards: [] }
+        return { cards: mockHeaderCards }
       }
       case 'plugin.action': {
         const { actionId } = params as { pluginId: string; actionId: string; value?: string }
@@ -2403,7 +2485,12 @@ export const bridge = {
     params: BridgeMethods[M]['params'],
   ): Promise<BridgeMethods[M]['result']> {
     try {
-      return (await native().call(method, params)) as BridgeMethods[M]['result']
+      const result = (await native().call(method, params)) as BridgeMethods[M]['result']
+      // 只广播成功调用：自动同步据此识别「用户改过数据」，失败调用不该触发上传
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('lb:bridge-call', { detail: method }))
+      }
+      return result
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       throw new Error(`[${method}] ${message}`)

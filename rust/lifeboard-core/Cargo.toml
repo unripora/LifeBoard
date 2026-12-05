@@ -22,6 +22,8 @@ sha1 = "0.10"
 sha2 = "0.10"
 base64 = "0.22"
 rand = "0.8"
+# 多设备同步快照压缩：gzip。纯 Rust 后端（miniz_oxide），不依赖系统 zlib
+flate2 = "1"
 # 指标时间桶聚合需要本地时区与日期运算（与 Kotlin 宿主同一口径）
 chrono = "0.4"
 # .jsplugin 包读取（ZIP）；仅需要解压，不写包
@@ -34,3 +36,10 @@ url = "2"
 [target.'cfg(windows)'.dependencies]
 # 桌面直接加载 js-engine 已构建的 quickjs-ng 桥（同一份 C 源码），不重复造引擎
 libloading = "0.8"
+# 资源卡：进程工作集与 WebView2 子进程枚举（system.usage / system.trim）
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+    "Win32_System_Diagnostics_ToolHelp",
+] }

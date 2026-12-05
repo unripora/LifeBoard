@@ -1,0 +1,11 @@
+name = "lifeboard-sync"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+workers_dev = true
+
+# R2 存储桶：先在控制台或 `wrangler r2 bucket create lifeboard-sync` 创建。
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "lifeboard-sync"
+
+# 令牌不要写在这里，用 `wrangler secret put SYNC_TOKEN` 设置。

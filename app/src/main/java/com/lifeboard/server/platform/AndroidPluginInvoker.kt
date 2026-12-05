@@ -3,6 +3,7 @@ package com.lifeboard.server.platform
 import android.content.Context
 import com.lifeboard.plugin.api.ActionResult
 import com.lifeboard.plugin.api.AuthState
+import com.lifeboard.plugin.api.HeaderCard
 import com.lifeboard.plugin.api.LoginOptions
 import com.lifeboard.plugin.api.LoginResult
 import com.lifeboard.plugin.api.MetricSample
@@ -53,6 +54,9 @@ class AndroidPluginInvoker(
 
     override suspend fun detailUi(pluginId: String): PluginNode? =
         PluginManager.detailUi(appContext, pluginId)
+
+    override suspend fun headerUi(pluginId: String): List<HeaderCard>? =
+        PluginManager.headerUi(appContext, pluginId)
 
     override suspend fun onAction(pluginId: String, actionId: String, value: String?): ActionResult =
         PluginManager.onAction(appContext, pluginId, actionId, value)

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { applyCustomCss, CUSTOM_CSS_MAX, useAppearance } from '../../store/appearance'
 import { PREVIEW_CATEGORIES, PreviewCatalog, type PreviewCategory } from './CssPreviewSamples'
+import { estimateCssCost, formatBytes, type CssCostEstimate } from './cssCost'
 
 /**
  * 样式预览遮罩。
@@ -24,6 +25,7 @@ export function CssPreviewOverlay({
 
   const [draft, setDraft] = useState(initialCss)
   const [category, setCategory] = useState<PreviewCategory>('overview')
+  const [cost, setCost] = useState<CssCostEstimate | null>(null)
   const stageRef = useRef<HTMLDivElement | null>(null)
   const tooLong = draft.length > CUSTOM_CSS_MAX
 
@@ -32,6 +34,15 @@ export function CssPreviewOverlay({
     const timer = window.setTimeout(() => applyCustomCss(draft), 120)
     return () => window.clearTimeout(timer)
   }, [draft])
+
+  // 离屏开销估算：等样式应用完再量尺寸，结果只用于比较量级。
+  // 统计整页而不是预览舞台：舞台只有几张示例卡，与真实面板差一个量级
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setCost(estimateCssCost(document.body))
+    }, 420)
+    return () => window.clearTimeout(timer)
+  }, [draft, category])
 
   // 关闭时撤掉草稿，恢复已保存样式
   useEffect(() => {
@@ -83,6 +94,15 @@ export function CssPreviewOverlay({
       <div className="lb-pv-drawer">
         <div className="lb-pv-drawer-head">
           <span>自定义 CSS</span>
+          {cost && (
+            <span
+              className="lb-pv-count"
+              title={`整页估算：滤镜纹理 ${formatBytes(cost.bytes)}（毛玻璃 ${cost.backdropLayers} 层、滤镜 ${cost.filterLayers} 层），另有阴影 ${cost.shadowLayers} 层、半透明 ${cost.opacityLayers} 层。用于比较写法，不是真实 GPU 占用`}
+            >
+              整页离屏层 {cost.layers} · 模糊纹理 {formatBytes(cost.bytes)}
+              {cost.shadowLayers > 0 && ` · 阴影 ${cost.shadowLayers}`}
+            </span>
+          )}
           <span className="lb-pv-count">
             {draft.length} / {CUSTOM_CSS_MAX}
             {tooLong && '（超出上限，无法应用）'}

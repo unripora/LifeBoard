@@ -2,6 +2,8 @@ package com.lifeboard.shared.service
 
 import com.lifeboard.plugin.api.ActionResult
 import com.lifeboard.plugin.api.PluginNode
+import com.lifeboard.shared.platform.PluginHost
+import com.lifeboard.shared.platform.PluginInvoker
 import com.lifeboard.shared.platform.PluginWebBackend
 import com.lifeboard.shared.platform.PluginWebFetchRequest
 import com.lifeboard.shared.platform.PluginWidgetsBackend
@@ -11,15 +13,19 @@ import kotlinx.coroutines.CancellationException
  * 插件运行时能力（从 `ApplicationServices` 拆出，M-pre 技术债偿还）。
  *
  * 覆盖桥协议里「宿主替插件干活」的几条：插件卡片树、插件网页入口、
- * 受控网络请求、动作与会话输入。失败一律折成 `ok=false` 的返回值，
- * 前端只需要一句可展示的话。
+ * 受控网络请求、动作与会话输入、顶栏卡片聚合。失败一律折成可展示的返回值，
+ * 前端只需要一句人话。
  *
  * @param widgets 插件卡片能力；未装配时列表/树为空，动作返回失败
  * @param web 插件网页入口与代理网络；未装配时前端回落到节点协议
+ * @param host 插件清单；顶栏卡片聚合用它拿显示名与信任状态
+ * @param invoker 插件业务调用；顶栏卡片聚合用它调 `headerUi`
  */
 class PluginRuntimeService(
     private val widgets: PluginWidgetsBackend?,
     private val web: PluginWebBackend?,
+    private val host: PluginHost? = null,
+    private val invoker: PluginInvoker? = null,
 ) {
 
     /**
@@ -46,6 +52,42 @@ class PluginRuntimeService(
      */
     suspend fun widgetTree(pluginId: String, widgetId: String): PluginNode? =
         widgets?.tree(pluginId, widgetId)
+
+    /**
+     * 对应桥方法 `plugin.header.list`。
+     *
+     * 只调用已信任插件；单插件失败跳过，不影响其它插件。
+     * Kotlin 回退路径使用；Rust 核心路径在 `services/plugin_header.rs`。
+     */
+    suspend fun headerList(pluginIds: List<String>?): PluginHeaderListDto {
+        val host = host ?: return PluginHeaderListDto(emptyList())
+        val invoker = invoker ?: return PluginHeaderListDto(emptyList())
+        val filter = pluginIds?.toSet()
+        val cards = mutableListOf<PluginHeaderCardDto>()
+        for (summary in host.refresh()) {
+            if (cards.size >= 12) break
+            if (!summary.trusted) continue
+            if (filter != null && summary.pluginId !in filter) continue
+            val items = runCatchingCancellable { invoker.headerUi(summary.pluginId) }.getOrNull()
+                ?: continue
+            for (card in items.take(4)) {
+                if (cards.size >= 12) break
+                cards += PluginHeaderCardDto(
+                    pluginId = summary.pluginId,
+                    pluginName = summary.displayName,
+                    cardId = card.id,
+                    title = card.title,
+                    icon = card.icon,
+                    value = card.value,
+                    caption = card.caption,
+                    tone = card.tone,
+                    actionId = card.actionId,
+                    actionValue = card.actionValue,
+                )
+            }
+        }
+        return PluginHeaderListDto(cards)
+    }
 
     /**
      * 对应桥方法 `plugin.web.page`（M7）。

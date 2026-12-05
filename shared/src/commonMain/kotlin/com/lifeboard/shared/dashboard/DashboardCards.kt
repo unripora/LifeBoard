@@ -44,6 +44,7 @@ object DashboardCards {
         CardType.SOURCE_HEALTH,
         CardType.METRIC,
         CardType.CHART,
+        CardType.RESOURCE,
     )
 
     /** 卡片类型的展示名。放这里而不是界面层：弹窗与卡片标题要用同一个称呼 */
@@ -55,6 +56,7 @@ object DashboardCards {
         CardType.METRIC -> "指标"
         CardType.CHART -> "自定义图表"
         CardType.PLUGIN_WIDGET -> "插件卡片"
+        CardType.RESOURCE -> "资源占用"
     }
 
     /**

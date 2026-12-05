@@ -11,6 +11,7 @@ CREATE TABLE `dashboard_tab` (
     `order` INTEGER NOT NULL,
     `isBuiltin` INTEGER NOT NULL,
     `enabled` INTEGER NOT NULL,
+    `updatedAt` INTEGER NOT NULL,
     PRIMARY KEY(`tabId`)
 );
 
@@ -35,6 +36,7 @@ CREATE TABLE `dashboard_card` (
     `tabId` TEXT NOT NULL,
     `configJson` TEXT,
     `enabled` INTEGER NOT NULL,
+    `updatedAt` INTEGER NOT NULL,
     PRIMARY KEY(`cardId`),
     FOREIGN KEY(`tabId`) REFERENCES `dashboard_tab`(`tabId`) ON UPDATE NO ACTION ON DELETE CASCADE
 );
@@ -57,20 +59,26 @@ countTabs:
 SELECT count(*) FROM `dashboard_tab`;
 
 insertTab:
-INSERT OR REPLACE INTO `dashboard_tab`(`tabId`, `name`, `order`, `isBuiltin`, `enabled`)
-VALUES (?, ?, ?, ?, ?);
+INSERT OR REPLACE INTO `dashboard_tab`(`tabId`, `name`, `order`, `isBuiltin`, `enabled`, `updatedAt`)
+VALUES (?, ?, ?, ?, ?, CAST(strftime('%s','now') AS INTEGER) * 1000);
 
 deleteTabById:
 DELETE FROM `dashboard_tab` WHERE `tabId` = ?;
 
 renameTab:
-UPDATE `dashboard_tab` SET `name` = ? WHERE `tabId` = ?;
+UPDATE `dashboard_tab`
+SET `name` = ?, `updatedAt` = CAST(strftime('%s','now') AS INTEGER) * 1000
+WHERE `tabId` = ?;
 
 setTabOrder:
-UPDATE `dashboard_tab` SET `order` = ? WHERE `tabId` = ?;
+UPDATE `dashboard_tab`
+SET `order` = ?, `updatedAt` = CAST(strftime('%s','now') AS INTEGER) * 1000
+WHERE `tabId` = ?;
 
 setTabEnabled:
-UPDATE `dashboard_tab` SET `enabled` = ? WHERE `tabId` = ?;
+UPDATE `dashboard_tab`
+SET `enabled` = ?, `updatedAt` = CAST(strftime('%s','now') AS INTEGER) * 1000
+WHERE `tabId` = ?;
 
 -- ============ 卡片查询 ============
 
@@ -88,8 +96,8 @@ SELECT count(*) FROM `dashboard_card`;
 
 insertCard:
 INSERT OR REPLACE INTO `dashboard_card`(
-    `cardId`, `type`, `sourceKey`, `metricKey`, `order`, `tabId`, `configJson`, `enabled`
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+    `cardId`, `type`, `sourceKey`, `metricKey`, `order`, `tabId`, `configJson`, `enabled`, `updatedAt`
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, CAST(strftime('%s','now') AS INTEGER) * 1000);
 
 -- IGNORE 语义：主键冲突时什么都不做，返回的 rowid 为 -1。
 -- 为什么不用 REPLACE：卡片 id 由调用方新造，重复插入若用覆盖语义，
@@ -97,8 +105,8 @@ INSERT OR REPLACE INTO `dashboard_card`(
 -- 注意 IGNORE 对**外键冲突不生效**：插进不存在的页签仍会抛异常。
 insertCardIgnore:
 INSERT OR IGNORE INTO `dashboard_card`(
-    `cardId`, `type`, `sourceKey`, `metricKey`, `order`, `tabId`, `configJson`, `enabled`
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+    `cardId`, `type`, `sourceKey`, `metricKey`, `order`, `tabId`, `configJson`, `enabled`, `updatedAt`
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, CAST(strftime('%s','now') AS INTEGER) * 1000);
 
 deleteCardById:
 DELETE FROM `dashboard_card` WHERE `cardId` = ?;
@@ -107,10 +115,16 @@ deleteCardsByTab:
 DELETE FROM `dashboard_card` WHERE `tabId` = ?;
 
 setCardOrder:
-UPDATE `dashboard_card` SET `order` = ? WHERE `cardId` = ?;
+UPDATE `dashboard_card`
+SET `order` = ?, `updatedAt` = CAST(strftime('%s','now') AS INTEGER) * 1000
+WHERE `cardId` = ?;
 
 setCardEnabled:
-UPDATE `dashboard_card` SET `enabled` = ? WHERE `cardId` = ?;
+UPDATE `dashboard_card`
+SET `enabled` = ?, `updatedAt` = CAST(strftime('%s','now') AS INTEGER) * 1000
+WHERE `cardId` = ?;
 
 moveCardToTab:
-UPDATE `dashboard_card` SET `tabId` = ? WHERE `cardId` = ?;
+UPDATE `dashboard_card`
+SET `tabId` = ?, `updatedAt` = CAST(strftime('%s','now') AS INTEGER) * 1000
+WHERE `cardId` = ?;

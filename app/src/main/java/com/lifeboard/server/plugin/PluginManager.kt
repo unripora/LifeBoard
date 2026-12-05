@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import com.lifeboard.plugin.api.ActionResult
 import com.lifeboard.plugin.api.AuthState
+import com.lifeboard.plugin.api.HeaderCard
 import com.lifeboard.plugin.api.LoginOptions
 import com.lifeboard.plugin.api.LoginResult
 import com.lifeboard.plugin.api.SessionAction
@@ -411,6 +412,23 @@ object PluginManager {
         return withContext(Dispatchers.IO) {
             runCatching {
                 plugin.plugin.detailUi(HostPluginContext(pluginId, appContext))
+            }.getOrNull()
+        }
+    }
+
+    /**
+     * 插件顶栏/通知卡片。
+     *
+     * 与 [detailUi] 同样的信任与异常边界：未加载/未信任/抛异常返回 null，
+     * 由调用方把「问不出来」与「明确没有卡片」区分开。
+     */
+    suspend fun headerUi(context: Context, pluginId: String): List<HeaderCard>? {
+        val appContext = context.applicationContext
+        val plugin = findPlugin(appContext, pluginId) ?: return null
+        if (!plugin.trusted) return null
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                plugin.plugin.headerUi(HostPluginContext(pluginId, appContext))
             }.getOrNull()
         }
     }

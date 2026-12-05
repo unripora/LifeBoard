@@ -21,10 +21,12 @@ android {
         // 自动递增后「有新代码就一定装得上」，不需要任何人记得这件事。
         //
         // 取分钟计数而不是秒：同一分钟内重复构建不撞号，数值也不会长到没法看。
-        // 起点 10000 保证高于历史上手工填的 1、2，避免降级。
-        val buildStamp = ((System.currentTimeMillis() / 60_000L) % 10_000L).toInt()
+        // 不再对 10000 取模：取模约每 7 天回绕一次，回绕后新包会小于已装包的
+        // versionCode，导致 INSTALL_FAILED_VERSION_DOWNGRADE（无法降级安装）。
+        // 当前 epoch 分钟约 2.9e7，远低于 Android 上限 2.1e9，可长期单调递增。
+        val buildStamp = (System.currentTimeMillis() / 60_000L).toInt()
         versionCode = 10_000 + buildStamp
-        versionName = "0.3.9"
+        versionName = "0.4.0"
         // 原 :server 的 androidTest 已并入本模块（M3-3.6）。
         // CredentialVault 依赖 Android Keystore / GCM，JVM 单测覆盖不到，只能真机跑。
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -98,7 +100,9 @@ android {
  * 前置：先在 `web/` 里 `npm run build`。缺产物不会让构建失败——
  * 壳会显示一页「前端资源缺失」的指引，比构建期报错更容易让使用者明白怎么做。
  */
-val copyWebDistToAssets = tasks.register<Copy>("copyWebDistToAssets") {
+// 用 Sync 而不是 Copy：Vite 每次构建都会换 hash 文件名，Copy 只增不删，
+// 旧的 index-*.js 会一直留在 assets 里，既让 APK 膨胀，也让被缓存的旧入口页仍能加载旧代码。
+val copyWebDistToAssets = tasks.register<Sync>("copyWebDistToAssets") {
     from(rootProject.layout.projectDirectory.dir("web/dist"))
     into(layout.buildDirectory.dir("generated/web-assets/web"))
 }

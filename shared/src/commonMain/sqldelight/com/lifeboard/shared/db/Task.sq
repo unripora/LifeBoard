@@ -29,7 +29,8 @@ CREATE TABLE `task` (
     `timeSource` TEXT NOT NULL,
     `doneRemindLevel` INTEGER NOT NULL,
     `doneToastEnabled` INTEGER NOT NULL,
-    `windowOffsetMinutes` INTEGER NOT NULL
+    `windowOffsetMinutes` INTEGER NOT NULL,
+    `updatedAt` INTEGER NOT NULL
 );
 
 -- 每日完成记录。同一任务同一天只应有一条，故以 (taskId, date) 为主键。
@@ -40,6 +41,7 @@ CREATE TABLE `daily_record` (
     `completed` INTEGER NOT NULL,
     `score` REAL NOT NULL,
     `origin` TEXT NOT NULL,
+    `updatedAt` INTEGER NOT NULL,
     PRIMARY KEY(`taskId`, `date`)
 );
 
@@ -79,8 +81,8 @@ INSERT OR REPLACE INTO `task`(
     `id`, `title`, `sourceType`, `metricBucket`, `threshold`, `weight`, `remindLevel`,
     `windowStartMinute`, `windowEndMinute`, `enabled`, `windows`, `startDate`, `endDate`,
     `repeatType`, `weekdayMask`, `anchorDay`, `anchorMonth`, `ruleId`, `timeSource`,
-    `doneRemindLevel`, `doneToastEnabled`, `windowOffsetMinutes`
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+    `doneRemindLevel`, `doneToastEnabled`, `windowOffsetMinutes`, `updatedAt`
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(strftime('%s','now') AS INTEGER) * 1000);
 
 -- 新增任务（不带 id）。
 --
@@ -93,8 +95,8 @@ INSERT OR REPLACE INTO `task`(
     `title`, `sourceType`, `metricBucket`, `threshold`, `weight`, `remindLevel`,
     `windowStartMinute`, `windowEndMinute`, `enabled`, `windows`, `startDate`, `endDate`,
     `repeatType`, `weekdayMask`, `anchorDay`, `anchorMonth`, `ruleId`, `timeSource`,
-    `doneRemindLevel`, `doneToastEnabled`, `windowOffsetMinutes`
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+    `doneRemindLevel`, `doneToastEnabled`, `windowOffsetMinutes`, `updatedAt`
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(strftime('%s','now') AS INTEGER) * 1000);
 
 deleteTaskById:
 DELETE FROM `task` WHERE `id` = ?;
@@ -122,8 +124,8 @@ GROUP BY `date`, `origin`;
 
 -- REPLACE 实现 upsert：主键是 (taskId, date)，同一天重复写就是覆盖
 insertRecord:
-INSERT OR REPLACE INTO `daily_record`(`taskId`, `date`, `value`, `completed`, `score`, `origin`)
-VALUES (?, ?, ?, ?, ?, ?);
+INSERT OR REPLACE INTO `daily_record`(`taskId`, `date`, `value`, `completed`, `score`, `origin`, `updatedAt`)
+VALUES (?, ?, ?, ?, ?, ?, CAST(strftime('%s','now') AS INTEGER) * 1000);
 
 deleteRecordsByTask:
 DELETE FROM `daily_record` WHERE `taskId` = ?;

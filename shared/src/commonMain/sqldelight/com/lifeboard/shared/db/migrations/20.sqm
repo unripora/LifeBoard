@@ -1,0 +1,48 @@
+-- v20 -> v21：多设备同步所需的行级元数据。
+--
+-- ## 为什么加 updatedAt
+--
+-- 合并时按「谁更新得更晚」取整行（LWW）。时间戳由 SQL 里的
+-- `CAST(strftime('%s','now') AS INTEGER) * 1000` 直接取值，不新增绑定参数，
+-- 因此现有所有写入语句的调用签名保持不变。精度到秒：同一秒内的两次修改
+-- 会得到相同时间戳，合并时按「本地优先」处理，不会丢数据。
+--
+-- ## 为什么 uid 不放进业务表
+--
+-- `task` / `capture_rule` / `custom_source` 的主键是 AUTOINCREMENT，两台设备
+-- 离线各建一条会拿到相同 id，同步需要跨设备稳定标识。但把 uid 加进业务表意味着
+-- 每一条 INSERT/UPDATE、每个业务模型、每个 DTO、每个桥参数都要跟着改，
+-- 风险远大于收益。
+--
+-- 改用独立的映射表 `sync_uid`：现有写入路径完全不动，uid 在首次同步导出时
+-- 为没有映射的行补齐。`dashboard_tab` / `dashboard_card` 本身就是文本主键，
+-- 直接用 `tabId` / `cardId` 作为同步标识，不需要映射。
+--
+-- ## 为什么墓碑单独建表
+--
+-- 若在原表留「已删除」空行，所有读路径都要加 `WHERE deletedAt IS NULL` 过滤，
+-- 漏一处就会让已删任务重新出现在面板上。独立墓碑表让业务表照常物理删除，
+-- 读查询一行不用改。
+CREATE TABLE `sync_uid` (
+    `kind`    TEXT NOT NULL,
+    `localId` INTEGER NOT NULL,
+    `uid`     TEXT NOT NULL,
+    PRIMARY KEY(`kind`, `localId`)
+);
+
+CREATE UNIQUE INDEX `index_sync_uid_kind_uid` ON `sync_uid` (`kind`, `uid`);
+
+CREATE TABLE `sync_tombstone` (
+    `kind`      TEXT NOT NULL,
+    `uid`       TEXT NOT NULL,
+    `deletedAt` INTEGER NOT NULL,
+    PRIMARY KEY(`kind`, `uid`)
+);
+
+ALTER TABLE `task`           ADD COLUMN `updatedAt` INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE `capture_rule`   ADD COLUMN `updatedAt` INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE `custom_source`  ADD COLUMN `updatedAt` INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE `daily_record`   ADD COLUMN `updatedAt` INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE `metric`         ADD COLUMN `updatedAt` INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE `dashboard_tab`  ADD COLUMN `updatedAt` INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE `dashboard_card` ADD COLUMN `updatedAt` INTEGER NOT NULL DEFAULT 0;

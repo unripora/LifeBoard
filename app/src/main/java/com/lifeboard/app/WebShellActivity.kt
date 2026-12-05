@@ -9,10 +9,16 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Debug
+import android.os.Process
+import android.os.SystemClock
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
@@ -30,15 +36,21 @@ import com.lifeboard.app.platform.BridgeAccessGuard
 import com.lifeboard.app.rust.PluginWebRuntime
 import com.lifeboard.app.rust.RustCoreRuntime
 import com.lifeboard.app.rust.RustPlatformSync
+import com.lifeboard.app.sync.AndroidSyncService
+import com.lifeboard.app.sync.SyncFileAccess
+import com.lifeboard.server.notice.ScreenCaptureAccessibilityService
+import com.lifeboard.server.notify.HeaderNotificationService
 import com.lifeboard.server.platform.AndroidNotifier
 import com.lifeboard.server.platform.AndroidIpcDebugBackend
 import com.lifeboard.server.platform.AndroidPlatformDependencies
+import com.lifeboard.server.plugin.AndroidKeystoreCodec
 import com.lifeboard.shared.bridge.ApplicationBridge
 import com.lifeboard.shared.bridge.BridgeContract
 import com.lifeboard.shared.bridge.BridgeJson
 import com.lifeboard.shared.log.AppLogger
 import com.lifeboard.shared.platform.BarcodeScanException
 import com.lifeboard.shared.platform.FilePicker
+import com.lifeboard.shared.platform.TextFileExporter
 import com.lifeboard.shared.proxy.PluginProxyServer
 import com.lifeboard.shared.service.ApplicationServices
 import com.lifeboard.shared.web.WebAssetPath
@@ -47,11 +59,19 @@ import java.util.concurrent.Executors
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 
 /**
  * 安卓 Web 外壳（M3）：一个 `WebView` 承载全部界面。
@@ -78,6 +98,10 @@ class WebShellActivity : ComponentActivity() {
     private var webView: WebView? = null
     private var bridge: ApplicationBridge? = null
 
+    /** 多设备同步：壳层拦截 `sync.*`，网络在 OkHttp、合并与落地在 Rust 核心（M3） */
+    @Volatile
+    private var syncService: AndroidSyncService? = null
+
     /**
      * 本次进程是否走 Rust 核心（Phase 6.2b 灰度）。
      *
@@ -103,10 +127,33 @@ class WebShellActivity : ComponentActivity() {
     private var pendingPickCallback: ((Uri?) -> Unit)? = null
 
     /**
+     * WebView 内 `<input type=file>` 的回调。
+     *
+     * 与 [pendingPickCallback] **分开**：插件安装与 SVG 导入可能先后触发，
+     * 共用单槽会互相覆盖，表现为「选完文件没反应」。
+     */
+    private var pendingWebFileCallback: ValueCallback<Array<Uri>>? = null
+
+    /** WebView 文件选择：返回单个 content URI；取消时回传 null */
+    private val pickWebFile =
+        registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+            val callback = pendingWebFileCallback
+            pendingWebFileCallback = null
+            callback?.onReceiveValue(if (uri == null) null else arrayOf(uri))
+        }
+
+    /**
      * 本 Activity 的文件选择器。Rust 核心在无界面进程也能启动，因此选择器
      * 只能在界面可见期间绑定给核心（见 [RustCoreRuntime.bindFilePicker]）。
      */
     private var filePickerRef: FilePicker? = null
+
+    /**
+     * 文本文件导出（日志、主题包）。
+     *
+     * Android 走系统分享面板；主题包可能远超剪贴板长度，必须落成文件再交给用户。
+     */
+    private var textFileExporter: TextFileExporter? = null
 
     /**
      * 能力快照（D10）。
@@ -136,6 +183,74 @@ class WebShellActivity : ComponentActivity() {
             val callback = pendingPickCallback
             pendingPickCallback = null
             callback?.invoke(uri)
+        }
+
+    /** 本地备份：系统「保存到文件」的回调挂点（与插件选择器分开，互不覆盖） */
+    private var pendingSaveCallback: ((Uri?) -> Unit)? = null
+    private val createBackupDocument =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/gzip")) { uri ->
+            val callback = pendingSaveCallback
+            pendingSaveCallback = null
+            callback?.invoke(uri)
+        }
+
+    /** 本地恢复：系统「打开文件」的回调挂点 */
+    private var pendingOpenBackupCallback: ((Uri?) -> Unit)? = null
+    private val openBackupDocument =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            val callback = pendingOpenBackupCallback
+            pendingOpenBackupCallback = null
+            callback?.invoke(uri)
+        }
+
+    /** 同步页本地备份/恢复：用 SAF 选文件，把 Activity 结果桥接成挂起函数 */
+    private val syncFileAccess = object : SyncFileAccess {
+        override suspend fun save(suggestedName: String, bytes: ByteArray): Boolean? {
+            val uri = pickForSave(suggestedName) ?: return null
+            return withContext(Dispatchers.IO) {
+                runCatching {
+                    contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                    true
+                }.getOrDefault(false)
+            }
+        }
+
+        override suspend fun open(): ByteArray? {
+            val uri = pickForOpen() ?: return null
+            return withContext(Dispatchers.IO) {
+                runCatching {
+                    contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                }.getOrNull()
+            }
+        }
+    }
+
+    private suspend fun pickForSave(name: String): Uri? =
+        suspendCancellableCoroutine { continuation ->
+            runOnUiThread {
+                pendingSaveCallback = { uri -> if (continuation.isActive) continuation.resume(uri) }
+                try {
+                    createBackupDocument.launch(name)
+                } catch (_: Throwable) {
+                    pendingSaveCallback = null
+                    if (continuation.isActive) continuation.resume(null)
+                }
+            }
+        }
+
+    private suspend fun pickForOpen(): Uri? =
+        suspendCancellableCoroutine { continuation ->
+            runOnUiThread {
+                pendingOpenBackupCallback = { uri -> if (continuation.isActive) continuation.resume(uri) }
+                try {
+                    openBackupDocument.launch(
+                        arrayOf("application/gzip", "application/octet-stream", "*/*"),
+                    )
+                } catch (_: Throwable) {
+                    pendingOpenBackupCallback = null
+                    if (continuation.isActive) continuation.resume(null)
+                }
+            }
         }
 
     /** 扫码结果回调；成功/失败/取消三态由 resultCode 区分（见 BarcodeScanActivity） */
@@ -249,6 +364,9 @@ class WebShellActivity : ComponentActivity() {
             textExporter = AndroidTextFileExporter(this),
         )
         filePickerRef = deps.filePicker
+        textFileExporter = deps.textExporter
+        // 多设备同步：配置与桌面共用同一批设置键，凭据复用 Keystore 加密路径（M3）
+        syncService = AndroidSyncService(this, deps.settings, AndroidKeystoreCodec(this))
         // 网页后端与代理配置走进程级单例：Application（含 Worker 拉起的进程）
         // 与 Activity 必须共用同一份 CookieJar 与白名单，否则插件登录态会在
         // `http.fetch` 与本地代理端口之间割裂。
@@ -354,9 +472,34 @@ class WebShellActivity : ComponentActivity() {
             allowContentAccess = false
             // 界面里可能有需要点击才播的提示音，不强制二次手势
             mediaPlaybackRequiresUserGesture = false
+            // 前端资源随 APK 一起发版：命中 HTTP 缓存只会让升级后仍跑旧页面，
+            // 因此强制不读缓存。资源走内存拦截，关掉缓存不会带来网络开销。
+            cacheMode = WebSettings.LOAD_NO_CACHE
         }
         web.addJavascriptInterface(JsBridge(), "lifeboardNative")
         web.webViewClient = AssetClient()
+        // HTML <input type=file> 必须由 WebChromeClient 接管，否则 Android 下点击不会弹选择器
+        web.webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(
+                webView: WebView?,
+                filePathCallback: ValueCallback<Array<Uri>>?,
+                fileChooserParams: FileChooserParams?,
+            ): Boolean {
+                val callback = filePathCallback ?: return false
+                // 前一次选择尚未返回时先取消它，避免回调被覆盖后永久悬挂
+                pendingWebFileCallback?.onReceiveValue(null)
+                pendingWebFileCallback = callback
+                return try {
+                    // 统一用 */*：部分 ROM 不认识 image/svg+xml 会导致选择器不弹
+                    pickWebFile.launch("*/*")
+                    true
+                } catch (_: Throwable) {
+                    pendingWebFileCallback = null
+                    callback.onReceiveValue(null)
+                    false
+                }
+            }
+        }
 
         // targetSdk 35+ 强制 edge-to-edge：不补系统栏内边距的话，顶部标题会被状态栏压住、
         // 底部导航会压在手势条上。内边距必须加在父容器上——WebView 自己会忽略 padding，
@@ -377,6 +520,11 @@ class WebShellActivity : ComponentActivity() {
             WindowInsetsCompat.CONSUMED
         }
         setContentView(container)
+
+        // 常驻状态通知：Android 不做顶栏，插件卡片在通知里展示；
+        // 前台服务同时配合无障碍采集维持进程。必须在 Activity 前台启动，
+        // 避免 Android 12+ 的后台启动限制。
+        HeaderNotificationService.start(this)
 
         // 返回键先退 Web 历史，退到底再交给系统（回桌面/上一个 Activity）
         onBackPressedDispatcher.addCallback(
@@ -481,6 +629,8 @@ class WebShellActivity : ComponentActivity() {
         super.onResume()
         // 只有界面可见时才允许插件安装弹系统选择器
         RustCoreRuntime.bindFilePicker(filePickerRef)
+        // 回到前台刷新常驻通知卡片；关闭设置时这里会顺带停掉服务
+        HeaderNotificationService.refresh(this)
         // 回到本界面说明扫码页已经结束；没有待处理回调时复位「扫码中」，
         // 避免扫码页异常退出后扫码入口永久不可用
         if (pendingScanCallback == null && pendingScanError == null) scanActive = false
@@ -525,6 +675,11 @@ class WebShellActivity : ComponentActivity() {
         pendingScanCallback = null
         pendingScanError = null
         scanActive = false
+        pendingWebFileCallback?.onReceiveValue(null)
+        pendingWebFileCallback = null
+        // 备份/恢复的文件选择回调随界面作废，避免结果落到已销毁的 Activity
+        pendingSaveCallback = null
+        pendingOpenBackupCallback = null
         // 桥的放行材料先作废，再停代理与销毁 WebView
         bridgeToken = null
         documentTrusted = false
@@ -576,6 +731,79 @@ class WebShellActivity : ComponentActivity() {
             }
             val scope = lifecycleScope
             scope.launch {
+                // 常驻通知开关：这是 Android 平台生命周期操作，不属于 Rust 业务桥；
+                // 前端只在 Android 设置页调用，桌面不会走到这里。
+                if (method == "app.statusNotification.set") {
+                    val enabled = ((parseParams(paramsJson) as? JsonObject)
+                        ?.get("enabled") as? JsonPrimitive)?.booleanOrNull ?: true
+                    withContext(Dispatchers.Main) {
+                        if (enabled) HeaderNotificationService.start(this@WebShellActivity)
+                        else HeaderNotificationService.stop(this@WebShellActivity)
+                    }
+                    deliver(id, "{\"ok\":true}", expectedToken)
+                    return@launch
+                }
+                // 资源卡：PSS 与 GC 依赖 Android 平台 API，固定走 Kotlin
+                // （同时登记在 KOTLIN_FALLBACK_METHODS，避免误交给 Rust Core）
+                if (method == "system.usage" || method == "system.trim") {
+                    val result = withContext(Dispatchers.Default) {
+                        if (method == "system.usage") systemUsageJson() else systemTrimJson()
+                    }
+                    deliver(id, "{\"ok\":true,\"result\":$result}", expectedToken)
+                    return@launch
+                }
+                // 文本导出（主题包/任意大文本）：写 cache 后经系统分享面板交给用户。
+                // 不能用剪贴板：主题包动辄数万字符，超出系统剪贴板限制。
+                if (method == "text.export") {
+                    val params = parseParams(paramsJson) as? JsonObject
+                    val fileName = (params?.get("fileName") as? JsonPrimitive)
+                        ?.contentOrNull
+                        ?.trim()
+                        // 只取文件名，防止 `../` 之类路径穿越
+                        ?.substringAfterLast('/')
+                        ?.substringAfterLast('\\')
+                    val mimeType = (params?.get("mimeType") as? JsonPrimitive)
+                        ?.contentOrNull
+                        ?.trim()
+                    val content = (params?.get("content") as? JsonPrimitive)?.contentOrNull
+                    val exporter = textFileExporter
+                    if (
+                        fileName.isNullOrBlank() ||
+                        mimeType.isNullOrBlank() ||
+                        content == null ||
+                        exporter == null ||
+                        !exporter.available
+                    ) {
+                        deliver(
+                            id,
+                            "{\"ok\":false,\"error\":{\"code\":\"INVALID_PARAMS\"," +
+                                "\"message\":\"导出参数不完整或当前平台不支持\"}}",
+                            expectedToken,
+                        )
+                        return@launch
+                    }
+                    val ok = withContext(Dispatchers.IO) {
+                        runCatching { exporter.export(fileName, mimeType, content) }
+                            .getOrDefault(false)
+                    }
+                    withContext(Dispatchers.Main) {
+                        deliver(id, "{\"ok\":true,\"result\":$ok}", expectedToken)
+                    }
+                    return@launch
+                }
+                // 多设备同步（M3）：壳层处理，不进核心 Dispatcher。
+                // 配置与测试连接不依赖 Rust 核心；执行同步前等核心就绪判定，
+                // 回退模式由服务层返回「当前内核不支持同步」，不崩溃。
+                if (method.startsWith("sync.")) {
+                    val response = withContext(Dispatchers.IO) {
+                        // 需要核心能力的同步方法先等就绪判定；纯配置/测试连接不依赖核心
+                        if (method in SYNC_CORE_METHODS) rustCoreEnabled.await()
+                        syncService?.handle(method, paramsJson, syncFileAccess)
+                            ?: SYNC_UNAVAILABLE_RESPONSE
+                    }
+                    withContext(Dispatchers.Main) { deliver(id, response, expectedToken) }
+                    return@launch
+                }
                 // `plugin.proxy.*` 固定走 Kotlin（代理监听与持久化在 Kotlin）；
                 // 另一组是 Rust 侧尚未实现的业务方法（见 KOTLIN_FALLBACK_METHODS），
                 // 在补齐前继续由 Kotlin 实现承载，避免切默认后界面读数退化。
@@ -636,6 +864,73 @@ class WebShellActivity : ComponentActivity() {
                 capabilitiesJson = snapshot
             }
             return snapshot
+        }
+
+        /** 资源卡：Android 侧采样（PSS + Java 堆），口径与前端 `SystemUsageDto` 对齐 */
+        @Suppress("DEPRECATION")
+        private fun systemUsageJson(): String {
+            val memory = Debug.MemoryInfo()
+            Debug.getMemoryInfo(memory)
+            val runtime = Runtime.getRuntime()
+            val heapUsedMb = (runtime.totalMemory() - runtime.freeMemory()) / MB
+            val heapMaxMb = runtime.maxMemory() / MB
+            val totalMb = memory.totalPss / 1024L
+            val nativeMb = memory.nativePss / 1024L
+            return buildJsonObject {
+                put("platform", "android")
+                put("totalMb", totalMb)
+                put("appMb", totalMb)
+                put("renderMb", 0)
+                put("gpuMb", 0)
+                put("cpuPercent", JsonNull)
+                put("heapUsedMb", heapUsedMb)
+                put("heapMaxMb", heapMaxMb)
+                put("threads", Thread.activeCount())
+                put("uptimeSec", SystemClock.elapsedRealtime() / 1000)
+                put("sampledAt", System.currentTimeMillis())
+                putJsonArray("processes") {
+                    add(buildJsonObject {
+                        put("label", "Java 堆")
+                        put("pid", Process.myPid())
+                        put("mb", heapUsedMb)
+                        put("kind", "heap")
+                    })
+                    add(buildJsonObject {
+                        put("label", "Native")
+                        put("pid", Process.myPid())
+                        put("mb", nativeMb)
+                        put("kind", "heap")
+                    })
+                    add(buildJsonObject {
+                        put("label", "Android 进程总计")
+                        put("pid", Process.myPid())
+                        put("mb", totalMb)
+                        put("kind", "heap")
+                    })
+                }
+            }.toString()
+        }
+
+        /** 资源卡：触发一次 Java 堆回收，返回前后 PSS 差值 */
+        @Suppress("DEPRECATION")
+        private fun systemTrimJson(): String {
+            fun pssMb(): Long {
+                val memory = Debug.MemoryInfo()
+                Debug.getMemoryInfo(memory)
+                return memory.totalPss / 1024L
+            }
+            val before = pssMb()
+            Runtime.getRuntime().gc()
+            System.runFinalization()
+            val after = pssMb()
+            return buildJsonObject {
+                put("supported", true)
+                put("beforeMb", before)
+                put("afterMb", after)
+                put("freedMb", (before - after).coerceAtLeast(0))
+                putJsonArray("actions") { add(JsonPrimitive("gc")) }
+                put("note", "已触发 Java 堆回收，WebView native 内存不受影响")
+            }.toString()
         }
 
         private fun parseParams(json: String?): JsonElement? {
@@ -727,7 +1022,7 @@ class WebShellActivity : ComponentActivity() {
                     if (WebAssetPath.isText(path)) "utf-8" else null,
                     200,
                     "OK",
-                    mapOf("Cache-Control" to "no-cache"),
+                    mapOf("Cache-Control" to "no-store"),
                     stream,
                 )
             } catch (e: Exception) {
@@ -758,6 +1053,9 @@ class WebShellActivity : ComponentActivity() {
     }
 
     private companion object {
+        /** 资源卡换算：字节 → MB */
+        const val MB = 1024L * 1024L
+
         /** 与桌面壳 `lifeboard://app` 对应的安卓侧源，仅本地拦截，不联网 */
         const val HOST = "appassets.lifeboard.local"
         const val START_URL = "https://$HOST/index.html"
@@ -783,7 +1081,12 @@ class WebShellActivity : ComponentActivity() {
             "app.native.open",
             "panel.sourceHealth.open",
             "log.export",
+            // 主题包等大文本落文件：依赖 Android 分享面板，属平台能力
+            "text.export",
             "app.ipc.debug",
+            // 资源卡：PSS/GC 依赖 Android API，由 WebShellActivity 直接处理
+            "system.usage",
+            "system.trim",
             // 扫码（QCBookLog M1）需要拉起 Activity 并等回调，属平台能力；
             // Rust Core 补上相机桥之前固定走 Kotlin，否则默认 Rust 模式下扫码会 404
             "barcode.scan",
@@ -798,6 +1101,21 @@ class WebShellActivity : ComponentActivity() {
         const val CORE_UNAVAILABLE_RESPONSE =
             "{\"ok\":false,\"error\":{\"code\":\"CORE_UNAVAILABLE\"," +
                 "\"message\":\"Rust 核心不可用\"}}"
+
+        /** 同步服务尚未装配（理论上只在 Activity 销毁瞬间出现） */
+        const val SYNC_UNAVAILABLE_RESPONSE =
+            "{\"ok\":false,\"error\":{\"code\":\"SYNC_UNAVAILABLE\"," +
+                "\"message\":\"当前内核不支持同步\"}}"
+
+        /** 依赖 Rust 核心（导出/合并/落地）的同步方法；调用前先等核心就绪 */
+        val SYNC_CORE_METHODS = setOf(
+            "sync.run",
+            "sync.backup",
+            "sync.backups.list",
+            "sync.restore",
+            "sync.backup.local",
+            "sync.restore.local",
+        )
 
         /** 入口页路径；与 [HOST] 一起精确判定顶层文档是否可信（D.5） */
         const val ENTRY_PATH = "/index.html"

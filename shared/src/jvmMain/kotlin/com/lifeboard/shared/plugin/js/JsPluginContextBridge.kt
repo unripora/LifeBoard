@@ -73,6 +73,14 @@ class JsPluginContextBridge(
      * 返回 null 表示这一端没有扫码能力，`ctx.barcode.scan` 如实报错。
      */
     private val barcodeProvider: (suspend (Boolean) -> String?)? = null,
+    /**
+     * 把扫码这类「等外部事件」的宿主实现转成挂起 Promise。
+     *
+     * 必须走它而不是在这里 `runBlocking`：扫码要等用户对准条码，常常超过
+     * 单段同步预算（3 秒）。同步等待会让上层把整个 `onAction` 判成死循环并丢弃，
+     * 用户扫到了也不会入库。null 表示运行时还没接上（只有单测会这样）。
+     */
+    private val hostAsyncRunner: ((suspend () -> String) -> String)? = null,
 ) : HostFunctionDispatcher {
 
     private val pluginContext: PluginContext get() = contextProvider()
@@ -475,13 +483,22 @@ class JsPluginContextBridge(
      * 返回条码字符串；用户取消返回 `null`（不是错误）；平台没有扫码能力时
      * 返回可读错误。权限被拒等失败由平台实现抛异常，经 [invoke] 的统一兜底
      * 转成可读原因。
+     *
+     * **异步语义**：必须返回挂起 Promise，不能同步等相机。
+     * 扫码耗时取决于用户，3 秒的同步预算会把整个 onAction 判成死循环丢弃。
      */
     private fun scanBarcode(continuous: Boolean): String {
         val provider = barcodeProvider
             ?: return HostFunctionDispatcher.error("当前平台不支持扫码")
-        val code = runBlocking { provider(continuous) }
-        return if (code == null) "null" else PluginJson.quote(code)
+        val runner = hostAsyncRunner
+            // 没有运行时接线（单测直接调桥接）：退回同步等待，保持旧行为
+            ?: return runBlocking { codeToJson(provider(continuous)) }
+        return runner { codeToJson(provider(continuous)) }
     }
+
+    /** 扫码结果转 resolve 值：取消（null）用 JSON null，条码本身要加引号 */
+    private fun codeToJson(code: String?): String =
+        if (code == null) "null" else PluginJson.quote(code)
 
     // ---------- 日志 ----------
 

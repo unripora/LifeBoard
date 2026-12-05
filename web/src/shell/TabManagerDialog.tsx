@@ -1,6 +1,9 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { DragHandle, SortableList } from '../components/SortableList'
+import { IconRefView } from '../components/Icon'
+import { TabIconPicker } from '../components/TabIconPicker'
+import { useChrome } from '../store/chrome'
 import { usePanels } from '../store/panels'
 
 /** 与 Kotlin 侧 `MAX_TAB_NAME_LENGTH` 保持一致 */
@@ -27,6 +30,15 @@ export function TabManagerDialog({ onClose }: { onClose: () => void }) {
   const [error, setError] = useState<string | null>(null)
   const [confirmId, setConfirmId] = useState<string | null>(null)
   const [dragging, setDragging] = useState(false)
+  const [pendingCreateIcon, setPendingCreateIcon] = useState<string | null>(null)
+  const [picker, setPicker] = useState<{ tabId?: string; name: string } | null>(null)
+  const tabIcons = useChrome((state) => state.tabIcons)
+  const setTabIcon = useChrome((state) => state.setTabIcon)
+  const loadChrome = useChrome((state) => state.load)
+
+  useEffect(() => {
+    void loadChrome()
+  }, [loadChrome])
 
   const tabs = data?.tabs ?? []
   const trimmed = name.trim()
@@ -49,6 +61,8 @@ export function TabManagerDialog({ onClose }: { onClose: () => void }) {
     if (!canCreate) return
     await run(async () => {
       const tabId = await createTab(trimmed)
+      if (pendingCreateIcon) setTabIcon(tabId, pendingCreateIcon)
+      setPendingCreateIcon(null)
       setName('')
       onClose()
       // 新页签是空的，建完直接切过去，否则用户会以为没建成
@@ -89,6 +103,14 @@ export function TabManagerDialog({ onClose }: { onClose: () => void }) {
         </div>
 
         <div className="lb-create-row">
+          <button
+            className="lb-btn lb-icon-btn"
+            title="选择图标"
+            aria-label="选择新页签图标"
+            onClick={() => setPicker({ name: trimmed || '新页签' })}
+          >
+            {pendingCreateIcon ? <IconRefView value={pendingCreateIcon} size={16} /> : '图标'}
+          </button>
           <input
             className="lb-input"
             value={name}
@@ -119,6 +141,19 @@ export function TabManagerDialog({ onClose }: { onClose: () => void }) {
             renderItem={({ tab }, handle) => (
               <div className="lb-tabrow">
                 <DragHandle {...handle} label={`拖动「${tab.name}」`} />
+                <button
+                  className="lb-btn lb-icon-btn"
+                  title="选择图标"
+                  aria-label={`选择「${tab.name}」的图标`}
+                  disabled={busy}
+                  onClick={() => setPicker({ tabId: tab.tabId, name: tab.name })}
+                >
+                  {tabIcons[tab.tabId] ? (
+                    <IconRefView value={tabIcons[tab.tabId]} size={16} />
+                  ) : (
+                    tab.name.slice(0, 1)
+                  )}
+                </button>
                 <input
                   className="lb-input lb-rename"
                   defaultValue={tab.name}
@@ -180,6 +215,18 @@ export function TabManagerDialog({ onClose }: { onClose: () => void }) {
         </div>
 
         <div className="lb-modal-hint">隐藏的页签不出现在导航里；内置页签只能隐藏，不能删除。</div>
+
+        {picker && (
+          <TabIconPicker
+            title={picker.tabId ? `页签「${picker.name}」` : `新页签「${picker.name}」`}
+            value={picker.tabId ? tabIcons[picker.tabId] ?? null : pendingCreateIcon}
+            onChange={(icon) => {
+              if (picker.tabId) setTabIcon(picker.tabId, icon)
+              else setPendingCreateIcon(icon)
+            }}
+            onClose={() => setPicker(null)}
+          />
+        )}
       </div>
     </div>
   )

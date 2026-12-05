@@ -8,8 +8,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-/// 与 Kotlin SQLDelight 对齐的 schema 版本（`19.sqm` 是 v19 → v20）。
-pub const SCHEMA_VERSION: i64 = 20;
+/// 与 Kotlin SQLDelight 对齐的 schema 版本（`20.sqm` 是 v20 → v21）。
+pub const SCHEMA_VERSION: i64 = 21;
 
 /// 进程内单写者登记表。
 ///
@@ -194,7 +194,7 @@ mod tests {
     }
 
     #[test]
-    fn 新库按当前结构建表并置为版本20() {
+    fn 新库按当前结构建表并置为当前版本() {
         let path = temp_path("fresh");
         let db = Db::open(&path).unwrap();
         assert_eq!(db.user_version().unwrap(), SCHEMA_VERSION);
@@ -213,47 +213,91 @@ mod tests {
             })
             .unwrap();
 
-        for expected in ["metric", "dashboard_tab", "remote_profile", "remote_session_cache"] {
+        for expected in [
+            "metric",
+            "dashboard_tab",
+            "remote_profile",
+            "remote_session_cache",
+            "sync_uid",
+            "sync_tombstone",
+        ] {
             assert!(tables.iter().any(|name| name == expected), "缺少表 {expected}");
         }
         drop(db);
         cleanup(&path);
     }
 
-    #[test]
-    fn 旧库从19迁移到20() {
-        let path = temp_path("upgrade");
-        // 构造 v19：当前结构去掉 19.sqm 新增的两张表及其索引
+    /// 构造 v20 结构：当前 `.sq` 去掉 `20.sqm` 新增的两张表与 `updatedAt` 列。
+    ///
+    /// `metric_meta` 本来就有 `updatedAt`，因此按建表语句跟踪当前表名，只删
+    /// 20.sqm 涉及的七张表里的那一列。
+    fn v20_ddl() -> String {
         let ddl = schema::current_schema_ddl();
-        let filtered = ddl
+        let without_sync = ddl
             .split(';')
-            .filter(|statement| {
-                !statement.contains("remote_profile") && !statement.contains("remote_session_cache")
-            })
+            .filter(|statement| !statement.contains("sync_uid") && !statement.contains("sync_tombstone"))
             .collect::<Vec<_>>()
             .join(";");
+
+        let touched = [
+            "task",
+            "capture_rule",
+            "custom_source",
+            "daily_record",
+            "metric",
+            "dashboard_tab",
+            "dashboard_card",
+        ];
+        let mut out = String::new();
+        let mut table = String::new();
+        for line in without_sync.lines() {
+            let trimmed = line.trim_start();
+            if let Some(rest) = trimmed.strip_prefix("CREATE TABLE `") {
+                table = rest.split('`').next().unwrap_or("").to_string();
+            }
+            if touched.contains(&table.as_str()) && trimmed.starts_with("`updatedAt`") {
+                continue;
+            }
+            out.push_str(line);
+            out.push('\n');
+        }
+        // 删掉最后一列后可能留下 `,` 紧跟 `)` 的悬空逗号
+        out.replace(",\n)", "\n)").replace(",;", ";")
+    }
+
+    #[test]
+    fn 旧库从20迁移到21() {
+        let path = temp_path("upgrade");
         {
             let conn = Connection::open(&path).unwrap();
-            conn.execute_batch(&filtered).unwrap();
-            conn.pragma_update(None, "user_version", 19).unwrap();
+            conn.execute_batch(&v20_ddl()).unwrap();
+            conn.pragma_update(None, "user_version", 20).unwrap();
         }
 
         let db = Db::open(&path).unwrap();
         assert_eq!(db.user_version().unwrap(), SCHEMA_VERSION);
-        let has_remote = db
+        let (has_sync, has_updated_at) = db
             .with_writer(|conn| {
-                let count: i64 = conn
+                let has_sync: i64 = conn
                     .query_row(
                         "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' \
-                         AND name IN ('remote_profile', 'remote_session_cache')",
+                         AND name IN ('sync_uid', 'sync_tombstone')",
                         [],
                         |row| row.get(0),
                     )
                     .map_err(|e| e.to_string())?;
-                Ok(count)
+                let has_updated_at: i64 = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM pragma_table_info('task') WHERE name = 'updatedAt'",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .map_err(|e| e.to_string())?;
+                Ok((has_sync, has_updated_at))
             })
             .unwrap();
-        assert_eq!(has_remote, 2);
+        assert_eq!(has_sync, 2);
+        assert_eq!(has_updated_at, 1);
         drop(db);
         cleanup(&path);
     }

@@ -2,6 +2,7 @@ package com.lifeboard.shared.platform
 
 import com.lifeboard.plugin.api.ActionResult
 import com.lifeboard.plugin.api.AuthState
+import com.lifeboard.plugin.api.HeaderCard
 import com.lifeboard.plugin.api.LoginOptions
 import com.lifeboard.plugin.api.LoginResult
 import com.lifeboard.plugin.api.MetricSeries
@@ -78,6 +79,14 @@ interface PluginInvoker {
      * `null` 表示插件没有自定义界面，调用方应展示通用内容（指标列表等）。
      */
     suspend fun detailUi(pluginId: String): PluginNode?
+
+    /**
+     * 插件顶栏卡片（`headerUi()`）。
+     *
+     * `null` 表示这次问不出来（未实现 / 运行时不可用 / 调用失败）；
+     * 空列表表示插件明确没有卡片。默认实现返回 `null`，旧插件与测试 Fake 无需修改。
+     */
+    suspend fun headerUi(pluginId: String): List<HeaderCard>? = null
 
     /**
      * 执行详情页上某个交互。

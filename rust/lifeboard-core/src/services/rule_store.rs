@@ -107,7 +107,8 @@ pub fn save_rule(db: &Db, rule: &CaptureRule) -> Result<i64, String> {
                 "INSERT OR REPLACE INTO capture_rule(packageName,sourceName,bucketName,\
                  includeKeywords,excludeKeywords,timeRegex,windowStartMinute,windowEndMinute,\
                  dailyOnce,enabled,createdAt,windows,startDate,endDate,repeatType,weekdayMask,\
-                 anchorDay,anchorMonth) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                 anchorDay,anchorMonth,updatedAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,\
+                 CAST(strftime('%s','now') AS INTEGER) * 1000)",
                 rusqlite::params![
                     &rule.package_name,
                     &rule.source_name,
@@ -136,7 +137,8 @@ pub fn save_rule(db: &Db, rule: &CaptureRule) -> Result<i64, String> {
                 "INSERT OR REPLACE INTO capture_rule(id,packageName,sourceName,bucketName,\
                  includeKeywords,excludeKeywords,timeRegex,windowStartMinute,windowEndMinute,\
                  dailyOnce,enabled,createdAt,windows,startDate,endDate,repeatType,weekdayMask,\
-                 anchorDay,anchorMonth) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                 anchorDay,anchorMonth,updatedAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,\
+                 CAST(strftime('%s','now') AS INTEGER) * 1000)",
                 rusqlite::params![
                     rule.id,
                     &rule.package_name,
@@ -200,7 +202,8 @@ pub fn insert_custom_source(
 ) -> Result<i64, String> {
     db.with_writer(|conn| {
         conn.execute(
-            "INSERT OR REPLACE INTO custom_source(displayName,bucket,createdAt) VALUES (?,?,?)",
+            "INSERT OR REPLACE INTO custom_source(displayName,bucket,createdAt,updatedAt) \
+             VALUES (?,?,?,CAST(strftime('%s','now') AS INTEGER) * 1000)",
             rusqlite::params![&source.display_name, source.bucket.name(), created_at],
         )
         .map_err(|error| error.to_string())?;

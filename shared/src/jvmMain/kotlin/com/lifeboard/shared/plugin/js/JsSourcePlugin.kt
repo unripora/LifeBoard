@@ -240,6 +240,11 @@ class JsSourcePlugin(
         return parsed.root
     }
 
+    override suspend fun headerUi(context: PluginContext): List<com.lifeboard.plugin.api.HeaderCard>? {
+        val raw = invoke(context, "headerUi", "[]") ?: return null
+        return JsTypeConverter.toHeaderCards(raw)
+    }
+
     override suspend fun onAction(
         context: PluginContext,
         actionId: String,

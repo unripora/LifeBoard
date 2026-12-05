@@ -2560,6 +2560,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
+ "flate2",
  "libloading 0.8.9",
  "md-5",
  "rand 0.8.8",
@@ -2571,6 +2572,7 @@ dependencies = [
  "sha2 0.10.9",
  "uniffi",
  "url",
+ "windows-sys 0.61.2",
  "zip",
 ]
 

@@ -115,8 +115,8 @@ pub fn save_task(db: &Db, task: &TaskRecord) -> Result<i64, String> {
                 "INSERT OR REPLACE INTO task(title,sourceType,metricBucket,threshold,weight,\
                  remindLevel,windowStartMinute,windowEndMinute,enabled,windows,startDate,endDate,\
                  repeatType,weekdayMask,anchorDay,anchorMonth,ruleId,timeSource,doneRemindLevel,\
-                 doneToastEnabled,windowOffsetMinutes) \
-                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                 doneToastEnabled,windowOffsetMinutes,updatedAt) \
+                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,CAST(strftime('%s','now') AS INTEGER) * 1000)",
                 rusqlite::params![
                     &task.title,
                     &task.source_type,
@@ -148,8 +148,8 @@ pub fn save_task(db: &Db, task: &TaskRecord) -> Result<i64, String> {
                 "INSERT OR REPLACE INTO task(id,title,sourceType,metricBucket,threshold,weight,\
                  remindLevel,windowStartMinute,windowEndMinute,enabled,windows,startDate,endDate,\
                  repeatType,weekdayMask,anchorDay,anchorMonth,ruleId,timeSource,doneRemindLevel,\
-                 doneToastEnabled,windowOffsetMinutes) \
-                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                 doneToastEnabled,windowOffsetMinutes,updatedAt) \
+                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,CAST(strftime('%s','now') AS INTEGER) * 1000)",
                 rusqlite::params![
                     task.id,
                     &task.title,
@@ -200,7 +200,8 @@ pub fn set_enabled(db: &Db, id: i64, enabled: bool) -> Result<bool, String> {
     db.with_writer(|conn| {
         let affected = conn
             .execute(
-                "UPDATE task SET enabled = ? WHERE id = ?",
+                "UPDATE task SET enabled = ?, updatedAt = CAST(strftime('%s','now') AS INTEGER) * 1000 \
+                 WHERE id = ?",
                 rusqlite::params![i64::from(enabled), id],
             )
             .map_err(|error| error.to_string())?;
@@ -241,8 +242,8 @@ pub fn save_record(
 ) -> Result<(), String> {
     db.with_writer(|conn| {
         conn.execute(
-            "INSERT OR REPLACE INTO daily_record(taskId,date,value,completed,score,origin) \
-             VALUES (?,?,?,?,?,?)",
+            "INSERT OR REPLACE INTO daily_record(taskId,date,value,completed,score,origin,updatedAt) \
+             VALUES (?,?,?,?,?,?,CAST(strftime('%s','now') AS INTEGER) * 1000)",
             rusqlite::params![task_id, date, value, i64::from(completed), score, origin],
         )
         .map_err(|error| error.to_string())?;
@@ -461,7 +462,7 @@ mod tests {
         assert_eq!(metric_value(&db, "MANUAL", "2026-11-30", "FLAG").unwrap(), None);
         db.with_writer(|conn| {
             conn.execute(
-                "INSERT INTO metric(sourceType,date,bucket,value) VALUES ('MANUAL','2026-11-30','FLAG',3.0)",
+                "INSERT INTO metric(sourceType,date,bucket,value,updatedAt) VALUES ('MANUAL','2026-11-30','FLAG',3.0,0)",
                 [],
             )
             .map_err(|error| error.to_string())?;

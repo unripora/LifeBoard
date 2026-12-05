@@ -326,6 +326,25 @@ data class PluginWidgetDto(
     val size: String,
 )
 
+/** 插件顶栏/通知卡片（`plugin.header.list`）。 */
+@Serializable
+data class PluginHeaderCardDto(
+    val pluginId: String,
+    val pluginName: String,
+    val cardId: String,
+    val title: String,
+    val icon: String,
+    val value: String,
+    val caption: String? = null,
+    val tone: String = "DEFAULT",
+    val actionId: String? = null,
+    val actionValue: String? = null,
+    val error: String? = null,
+)
+
+@Serializable
+data class PluginHeaderListDto(val cards: List<PluginHeaderCardDto>)
+
 /** `plugin.action` 的结果；[message] 只在插件希望提示用户时有值 */
 @Serializable
 data class ActionResultDto(

@@ -139,6 +139,14 @@ interface SourcePlugin {
     suspend fun detailUi(context: PluginContext): PluginNode? = null
 
     /**
+     * 顶栏/通知卡片（可选）。
+     *
+     * 返回 `null` 表示未实现或这次取不到；空列表表示明确没有卡片。
+     * 宿主会限制数量并裁剪文本，插件应保持轻量，不要在这里做重网络请求。
+     */
+    suspend fun headerUi(context: PluginContext): List<HeaderCard>? = null
+
+    /**
      * 用户在详情页触发了某个交互。
      *
      * 所有交互节点共用这一个入口：

@@ -31,11 +31,22 @@ pub struct CoreHost {
     dispatcher: Dispatcher,
     /// 装配了插件宿主时持有盘面，进程退出时统一关闭插件线程。
     registry: Option<Arc<PluginRegistry>>,
+    /// 桌面同步上下文；未装配时 `sync.*` 明确返回不可用。
+    sync: Option<Arc<crate::sync::service::SyncContext>>,
 }
 
 impl CoreHost {
     /// 派发一次桥调用，永远返回 `{ok,result|error}` 信封。
     pub fn call(&self, method: &str, params: Option<&Value>) -> Value {
+        if method.starts_with("sync.") {
+            return match &self.sync {
+                Some(context) => context.dispatch(method, params),
+                None => serde_json::json!({
+                    "ok": false,
+                    "error": { "code": "SYNC_UNAVAILABLE", "message": "当前内核未装配同步能力" }
+                }),
+            };
+        }
         self.dispatcher.dispatch(method, params)
     }
 }
@@ -160,7 +171,7 @@ pub fn db_path() -> PathBuf {
     lifeboard_dir().join("lifeboard.db")
 }
 
-fn lifeboard_dir() -> PathBuf {
+pub(crate) fn lifeboard_dir() -> PathBuf {
     std::env::var_os("USERPROFILE")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
@@ -272,9 +283,20 @@ fn open_impl(
 
     let mut dispatcher = Dispatcher::new();
     register_all(&mut dispatcher, Some(&services));
+
+    let sync = assemble.then(|| {
+        Arc::new(crate::sync::service::SyncContext {
+            db: db.clone(),
+            settings: settings.clone(),
+            secret: Arc::new(DpapiCodec),
+            dir: crate::sync::config::sync_dir(),
+        })
+    });
+
     Ok(CoreHost {
         dispatcher,
         registry,
+        sync,
     })
 }
 
@@ -379,7 +401,7 @@ mod tests {
 
         let version = host.call("core.version", None);
         assert_eq!(version["ok"], true);
-        assert_eq!(version["result"]["schemaVersion"], json!(20));
+        assert_eq!(version["result"]["schemaVersion"], json!(21));
 
         let info = host.call("app.info", None);
         assert_eq!(info["ok"], true);

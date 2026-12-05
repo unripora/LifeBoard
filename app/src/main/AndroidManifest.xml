@@ -135,6 +135,16 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <!-- LifeBoard 常驻状态通知：展示插件顶栏卡片摘要，并维持采集进程 -->
+        <service
+            android:name="com.lifeboard.server.notify.HeaderNotificationService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="显示 LifeBoard 状态卡片并维持后台采集进程" />
+        </service>
+
         <!-- 提醒闹钟触发 -->
         <receiver
             android:name="com.lifeboard.server.remind.RemindReceiver"

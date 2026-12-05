@@ -34,7 +34,7 @@ pub const DEFAULT_CARDS: [&str; 4] = ["SCORE", "TODO", "WEEK", "SOURCE_HEALTH"];
 /// 页签名最大长度（与 Kotlin `MAX_TAB_NAME_LENGTH` 一致）。
 pub const MAX_TAB_NAME_LENGTH: usize = 20;
 
-const CARD_TYPES: [&str; 7] = [
+const CARD_TYPES: [&str; 8] = [
     "SCORE",
     "TODO",
     "WEEK",
@@ -42,10 +42,19 @@ const CARD_TYPES: [&str; 7] = [
     "METRIC",
     "CHART",
     "PLUGIN_WIDGET",
+    "RESOURCE",
 ];
 
 /// 可添加到页签的卡片类型（插件卡片走配置判重，单独处理）。
-const OFFERABLE: [&str; 6] = ["SCORE", "TODO", "WEEK", "SOURCE_HEALTH", "METRIC", "CHART"];
+const OFFERABLE: [&str; 7] = [
+    "SCORE",
+    "TODO",
+    "WEEK",
+    "SOURCE_HEALTH",
+    "METRIC",
+    "CHART",
+    "RESOURCE",
+];
 
 /// 与 Kotlin `validateTabName` 一致：去空白、非空、不超过 20 字符。
 pub fn validate_tab_name(raw: &str) -> Option<String> {
@@ -239,8 +248,8 @@ impl<'a> DashboardService<'a> {
             if count == 0 {
                 for (index, (tab_id, _, name)) in BUILTIN_TABS.iter().enumerate() {
                     tx.execute(
-                        "INSERT OR REPLACE INTO dashboard_tab(tabId,name,`order`,isBuiltin,enabled) \
-                         VALUES (?,?,?,?,1)",
+                        "INSERT OR REPLACE INTO dashboard_tab(tabId,name,`order`,isBuiltin,enabled,updatedAt) \
+                         VALUES (?,?,?,?,1,CAST(strftime('%s','now') AS INTEGER) * 1000)",
                         rusqlite::params![tab_id, name, index as i64, 1],
                     )
                     .map_err(|e| e.to_string())?;
@@ -248,7 +257,8 @@ impl<'a> DashboardService<'a> {
                 for (index, card_type) in DEFAULT_CARDS.iter().enumerate() {
                     tx.execute(
                         "INSERT OR REPLACE INTO dashboard_card(cardId,type,sourceKey,metricKey,\
-                         `order`,tabId,configJson,enabled) VALUES (?,?,NULL,NULL,?,?,NULL,1)",
+                         `order`,tabId,configJson,enabled,updatedAt) \
+                         VALUES (?,?,NULL,NULL,?,?,NULL,1,CAST(strftime('%s','now') AS INTEGER) * 1000)",
                         rusqlite::params![
                             format!("default_{}", card_type.to_lowercase()),
                             card_type,
@@ -326,7 +336,8 @@ impl<'a> DashboardService<'a> {
         let order = self.tabs()?.iter().map(|tab| tab.order).max().unwrap_or(-1) + 1;
         self.db.with_writer(|conn| {
             conn.execute(
-                "INSERT OR REPLACE INTO dashboard_tab(tabId,name,`order`,isBuiltin,enabled) VALUES (?,?,?,0,1)",
+                "INSERT OR REPLACE INTO dashboard_tab(tabId,name,`order`,isBuiltin,enabled,updatedAt) \
+                 VALUES (?,?,?,0,1,CAST(strftime('%s','now') AS INTEGER) * 1000)",
                 rusqlite::params![id, trimmed, order],
             )
             .map_err(|e| e.to_string())?;
@@ -344,7 +355,9 @@ impl<'a> DashboardService<'a> {
         }
         self.db.with_writer(|conn| {
             conn.execute(
-                "UPDATE dashboard_tab SET name = ? WHERE tabId = ?",
+                "UPDATE dashboard_tab \
+                 SET name = ?, updatedAt = CAST(strftime('%s','now') AS INTEGER) * 1000 \
+                 WHERE tabId = ?",
                 rusqlite::params![trimmed, tab_id],
             )
             .map_err(|e| e.to_string())?;
@@ -383,7 +396,9 @@ impl<'a> DashboardService<'a> {
             let tx = conn.transaction().map_err(|e| e.to_string())?;
             for (index, tab) in tabs.iter().enumerate() {
                 tx.execute(
-                    "UPDATE dashboard_tab SET `order` = ? WHERE tabId = ?",
+                    "UPDATE dashboard_tab \
+                     SET `order` = ?, updatedAt = CAST(strftime('%s','now') AS INTEGER) * 1000 \
+                     WHERE tabId = ?",
                     rusqlite::params![index as i64, tab.tab_id],
                 )
                 .map_err(|e| e.to_string())?;
@@ -400,7 +415,9 @@ impl<'a> DashboardService<'a> {
         }
         self.db.with_writer(|conn| {
             conn.execute(
-                "UPDATE dashboard_tab SET enabled = ? WHERE tabId = ?",
+                "UPDATE dashboard_tab \
+                 SET enabled = ?, updatedAt = CAST(strftime('%s','now') AS INTEGER) * 1000 \
+                 WHERE tabId = ?",
                 rusqlite::params![i64::from(enabled), tab_id],
             )
             .map_err(|e| e.to_string())?;
@@ -417,7 +434,9 @@ impl<'a> DashboardService<'a> {
         }
         self.db.with_writer(|conn| {
             conn.execute(
-                "UPDATE dashboard_tab SET enabled = 1 WHERE isBuiltin = 1",
+                "UPDATE dashboard_tab \
+                 SET enabled = 1, updatedAt = CAST(strftime('%s','now') AS INTEGER) * 1000 \
+                 WHERE isBuiltin = 1",
                 [],
             )
             .map_err(|e| e.to_string())?;
@@ -524,8 +543,8 @@ impl<'a> DashboardService<'a> {
         self.db.with_writer(|conn| {
             let affected = conn
                 .execute(
-                    "INSERT OR IGNORE INTO dashboard_card(cardId,type,sourceKey,metricKey,`order`,tabId,configJson,enabled) \
-                     VALUES (?,?,?,?,?,?,?,?)",
+                    "INSERT OR IGNORE INTO dashboard_card(cardId,type,sourceKey,metricKey,`order`,tabId,configJson,enabled,updatedAt) \
+                     VALUES (?,?,?,?,?,?,?,?,CAST(strftime('%s','now') AS INTEGER) * 1000)",
                     rusqlite::params![
                         card.card_id,
                         card.card_type,
@@ -545,8 +564,8 @@ impl<'a> DashboardService<'a> {
     pub fn save_card(&self, card: &DashboardCard) -> Result<(), String> {
         self.db.with_writer(|conn| {
             conn.execute(
-                "INSERT OR REPLACE INTO dashboard_card(cardId,type,sourceKey,metricKey,`order`,tabId,configJson,enabled) \
-                 VALUES (?,?,?,?,?,?,?,?)",
+                "INSERT OR REPLACE INTO dashboard_card(cardId,type,sourceKey,metricKey,`order`,tabId,configJson,enabled,updatedAt) \
+                 VALUES (?,?,?,?,?,?,?,?,CAST(strftime('%s','now') AS INTEGER) * 1000)",
                 rusqlite::params![
                     card.card_id,
                     card.card_type,
@@ -583,7 +602,9 @@ impl<'a> DashboardService<'a> {
             for (index, card) in cards.iter().enumerate() {
                 if card.order != index as i64 {
                     conn.execute(
-                        "UPDATE dashboard_card SET `order` = ? WHERE cardId = ?",
+                        "UPDATE dashboard_card \
+                         SET `order` = ?, updatedAt = CAST(strftime('%s','now') AS INTEGER) * 1000 \
+                         WHERE cardId = ?",
                         rusqlite::params![index as i64, card.card_id],
                     )
                     .map_err(|e| e.to_string())?;
@@ -604,7 +625,9 @@ impl<'a> DashboardService<'a> {
         }
         self.db.with_writer(|conn| {
             conn.execute(
-                "UPDATE dashboard_card SET enabled = ? WHERE cardId = ?",
+                "UPDATE dashboard_card \
+                 SET enabled = ?, updatedAt = CAST(strftime('%s','now') AS INTEGER) * 1000 \
+                 WHERE cardId = ?",
                 rusqlite::params![i64::from(enabled), card_id],
             )
             .map_err(|e| e.to_string())?;
@@ -627,7 +650,9 @@ impl<'a> DashboardService<'a> {
         self.db.with_writer(|conn| {
             for (index, card) in cards.iter().enumerate() {
                 conn.execute(
-                    "UPDATE dashboard_card SET `order` = ? WHERE cardId = ?",
+                    "UPDATE dashboard_card \
+                     SET `order` = ?, updatedAt = CAST(strftime('%s','now') AS INTEGER) * 1000 \
+                     WHERE cardId = ?",
                     rusqlite::params![index as i64, card.card_id],
                 )
                 .map_err(|e| e.to_string())?;

@@ -38,16 +38,16 @@ class SchemaMigrationChainTest {
         DatabaseDriverFactory(migrate = true).create(dbFile.absolutePath)
 
     @Test
-    fun 全新建库后版本为20() {
+    fun 全新建库后版本为21() {
         assertEquals(
-            20L,
+            21L,
             newDriver().longValue("PRAGMA user_version"),
-            "目标版本必须与最新迁移链一致；19.sqm 引入了远程 Agent 的连接配置与会话缓存",
+            "目标版本必须与最新迁移链一致；20.sqm 引入了多设备同步的元数据表",
         )
     }
 
     @Test
-    fun 建库后19张业务表全部存在() {
+    fun 建库后21张业务表全部存在() {
         val names = newDriver().stringColumn(
             "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
         )
@@ -56,7 +56,7 @@ class SchemaMigrationChainTest {
             "raw_notification", "capture_rule", "custom_source", "app_usage",
             "plugin_credential", "dashboard_tab", "dashboard_card", "app_log",
             "plugin_raw_record", "plugin_metric_query", "metric_meta",
-            "remote_profile", "remote_session_cache",
+            "remote_profile", "remote_session_cache", "sync_uid", "sync_tombstone",
         ).forEach { assertTrue(it in names, "缺表 $it，实际有：$names") }
 
         // M0 探针已删，不该再出现在正式库里
@@ -86,14 +86,16 @@ class SchemaMigrationChainTest {
             "index_plugin_metric_query_pluginId_date",
             "index_metric_meta_pluginId",
             "index_remote_session_cache_host",
+            "index_sync_uid_kind_uid",
         ).forEach { assertTrue(it in defined, "缺索引 $it，实际有：$defined") }
 
         // v13->v14 把 (tabId, type) 从 UNIQUE 改成普通索引。
-        // 若迁移链没走对、或建表时写成 UNIQUE，「加不了第二张指标卡」的老 bug 会复现
+        // 若迁移链没走对、或建表时写成 UNIQUE，「加不了第二张指标卡」的老 bug 会复现。
+        // 20.sqm 的 sync_uid 需要 (kind, uid) 唯一，这是唯一允许的唯一索引。
         val uniques = driver.stringColumn(
             "SELECT name FROM sqlite_master WHERE type = 'index' AND sql LIKE '%UNIQUE%'",
         )
-        assertTrue(uniques.isEmpty(), "不应存在唯一索引，实际有：$uniques")
+        assertEquals(listOf("index_sync_uid_kind_uid"), uniques, "唯一索引清单不符，实际有：$uniques")
     }
 
     @Test
@@ -104,14 +106,14 @@ class SchemaMigrationChainTest {
 
         driver.execute(
             null,
-            "INSERT INTO dashboard_tab (tabId, name, `order`, isBuiltin, enabled) " +
-                "VALUES ('t1', '测试', 0, 0, 1)",
+            "INSERT INTO dashboard_tab (tabId, name, `order`, isBuiltin, enabled, updatedAt) " +
+                "VALUES ('t1', '测试', 0, 0, 1, 0)",
             0,
         )
         driver.execute(
             null,
-            "INSERT INTO dashboard_card (cardId, type, sourceKey, metricKey, `order`, tabId, configJson, enabled) " +
-                "VALUES ('c1', 'METRIC', 'SCREEN_TIME', 'TOTAL', 0, 't1', NULL, 1)",
+            "INSERT INTO dashboard_card (cardId, type, sourceKey, metricKey, `order`, tabId, configJson, enabled, updatedAt) " +
+                "VALUES ('c1', 'METRIC', 'SCREEN_TIME', 'TOTAL', 0, 't1', NULL, 1, 0)",
             0,
         )
         assertEquals(1L, driver.longValue("SELECT count(*) FROM dashboard_card"))
@@ -126,7 +128,7 @@ class SchemaMigrationChainTest {
     }
 
     @Test
-    fun 从v1空库逐版本迁移到20() {
+    fun 从v1空库逐版本迁移到21() {
         // 按 v1 的结构手工建一个「最老的库」：只有 6 张表、3 个索引，
         // 没有任何后来新增的列
         val driver = DatabaseDriverFactory(migrate = false).create(dbFile.absolutePath)
@@ -149,11 +151,11 @@ class SchemaMigrationChainTest {
             0,
         )
 
-        // 一次性跨完 1 -> 20，SQLDelight 会按顺序跑所有 .sqm
-        LifeBoardDb.Schema.migrate(driver, 1L, 20L).value
-        driver.writeUserVersion(20)
+        // 一次性跨完 1 -> 21，SQLDelight 会按顺序跑所有 .sqm
+        LifeBoardDb.Schema.migrate(driver, 1L, 21L).value
+        driver.writeUserVersion(21)
 
-        assertEquals(20L, driver.longValue("PRAGMA user_version"))
+        assertEquals(21L, driver.longValue("PRAGMA user_version"))
 
         // 后来新增的表都该出现
         val tables = driver.stringColumn(
@@ -163,7 +165,7 @@ class SchemaMigrationChainTest {
             "raw_notification", "capture_rule", "custom_source", "app_usage",
             "plugin_credential", "dashboard_tab", "dashboard_card", "app_log",
             "plugin_raw_record", "plugin_metric_query", "metric_meta",
-            "remote_profile", "remote_session_cache",
+            "remote_profile", "remote_session_cache", "sync_uid", "sync_tombstone",
         ).forEach { assertTrue(it in tables, "迁移后缺表 $it，实际有：$tables") }
 
         // 老任务仍在，新列拿到的是迁移里写的默认值
@@ -189,14 +191,14 @@ class SchemaMigrationChainTest {
         // 迁移后的结构必须能接受新表写入（11.sqm 重建过的 dashboard_card 尤其要验）
         driver.execute(
             null,
-            "INSERT INTO dashboard_tab (tabId, name, `order`, isBuiltin, enabled) " +
-                "VALUES ('t2', '新页签', 0, 0, 1)",
+            "INSERT INTO dashboard_tab (tabId, name, `order`, isBuiltin, enabled, updatedAt) " +
+                "VALUES ('t2', '新页签', 0, 0, 1, 0)",
             0,
         )
         driver.execute(
             null,
-            "INSERT INTO dashboard_card (cardId, type, sourceKey, metricKey, `order`, tabId, configJson, enabled) " +
-                "VALUES ('c2', 'METRIC', 'SCREEN_TIME', 'TOTAL', 0, 't2', NULL, 1)",
+            "INSERT INTO dashboard_card (cardId, type, sourceKey, metricKey, `order`, tabId, configJson, enabled, updatedAt) " +
+                "VALUES ('c2', 'METRIC', 'SCREEN_TIME', 'TOTAL', 0, 't2', NULL, 1, 0)",
             0,
         )
         assertEquals(

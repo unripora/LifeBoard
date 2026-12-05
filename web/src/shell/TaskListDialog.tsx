@@ -20,33 +20,31 @@ export function TaskListDialog({
   const finished = tasks.filter((task) => !task.running)
 
   return (
-    <div className="lb-modal" role="dialog" aria-modal="true" aria-label="任务记录" onClick={onClose}>
-      <div className="lb-modal-card" onClick={(event) => event.stopPropagation()}>
-        <div className="lb-modal-head">
-          <strong>{running.length === 0 ? '任务记录' : `正在执行 ${running.length} 项`}</strong>
-          <button className="lb-btn lb-btn-ghost" onClick={onClose}>
-            关闭
-          </button>
-        </div>
-
-        {tasks.length === 0 ? (
-          <div className="lb-hint">
-            还没有执行过任务。同步插件、导入数据时这里会显示进度。
-          </div>
-        ) : (
-          <div className="lb-bgtask-list">
-            {running.map((task) => (
-              <TaskRow key={task.id} task={task} onCancel={onCancel} />
-            ))}
-            {running.length > 0 && finished.length > 0 && (
-              <div className="lb-bgtask-divider">最近完成</div>
-            )}
-            {finished.map((task) => (
-              <TaskRow key={task.id} task={task} />
-            ))}
-          </div>
-        )}
+    <div className="lb-taskpanel-card" role="dialog" aria-label="任务记录">
+      <div className="lb-modal-head">
+        <strong>{running.length === 0 ? '任务记录' : `正在执行 ${running.length} 项`}</strong>
+        <button className="lb-btn lb-btn-ghost" onClick={onClose} autoFocus>
+          关闭
+        </button>
       </div>
+
+      {tasks.length === 0 ? (
+        <div className="lb-hint">
+          还没有执行过任务。同步插件、导入数据时这里会显示进度。
+        </div>
+      ) : (
+        <div className="lb-bgtask-list">
+          {running.map((task) => (
+            <TaskRow key={task.id} task={task} onCancel={onCancel} />
+          ))}
+          {running.length > 0 && finished.length > 0 && (
+            <div className="lb-bgtask-divider">最近完成</div>
+          )}
+          {finished.map((task) => (
+            <TaskRow key={task.id} task={task} />
+          ))}
+        </div>
+      )}
     </div>
   )
 }

@@ -128,7 +128,7 @@ class ApplicationServices(
 
     /** 插件运行时能力（从本类拆出） */
     private val pluginRuntimeService: PluginRuntimeService by lazy {
-        PluginRuntimeService(widgets, web)
+        PluginRuntimeService(widgets, web, pluginHost, pluginInvoker)
     }
 
     /** 应用信息与设置（从本类拆出） */
@@ -273,6 +273,10 @@ class ApplicationServices(
     /** 对应桥方法 `panel.widget.tree` */
     suspend fun widgetTree(pluginId: String, widgetId: String): PluginNode? =
         pluginRuntimeService.widgetTree(pluginId, widgetId)
+
+    /** 对应桥方法 `plugin.header.list` */
+    suspend fun pluginHeaderList(pluginIds: List<String>?): PluginHeaderListDto =
+        pluginRuntimeService.headerList(pluginIds)
 
     /** 对应桥方法 `plugin.web.page` */
     suspend fun pluginWebPage(pluginId: String): PluginWebPageDto =

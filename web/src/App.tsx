@@ -15,6 +15,7 @@ import { TrendPage } from './pages/TrendPage'
 import { Shell } from './shell/Shell'
 import { useCapabilities } from './bridge/capabilities'
 import { applyAppearance, useAppearance } from './store/appearance'
+import { initAutoSync } from './store/autoSync'
 
 /**
  * 路由用 hash 模式：WebView 里没有服务端 rewrite，`#/panel` 这类地址
@@ -59,6 +60,11 @@ export function App() {
   useEffect(() => {
     void loadCapabilities()
   }, [loadCapabilities])
+
+  // 多设备同步：改动后防抖上传 + 启动/回前台按间隔检查
+  useEffect(() => {
+    initAutoSync()
+  }, [])
 
   // 从系统设置授权回来时窗口重新聚焦，重读快照（D10：Android 授权后要刷新）
   useEffect(() => {

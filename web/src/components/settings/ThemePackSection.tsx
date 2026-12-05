@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useState, type ChangeEvent } from 'react'
+import { bridge } from '../../bridge'
 import { useAppearance } from '../../store/appearance'
 import {
   packMeta,
@@ -8,6 +9,23 @@ import {
   type ThemePack,
 } from '../../theme/themePack'
 import { CssPreviewOverlay } from './CssPreviewOverlay'
+
+const IMPORT_FILE_MAX_BYTES = 2 * 1024 * 1024
+
+/**
+ * 浏览器/桌面壳的文件导出兜底：生成 Blob 再触发下载。
+ *
+ * Android 壳走 `text.export` 的系统分享面板；这里只覆盖没有该桥的环境。
+ */
+function downloadTextFile(fileName: string, content: string) {
+  const blob = new Blob([content], { type: 'application/json' })
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = fileName
+  anchor.click()
+  setTimeout(() => URL.revokeObjectURL(url), 10_000)
+}
 
 /**
  * 主题包导入 / 导出。
@@ -25,6 +43,7 @@ export function ThemePackSection() {
 
   const [importOpen, setImportOpen] = useState(false)
   const [importText, setImportText] = useState('')
+  const [importFileName, setImportFileName] = useState<string | null>(null)
   const [importError, setImportError] = useState<string | null>(null)
   const [pending, setPending] = useState<ThemePack | null>(null)
 
@@ -38,7 +57,28 @@ export function ThemePackSection() {
   function openImport() {
     setImportError(null)
     setImportText('')
+    setImportFileName(null)
     setImportOpen(true)
+  }
+
+  /** 读主题包文件；大小限制只防误选大文件，正常主题包远小于 2 MB */
+  async function pickImportFile(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0]
+    // 清空 value：再次选择同一个文件也能触发 change
+    event.target.value = ''
+    if (!file) return
+    setImportError(null)
+    setImportFileName(file.name)
+    setImportText('')
+    if (file.size > IMPORT_FILE_MAX_BYTES) {
+      setImportError('文件过大，请选择 LifeBoard 主题包（JSON）')
+      return
+    }
+    try {
+      setImportText(await file.text())
+    } catch (error) {
+      setImportError(`读取文件失败：${error instanceof Error ? error.message : String(error)}`)
+    }
   }
 
   function openExport() {
@@ -69,6 +109,7 @@ export function ThemePackSection() {
     setPending(null)
     setImportOpen(false)
     setImportText('')
+    setImportFileName(null)
   }
 
   function undoImport() {
@@ -78,7 +119,7 @@ export function ThemePackSection() {
     setThemeBackup(null)
   }
 
-  async function copyExport() {
+  async function exportToFile() {
     setExportError(null)
     setExportNotice(null)
     const pack: ThemePack = {
@@ -89,13 +130,27 @@ export function ThemePackSection() {
       apiVersion: THEME_PACK_API_VERSION,
       css: customCss,
     }
+    const content = serializeThemePack(pack)
+    const stamp = new Date()
+      .toISOString()
+      .replace(/[-:]/g, '')
+      .replace(/\..+$/, '')
+      .replace('T', '-')
+    const fileName = `lifeboard-theme-${stamp}.json`
+    // 优先交给平台保存/分享：主题包可能远大于剪贴板能承载的长度
     try {
-      if (!navigator.clipboard) throw new Error('当前环境不支持剪贴板')
-      await navigator.clipboard.writeText(serializeThemePack(pack))
-      setExportNotice('已复制到剪贴板，粘贴给对方即可')
-    } catch (error) {
-      setExportError(error instanceof Error ? error.message : String(error))
+      const ok = await bridge.call('text.export', {
+        fileName,
+        mimeType: 'application/json',
+        content,
+      })
+      setExportNotice(ok ? '已生成文件，可在系统面板里保存或分享' : '已取消导出')
+      return
+    } catch {
+      // 浏览器调试或未实现该桥的环境：回退为直接下载
     }
+    downloadTextFile(fileName, content)
+    setExportNotice('已开始下载主题包文件')
   }
 
   return (
@@ -157,15 +212,20 @@ export function ThemePackSection() {
                 关闭
               </button>
             </div>
-            <p className="lb-hint">粘贴对方发来的主题包 JSON。点「预览并导入」后先看效果，再决定应用。</p>
+            <p className="lb-hint">选择对方发来的主题包 JSON 文件。点「预览并导入」后先看效果，再决定应用。</p>
             <div className="lb-field">
-              <textarea
-                className="lb-input lb-textarea"
-                value={importText}
-                spellCheck={false}
-                onChange={(event) => setImportText(event.target.value)}
-                placeholder={'{\n  "name": "暖色护眼",\n  "apiVersion": 1,\n  "css": ":root { --primary: #c2703f; }"\n}'}
-              />
+              <div className="lb-row">
+                <label className="lb-btn">
+                  选择文件
+                  <input
+                    type="file"
+                    accept=".json,application/json"
+                    onChange={(event) => void pickImportFile(event)}
+                    style={{ display: 'none' }}
+                  />
+                </label>
+                <span className="lb-hint">{importFileName ?? '未选择文件'}</span>
+              </div>
             </div>
             {importError && <div className="lb-form-error">{importError}</div>}
             <div className="lb-modal-actions">
@@ -199,7 +259,7 @@ export function ThemePackSection() {
                 关闭
               </button>
             </div>
-            <p className="lb-hint">把当前自定义样式打包成 JSON，复制后发给别人。</p>
+            <p className="lb-hint">把当前自定义样式打包成 JSON 文件，保存或分享给别人。</p>
             <label className="lb-field">
               <span>主题名称</span>
               <input
@@ -233,8 +293,8 @@ export function ThemePackSection() {
               <button className="lb-btn" onClick={() => setExportOpen(false)}>
                 关闭
               </button>
-              <button className="lb-btn lb-btn-primary" onClick={() => void copyExport()}>
-                复制到剪贴板
+              <button className="lb-btn lb-btn-primary" onClick={() => void exportToFile()}>
+                导出文件
               </button>
             </div>
           </div>

@@ -727,15 +727,18 @@ internal interface UniffiCallbackInterfaceHostPluginInvokerMethod3 : com.sun.jna
     fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
 }
 internal interface UniffiCallbackInterfaceHostPluginInvokerMethod4 : com.sun.jna.Callback {
-    fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`intent`: RustBuffer.ByValue,`valuesJson`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
+    fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
 }
 internal interface UniffiCallbackInterfaceHostPluginInvokerMethod5 : com.sun.jna.Callback {
-    fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+    fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`intent`: RustBuffer.ByValue,`valuesJson`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
 }
 internal interface UniffiCallbackInterfaceHostPluginInvokerMethod6 : com.sun.jna.Callback {
-    fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`actionId`: RustBuffer.ByValue,`value`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
+    fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
 }
 internal interface UniffiCallbackInterfaceHostPluginInvokerMethod7 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`actionId`: RustBuffer.ByValue,`value`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceHostPluginInvokerMethod8 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,`uniffiOutReturn`: ByteByReference,uniffiCallStatus: UniffiRustCallStatus,)
 }
 internal interface UniffiCallbackInterfaceHostPluginWebMethod0 : com.sun.jna.Callback {
@@ -764,6 +767,15 @@ internal interface UniffiCallbackInterfaceHostSettingsMethod1 : com.sun.jna.Call
 }
 internal interface UniffiCallbackInterfaceHostSettingsMethod2 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`key`: RustBuffer.ByValue,`value`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceHostSyncTransportMethod0 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`url`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceHostSyncTransportMethod1 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`url`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceHostSyncTransportMethod2 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`url`: RustBuffer.ByValue,`body`: RustBuffer.ByValue,`ifMatch`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
 }
 @Structure.FieldOrder("available", "pauseOnScreenOff", "setPauseOnScreenOff", "uniffiFree")
 internal open class UniffiVTableCallbackInterfaceHostCapture(
@@ -890,34 +902,37 @@ internal open class UniffiVTableCallbackInterfaceHostPluginHost(
     }
 
 }
-@Structure.FieldOrder("healthJson", "authStateJson", "detailUiJson", "collectNowJson", "loginJson", "logout", "actionJson", "submitSession", "uniffiFree")
+@Structure.FieldOrder("healthJson", "authStateJson", "detailUiJson", "headerUiJson", "collectNowJson", "loginJson", "logout", "actionJson", "submitSession", "uniffiFree")
 internal open class UniffiVTableCallbackInterfaceHostPluginInvoker(
     @JvmField internal var `healthJson`: UniffiCallbackInterfaceHostPluginInvokerMethod0? = null,
     @JvmField internal var `authStateJson`: UniffiCallbackInterfaceHostPluginInvokerMethod1? = null,
     @JvmField internal var `detailUiJson`: UniffiCallbackInterfaceHostPluginInvokerMethod2? = null,
-    @JvmField internal var `collectNowJson`: UniffiCallbackInterfaceHostPluginInvokerMethod3? = null,
-    @JvmField internal var `loginJson`: UniffiCallbackInterfaceHostPluginInvokerMethod4? = null,
-    @JvmField internal var `logout`: UniffiCallbackInterfaceHostPluginInvokerMethod5? = null,
-    @JvmField internal var `actionJson`: UniffiCallbackInterfaceHostPluginInvokerMethod6? = null,
-    @JvmField internal var `submitSession`: UniffiCallbackInterfaceHostPluginInvokerMethod7? = null,
+    @JvmField internal var `headerUiJson`: UniffiCallbackInterfaceHostPluginInvokerMethod3? = null,
+    @JvmField internal var `collectNowJson`: UniffiCallbackInterfaceHostPluginInvokerMethod4? = null,
+    @JvmField internal var `loginJson`: UniffiCallbackInterfaceHostPluginInvokerMethod5? = null,
+    @JvmField internal var `logout`: UniffiCallbackInterfaceHostPluginInvokerMethod6? = null,
+    @JvmField internal var `actionJson`: UniffiCallbackInterfaceHostPluginInvokerMethod7? = null,
+    @JvmField internal var `submitSession`: UniffiCallbackInterfaceHostPluginInvokerMethod8? = null,
     @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
 ) : Structure() {
     class UniffiByValue(
         `healthJson`: UniffiCallbackInterfaceHostPluginInvokerMethod0? = null,
         `authStateJson`: UniffiCallbackInterfaceHostPluginInvokerMethod1? = null,
         `detailUiJson`: UniffiCallbackInterfaceHostPluginInvokerMethod2? = null,
-        `collectNowJson`: UniffiCallbackInterfaceHostPluginInvokerMethod3? = null,
-        `loginJson`: UniffiCallbackInterfaceHostPluginInvokerMethod4? = null,
-        `logout`: UniffiCallbackInterfaceHostPluginInvokerMethod5? = null,
-        `actionJson`: UniffiCallbackInterfaceHostPluginInvokerMethod6? = null,
-        `submitSession`: UniffiCallbackInterfaceHostPluginInvokerMethod7? = null,
+        `headerUiJson`: UniffiCallbackInterfaceHostPluginInvokerMethod3? = null,
+        `collectNowJson`: UniffiCallbackInterfaceHostPluginInvokerMethod4? = null,
+        `loginJson`: UniffiCallbackInterfaceHostPluginInvokerMethod5? = null,
+        `logout`: UniffiCallbackInterfaceHostPluginInvokerMethod6? = null,
+        `actionJson`: UniffiCallbackInterfaceHostPluginInvokerMethod7? = null,
+        `submitSession`: UniffiCallbackInterfaceHostPluginInvokerMethod8? = null,
         `uniffiFree`: UniffiCallbackInterfaceFree? = null,
-    ): UniffiVTableCallbackInterfaceHostPluginInvoker(`healthJson`,`authStateJson`,`detailUiJson`,`collectNowJson`,`loginJson`,`logout`,`actionJson`,`submitSession`,`uniffiFree`,), Structure.ByValue
+    ): UniffiVTableCallbackInterfaceHostPluginInvoker(`healthJson`,`authStateJson`,`detailUiJson`,`headerUiJson`,`collectNowJson`,`loginJson`,`logout`,`actionJson`,`submitSession`,`uniffiFree`,), Structure.ByValue
 
    internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceHostPluginInvoker) {
         `healthJson` = other.`healthJson`
         `authStateJson` = other.`authStateJson`
         `detailUiJson` = other.`detailUiJson`
+        `headerUiJson` = other.`headerUiJson`
         `collectNowJson` = other.`collectNowJson`
         `loginJson` = other.`loginJson`
         `logout` = other.`logout`
@@ -993,6 +1008,51 @@ internal open class UniffiVTableCallbackInterfaceHostSettings(
     }
 
 }
+@Structure.FieldOrder("ensureDir", "get", "put", "uniffiFree")
+internal open class UniffiVTableCallbackInterfaceHostSyncTransport(
+    @JvmField internal var `ensureDir`: UniffiCallbackInterfaceHostSyncTransportMethod0? = null,
+    @JvmField internal var `get`: UniffiCallbackInterfaceHostSyncTransportMethod1? = null,
+    @JvmField internal var `put`: UniffiCallbackInterfaceHostSyncTransportMethod2? = null,
+    @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+) : Structure() {
+    class UniffiByValue(
+        `ensureDir`: UniffiCallbackInterfaceHostSyncTransportMethod0? = null,
+        `get`: UniffiCallbackInterfaceHostSyncTransportMethod1? = null,
+        `put`: UniffiCallbackInterfaceHostSyncTransportMethod2? = null,
+        `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+    ): UniffiVTableCallbackInterfaceHostSyncTransport(`ensureDir`,`get`,`put`,`uniffiFree`,), Structure.ByValue
+
+   internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceHostSyncTransport) {
+        `ensureDir` = other.`ensureDir`
+        `get` = other.`get`
+        `put` = other.`put`
+        `uniffiFree` = other.`uniffiFree`
+    }
+
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
@@ -1191,6 +1251,18 @@ fun uniffi_lifeboard_core_checksum_method_corehandle_emit_event(
 ): Short
 fun uniffi_lifeboard_core_checksum_method_corehandle_poll_event(
 ): Short
+fun uniffi_lifeboard_core_checksum_method_corehandle_sync_backup(
+): Short
+fun uniffi_lifeboard_core_checksum_method_corehandle_sync_backups_list(
+): Short
+fun uniffi_lifeboard_core_checksum_method_corehandle_sync_export_local(
+): Short
+fun uniffi_lifeboard_core_checksum_method_corehandle_sync_import_local(
+): Short
+fun uniffi_lifeboard_core_checksum_method_corehandle_sync_restore(
+): Short
+fun uniffi_lifeboard_core_checksum_method_corehandle_sync_run(
+): Short
 fun uniffi_lifeboard_core_checksum_method_hostcapture_available(
 ): Short
 fun uniffi_lifeboard_core_checksum_method_hostcapture_pause_on_screen_off(
@@ -1237,6 +1309,8 @@ fun uniffi_lifeboard_core_checksum_method_hostplugininvoker_auth_state_json(
 ): Short
 fun uniffi_lifeboard_core_checksum_method_hostplugininvoker_detail_ui_json(
 ): Short
+fun uniffi_lifeboard_core_checksum_method_hostplugininvoker_header_ui_json(
+): Short
 fun uniffi_lifeboard_core_checksum_method_hostplugininvoker_collect_now_json(
 ): Short
 fun uniffi_lifeboard_core_checksum_method_hostplugininvoker_login_json(
@@ -1264,6 +1338,12 @@ fun uniffi_lifeboard_core_checksum_method_hostsettings_contains(
 fun uniffi_lifeboard_core_checksum_method_hostsettings_get(
 ): Short
 fun uniffi_lifeboard_core_checksum_method_hostsettings_put(
+): Short
+fun uniffi_lifeboard_core_checksum_method_hostsynctransport_ensure_dir(
+): Short
+fun uniffi_lifeboard_core_checksum_method_hostsynctransport_get(
+): Short
+fun uniffi_lifeboard_core_checksum_method_hostsynctransport_put(
 ): Short
 fun uniffi_lifeboard_core_checksum_constructor_corehandle_open(
 ): Short
@@ -1316,6 +1396,7 @@ internal interface UniffiLib : Library {
             uniffiCallbackInterfaceHostPluginWeb.register(lib)
             uniffiCallbackInterfaceHostPluginWidgets.register(lib)
             uniffiCallbackInterfaceHostSettings.register(lib)
+            uniffiCallbackInterfaceHostSyncTransport.register(lib)
             // Loading of library with integrity check done.
             lib
         }
@@ -1340,6 +1421,18 @@ fun uniffi_lifeboard_core_fn_method_corehandle_core_version(`ptr`: Pointer,uniff
 fun uniffi_lifeboard_core_fn_method_corehandle_emit_event(`ptr`: Pointer,`event`: RustBuffer.ByValue,`payloadJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_lifeboard_core_fn_method_corehandle_poll_event(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_lifeboard_core_fn_method_corehandle_sync_backup(`ptr`: Pointer,`transport`: Pointer,`root`: RustBuffer.ByValue,`deviceId`: RustBuffer.ByValue,`source`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_lifeboard_core_fn_method_corehandle_sync_backups_list(`ptr`: Pointer,`transport`: Pointer,`root`: RustBuffer.ByValue,`deviceId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_lifeboard_core_fn_method_corehandle_sync_export_local(`ptr`: Pointer,`deviceId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_lifeboard_core_fn_method_corehandle_sync_import_local(`ptr`: Pointer,`data`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_lifeboard_core_fn_method_corehandle_sync_restore(`ptr`: Pointer,`transport`: Pointer,`root`: RustBuffer.ByValue,`deviceId`: RustBuffer.ByValue,`backupId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_lifeboard_core_fn_method_corehandle_sync_run(`ptr`: Pointer,`transport`: Pointer,`root`: RustBuffer.ByValue,`deviceId`: RustBuffer.ByValue,`base`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_lifeboard_core_fn_clone_hostcapture(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): Pointer
@@ -1423,6 +1516,8 @@ fun uniffi_lifeboard_core_fn_method_hostplugininvoker_auth_state_json(`ptr`: Poi
 ): RustBuffer.ByValue
 fun uniffi_lifeboard_core_fn_method_hostplugininvoker_detail_ui_json(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_lifeboard_core_fn_method_hostplugininvoker_header_ui_json(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_lifeboard_core_fn_method_hostplugininvoker_collect_now_json(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_lifeboard_core_fn_method_hostplugininvoker_login_json(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,`intent`: RustBuffer.ByValue,`valuesJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1475,6 +1570,18 @@ fun uniffi_lifeboard_core_fn_method_hostsettings_get(`ptr`: Pointer,`key`: RustB
 ): RustBuffer.ByValue
 fun uniffi_lifeboard_core_fn_method_hostsettings_put(`ptr`: Pointer,`key`: RustBuffer.ByValue,`value`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
+fun uniffi_lifeboard_core_fn_clone_hostsynctransport(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Pointer
+fun uniffi_lifeboard_core_fn_free_hostsynctransport(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_lifeboard_core_fn_init_callback_vtable_hostsynctransport(`vtable`: UniffiVTableCallbackInterfaceHostSyncTransport,
+): Unit
+fun uniffi_lifeboard_core_fn_method_hostsynctransport_ensure_dir(`ptr`: Pointer,`url`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_lifeboard_core_fn_method_hostsynctransport_get(`ptr`: Pointer,`url`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_lifeboard_core_fn_method_hostsynctransport_put(`ptr`: Pointer,`url`: RustBuffer.ByValue,`body`: RustBuffer.ByValue,`ifMatch`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun ffi_lifeboard_core_rustbuffer_alloc(`size`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun ffi_lifeboard_core_rustbuffer_from_bytes(`bytes`: ForeignBytes.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1613,6 +1720,24 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_lifeboard_core_checksum_method_corehandle_poll_event() != 62397.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_lifeboard_core_checksum_method_corehandle_sync_backup() != 18916.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_lifeboard_core_checksum_method_corehandle_sync_backups_list() != 19436.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_lifeboard_core_checksum_method_corehandle_sync_export_local() != 59459.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_lifeboard_core_checksum_method_corehandle_sync_import_local() != 52342.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_lifeboard_core_checksum_method_corehandle_sync_restore() != 39590.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_lifeboard_core_checksum_method_corehandle_sync_run() != 7688.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_lifeboard_core_checksum_method_hostcapture_available() != 55754.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1682,19 +1807,22 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_lifeboard_core_checksum_method_hostplugininvoker_detail_ui_json() != 40967.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_lifeboard_core_checksum_method_hostplugininvoker_collect_now_json() != 37457.toShort()) {
+    if (lib.uniffi_lifeboard_core_checksum_method_hostplugininvoker_header_ui_json() != 16517.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_lifeboard_core_checksum_method_hostplugininvoker_login_json() != 42759.toShort()) {
+    if (lib.uniffi_lifeboard_core_checksum_method_hostplugininvoker_collect_now_json() != 223.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_lifeboard_core_checksum_method_hostplugininvoker_logout() != 14783.toShort()) {
+    if (lib.uniffi_lifeboard_core_checksum_method_hostplugininvoker_login_json() != 823.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_lifeboard_core_checksum_method_hostplugininvoker_action_json() != 64430.toShort()) {
+    if (lib.uniffi_lifeboard_core_checksum_method_hostplugininvoker_logout() != 6413.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_lifeboard_core_checksum_method_hostplugininvoker_submit_session() != 62683.toShort()) {
+    if (lib.uniffi_lifeboard_core_checksum_method_hostplugininvoker_action_json() != 60363.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_lifeboard_core_checksum_method_hostplugininvoker_submit_session() != 40021.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_lifeboard_core_checksum_method_hostpluginweb_page_json() != 53584.toShort()) {
@@ -1722,6 +1850,15 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_lifeboard_core_checksum_method_hostsettings_put() != 40919.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_lifeboard_core_checksum_method_hostsynctransport_ensure_dir() != 50597.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_lifeboard_core_checksum_method_hostsynctransport_get() != 15958.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_lifeboard_core_checksum_method_hostsynctransport_put() != 58391.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_lifeboard_core_checksum_constructor_corehandle_open() != 8951.toShort()) {
@@ -2007,6 +2144,25 @@ public object FfiConverterString: FfiConverter<String, RustBuffer.ByValue> {
     }
 }
 
+/**
+ * @suppress
+ */
+public object FfiConverterByteArray: FfiConverterRustBuffer<ByteArray> {
+    override fun read(buf: ByteBuffer): ByteArray {
+        val len = buf.getInt()
+        val byteArr = ByteArray(len)
+        buf.get(byteArr)
+        return byteArr
+    }
+    override fun allocationSize(value: ByteArray): ULong {
+        return 4UL + value.size.toULong()
+    }
+    override fun write(value: ByteArray, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        buf.put(value)
+    }
+}
+
 
 // This template implements a class for working with a Rust struct via a Pointer/Arc<T>
 // to the live Rust struct on the other side of the FFI.
@@ -2132,6 +2288,39 @@ public interface CoreHandleInterface {
      * 取一条核心 → 宿主的事件；没有则返回 `null`。
      */
     fun `pollEvent`(): kotlin.String?
+    
+    /**
+     * 备份当前状态到远端（`source` 为 `manual` 或 `auto`）。
+     */
+    fun `syncBackup`(`transport`: HostSyncTransport, `root`: kotlin.String, `deviceId`: kotlin.String, `source`: kotlin.String): kotlin.String
+    
+    /**
+     * 列出远端备份。
+     */
+    fun `syncBackupsList`(`transport`: HostSyncTransport, `root`: kotlin.String, `deviceId`: kotlin.String): kotlin.String
+    
+    /**
+     * 导出本地快照（base64 gzip）供宿主保存为文件。
+     */
+    fun `syncExportLocal`(`deviceId`: kotlin.String): kotlin.String
+    
+    /**
+     * 用本地备份文件恢复。
+     */
+    fun `syncImportLocal`(`data`: kotlin.ByteArray): kotlin.String
+    
+    /**
+     * 从远端备份恢复。
+     */
+    fun `syncRestore`(`transport`: HostSyncTransport, `root`: kotlin.String, `deviceId`: kotlin.String, `backupId`: kotlin.String): kotlin.String
+    
+    /**
+     * 执行一次同步：网络交给宿主传输回调，合并与落地留在核心。
+     *
+     * 返回 JSON：成功 `{"ok":true,"merged":"<base64>",...}`，失败
+     * `{"ok":false,"error":{"code","message"}}`。`merged` 由宿主持久化为下次的 base。
+     */
+    fun `syncRun`(`transport`: HostSyncTransport, `root`: kotlin.String, `deviceId`: kotlin.String, `base`: kotlin.ByteArray?): kotlin.String
     
     companion object
 }
@@ -2276,6 +2465,99 @@ open class CoreHandle: Disposable, AutoCloseable, CoreHandleInterface
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_method_corehandle_poll_event(
         it, _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * 备份当前状态到远端（`source` 为 `manual` 或 `auto`）。
+     */override fun `syncBackup`(`transport`: HostSyncTransport, `root`: kotlin.String, `deviceId`: kotlin.String, `source`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_method_corehandle_sync_backup(
+        it, FfiConverterTypeHostSyncTransport.lower(`transport`),FfiConverterString.lower(`root`),FfiConverterString.lower(`deviceId`),FfiConverterString.lower(`source`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * 列出远端备份。
+     */override fun `syncBackupsList`(`transport`: HostSyncTransport, `root`: kotlin.String, `deviceId`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_method_corehandle_sync_backups_list(
+        it, FfiConverterTypeHostSyncTransport.lower(`transport`),FfiConverterString.lower(`root`),FfiConverterString.lower(`deviceId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * 导出本地快照（base64 gzip）供宿主保存为文件。
+     */override fun `syncExportLocal`(`deviceId`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_method_corehandle_sync_export_local(
+        it, FfiConverterString.lower(`deviceId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * 用本地备份文件恢复。
+     */override fun `syncImportLocal`(`data`: kotlin.ByteArray): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_method_corehandle_sync_import_local(
+        it, FfiConverterByteArray.lower(`data`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * 从远端备份恢复。
+     */override fun `syncRestore`(`transport`: HostSyncTransport, `root`: kotlin.String, `deviceId`: kotlin.String, `backupId`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_method_corehandle_sync_restore(
+        it, FfiConverterTypeHostSyncTransport.lower(`transport`),FfiConverterString.lower(`root`),FfiConverterString.lower(`deviceId`),FfiConverterString.lower(`backupId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * 执行一次同步：网络交给宿主传输回调，合并与落地留在核心。
+     *
+     * 返回 JSON：成功 `{"ok":true,"merged":"<base64>",...}`，失败
+     * `{"ok":false,"error":{"code","message"}}`。`merged` 由宿主持久化为下次的 base。
+     */override fun `syncRun`(`transport`: HostSyncTransport, `root`: kotlin.String, `deviceId`: kotlin.String, `base`: kotlin.ByteArray?): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_method_corehandle_sync_run(
+        it, FfiConverterTypeHostSyncTransport.lower(`transport`),FfiConverterString.lower(`root`),FfiConverterString.lower(`deviceId`),FfiConverterOptionalByteArray.lower(`base`),_status)
 }
     }
     )
@@ -4251,6 +4533,11 @@ public interface HostPluginInvoker {
      */
     fun `detailUiJson`(`pluginId`: kotlin.String): kotlin.String?
     
+    /**
+     * 顶栏卡片数组 JSON；`null` 表示插件没有实现或调用失败。
+     */
+    fun `headerUiJson`(`pluginId`: kotlin.String): kotlin.String?
+    
     fun `collectNowJson`(`pluginId`: kotlin.String): kotlin.String
     
     /**
@@ -4394,6 +4681,21 @@ open class HostPluginInvokerImpl: Disposable, AutoCloseable, HostPluginInvoker
     }
     
 
+    
+    /**
+     * 顶栏卡片数组 JSON；`null` 表示插件没有实现或调用失败。
+     */override fun `headerUiJson`(`pluginId`: kotlin.String): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_method_hostplugininvoker_header_ui_json(
+        it, FfiConverterString.lower(`pluginId`),_status)
+}
+    }
+    )
+    }
+    
+
     override fun `collectNowJson`(`pluginId`: kotlin.String): kotlin.String {
             return FfiConverterString.lift(
     callWithPointer {
@@ -4503,7 +4805,19 @@ internal object uniffiCallbackInterfaceHostPluginInvoker {
             uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
         }
     }
-    internal object `collectNowJson`: UniffiCallbackInterfaceHostPluginInvokerMethod3 {
+    internal object `headerUiJson`: UniffiCallbackInterfaceHostPluginInvokerMethod3 {
+        override fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeHostPluginInvoker.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`headerUiJson`(
+                    FfiConverterString.lift(`pluginId`),
+                )
+            }
+            val writeReturn = { value: kotlin.String? -> uniffiOutReturn.setValue(FfiConverterOptionalString.lower(value)) }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+    internal object `collectNowJson`: UniffiCallbackInterfaceHostPluginInvokerMethod4 {
         override fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
             val uniffiObj = FfiConverterTypeHostPluginInvoker.handleMap.get(uniffiHandle)
             val makeCall = { ->
@@ -4515,7 +4829,7 @@ internal object uniffiCallbackInterfaceHostPluginInvoker {
             uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
         }
     }
-    internal object `loginJson`: UniffiCallbackInterfaceHostPluginInvokerMethod4 {
+    internal object `loginJson`: UniffiCallbackInterfaceHostPluginInvokerMethod5 {
         override fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`intent`: RustBuffer.ByValue,`valuesJson`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
             val uniffiObj = FfiConverterTypeHostPluginInvoker.handleMap.get(uniffiHandle)
             val makeCall = { ->
@@ -4529,7 +4843,7 @@ internal object uniffiCallbackInterfaceHostPluginInvoker {
             uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
         }
     }
-    internal object `logout`: UniffiCallbackInterfaceHostPluginInvokerMethod5 {
+    internal object `logout`: UniffiCallbackInterfaceHostPluginInvokerMethod6 {
         override fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
             val uniffiObj = FfiConverterTypeHostPluginInvoker.handleMap.get(uniffiHandle)
             val makeCall = { ->
@@ -4541,7 +4855,7 @@ internal object uniffiCallbackInterfaceHostPluginInvoker {
             uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
         }
     }
-    internal object `actionJson`: UniffiCallbackInterfaceHostPluginInvokerMethod6 {
+    internal object `actionJson`: UniffiCallbackInterfaceHostPluginInvokerMethod7 {
         override fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`actionId`: RustBuffer.ByValue,`value`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
             val uniffiObj = FfiConverterTypeHostPluginInvoker.handleMap.get(uniffiHandle)
             val makeCall = { ->
@@ -4555,7 +4869,7 @@ internal object uniffiCallbackInterfaceHostPluginInvoker {
             uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
         }
     }
-    internal object `submitSession`: UniffiCallbackInterfaceHostPluginInvokerMethod7 {
+    internal object `submitSession`: UniffiCallbackInterfaceHostPluginInvokerMethod8 {
         override fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,`uniffiOutReturn`: ByteByReference,uniffiCallStatus: UniffiRustCallStatus,) {
             val uniffiObj = FfiConverterTypeHostPluginInvoker.handleMap.get(uniffiHandle)
             val makeCall = { ->
@@ -4580,6 +4894,7 @@ internal object uniffiCallbackInterfaceHostPluginInvoker {
         `healthJson`,
         `authStateJson`,
         `detailUiJson`,
+        `headerUiJson`,
         `collectNowJson`,
         `loginJson`,
         `logout`,
@@ -5884,6 +6199,371 @@ public object FfiConverterTypeHostSettings: FfiConverter<HostSettings, Pointer> 
 }
 
 
+// This template implements a class for working with a Rust struct via a Pointer/Arc<T>
+// to the live Rust struct on the other side of the FFI.
+//
+// Each instance implements core operations for working with the Rust `Arc<T>` and the
+// Kotlin Pointer to work with the live Rust struct on the other side of the FFI.
+//
+// There's some subtlety here, because we have to be careful not to operate on a Rust
+// struct after it has been dropped, and because we must expose a public API for freeing
+// theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
+//
+//   * Each instance holds an opaque pointer to the underlying Rust struct.
+//     Method calls need to read this pointer from the object's state and pass it in to
+//     the Rust FFI.
+//
+//   * When an instance is no longer needed, its pointer should be passed to a
+//     special destructor function provided by the Rust FFI, which will drop the
+//     underlying Rust struct.
+//
+//   * Given an instance, calling code is expected to call the special
+//     `destroy` method in order to free it after use, either by calling it explicitly
+//     or by using a higher-level helper like the `use` method. Failing to do so risks
+//     leaking the underlying Rust struct.
+//
+//   * We can't assume that calling code will do the right thing, and must be prepared
+//     to handle Kotlin method calls executing concurrently with or even after a call to
+//     `destroy`, and to handle multiple (possibly concurrent!) calls to `destroy`.
+//
+//   * We must never allow Rust code to operate on the underlying Rust struct after
+//     the destructor has been called, and must never call the destructor more than once.
+//     Doing so may trigger memory unsafety.
+//
+//   * To mitigate many of the risks of leaking memory and use-after-free unsafety, a `Cleaner`
+//     is implemented to call the destructor when the Kotlin object becomes unreachable.
+//     This is done in a background thread. This is not a panacea, and client code should be aware that
+//      1. the thread may starve if some there are objects that have poorly performing
+//     `drop` methods or do significant work in their `drop` methods.
+//      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
+//         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
+//
+// If we try to implement this with mutual exclusion on access to the pointer, there is the
+// possibility of a race between a method call and a concurrent call to `destroy`:
+//
+//    * Thread A starts a method call, reads the value of the pointer, but is interrupted
+//      before it can pass the pointer over the FFI to Rust.
+//    * Thread B calls `destroy` and frees the underlying Rust struct.
+//    * Thread A resumes, passing the already-read pointer value to Rust and triggering
+//      a use-after-free.
+//
+// One possible solution would be to use a `ReadWriteLock`, with each method call taking
+// a read lock (and thus allowed to run concurrently) and the special `destroy` method
+// taking a write lock (and thus blocking on live method calls). However, we aim not to
+// generate methods with any hidden blocking semantics, and a `destroy` method that might
+// block if called incorrectly seems to meet that bar.
+//
+// So, we achieve our goals by giving each instance an associated `AtomicLong` counter to track
+// the number of in-flight method calls, and an `AtomicBoolean` flag to indicate whether `destroy`
+// has been called. These are updated according to the following rules:
+//
+//    * The initial value of the counter is 1, indicating a live object with no in-flight calls.
+//      The initial value for the flag is false.
+//
+//    * At the start of each method call, we atomically check the counter.
+//      If it is 0 then the underlying Rust struct has already been destroyed and the call is aborted.
+//      If it is nonzero them we atomically increment it by 1 and proceed with the method call.
+//
+//    * At the end of each method call, we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+//    * When `destroy` is called, we atomically flip the flag from false to true.
+//      If the flag was already true we silently fail.
+//      Otherwise we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+// Astute readers may observe that this all sounds very similar to the way that Rust's `Arc<T>` works,
+// and indeed it is, with the addition of a flag to guard against multiple calls to `destroy`.
+//
+// The overall effect is that the underlying Rust struct is destroyed only when `destroy` has been
+// called *and* all in-flight method calls have completed, avoiding violating any of the expectations
+// of the underlying Rust code.
+//
+// This makes a cleaner a better alternative to _not_ calling `destroy()` as
+// and when the object is finished with, but the abstraction is not perfect: if the Rust object's `drop`
+// method is slow, and/or there are many objects to cleanup, and it's on a low end Android device, then the cleaner
+// thread may be starved, and the app will leak memory.
+//
+// In this case, `destroy`ing manually may be a better solution.
+//
+// The cleaner can live side by side with the manual calling of `destroy`. In the order of responsiveness, uniffi objects
+// with Rust peers are reclaimed:
+//
+// 1. By calling the `destroy` method of the object, which calls `rustObject.free()`. If that doesn't happen:
+// 2. When the object becomes unreachable, AND the Cleaner thread gets to call `rustObject.free()`. If the thread is starved then:
+// 3. The memory is reclaimed when the process terminates.
+//
+// [1] https://stackoverflow.com/questions/24376768/can-java-finalize-an-object-when-it-is-still-in-scope/24380219
+//
+
+
+/**
+ * 宿主传输层回调。
+ *
+ * 三个方法都返回 JSON 字符串：
+ * - 成功：`{"ok":true,...}`
+ * - 失败：`{"ok":false,"kind":"network|unauthorized|protocol|...","message":"..."}`
+ *
+ * `get` 成功时还要带 `found`、`data`（标准 base64）与可选 `etag`；
+ * `put` 成功时带可选 `etag`。
+ */
+public interface HostSyncTransport {
+    
+    /**
+     * 确保远端目录存在；对象存储实现可直接返回成功。
+     */
+    fun `ensureDir`(`url`: kotlin.String): kotlin.String
+    
+    /**
+     * 读取一个远端对象；不存在返回 `ok=true,found=false`。
+     */
+    fun `get`(`url`: kotlin.String): kotlin.String
+    
+    /**
+     * 写入；`if_match` 有值时要求服务端做条件写。
+     */
+    fun `put`(`url`: kotlin.String, `body`: kotlin.ByteArray, `ifMatch`: kotlin.String?): kotlin.String
+    
+    companion object
+}
+
+/**
+ * 宿主传输层回调。
+ *
+ * 三个方法都返回 JSON 字符串：
+ * - 成功：`{"ok":true,...}`
+ * - 失败：`{"ok":false,"kind":"network|unauthorized|protocol|...","message":"..."}`
+ *
+ * `get` 成功时还要带 `found`、`data`（标准 base64）与可选 `etag`；
+ * `put` 成功时带可选 `etag`。
+ */
+open class HostSyncTransportImpl: Disposable, AutoCloseable, HostSyncTransport
+{
+
+    constructor(pointer: Pointer) {
+        this.pointer = pointer
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+    }
+
+    /**
+     * This constructor can be used to instantiate a fake object. Only used for tests. Any
+     * attempt to actually use an object constructed this way will fail as there is no
+     * connected Rust object.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    constructor(noPointer: NoPointer) {
+        this.pointer = null
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+    }
+
+    protected val pointer: Pointer?
+    protected val cleanable: UniffiCleaner.Cleanable
+
+    private val wasDestroyed = AtomicBoolean(false)
+    private val callCounter = AtomicLong(1)
+
+    override fun destroy() {
+        // Only allow a single call to this method.
+        // TODO: maybe we should log a warning if called more than once?
+        if (this.wasDestroyed.compareAndSet(false, true)) {
+            // This decrement always matches the initial count of 1 given at creation time.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable.clean()
+            }
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        this.destroy()
+    }
+
+    internal inline fun <R> callWithPointer(block: (ptr: Pointer) -> R): R {
+        // Check and increment the call counter, to keep the object alive.
+        // This needs a compare-and-set retry loop in case of concurrent updates.
+        do {
+            val c = this.callCounter.get()
+            if (c == 0L) {
+                throw IllegalStateException("${this.javaClass.simpleName} object has already been destroyed")
+            }
+            if (c == Long.MAX_VALUE) {
+                throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
+            }
+        } while (! this.callCounter.compareAndSet(c, c + 1L))
+        // Now we can safely do the method call without the pointer being freed concurrently.
+        try {
+            return block(this.uniffiClonePointer())
+        } finally {
+            // This decrement always matches the increment we performed above.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable.clean()
+            }
+        }
+    }
+
+    // Use a static inner class instead of a closure so as not to accidentally
+    // capture `this` as part of the cleanable's action.
+    private class UniffiCleanAction(private val pointer: Pointer?) : Runnable {
+        override fun run() {
+            pointer?.let { ptr ->
+                uniffiRustCall { status ->
+                    UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_free_hostsynctransport(ptr, status)
+                }
+            }
+        }
+    }
+
+    fun uniffiClonePointer(): Pointer {
+        return uniffiRustCall() { status ->
+            UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_clone_hostsynctransport(pointer!!, status)
+        }
+    }
+
+    
+    /**
+     * 确保远端目录存在；对象存储实现可直接返回成功。
+     */override fun `ensureDir`(`url`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_method_hostsynctransport_ensure_dir(
+        it, FfiConverterString.lower(`url`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * 读取一个远端对象；不存在返回 `ok=true,found=false`。
+     */override fun `get`(`url`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_method_hostsynctransport_get(
+        it, FfiConverterString.lower(`url`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * 写入；`if_match` 有值时要求服务端做条件写。
+     */override fun `put`(`url`: kotlin.String, `body`: kotlin.ByteArray, `ifMatch`: kotlin.String?): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_method_hostsynctransport_put(
+        it, FfiConverterString.lower(`url`),FfiConverterByteArray.lower(`body`),FfiConverterOptionalString.lower(`ifMatch`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+
+    
+    
+    companion object
+    
+}
+
+
+// Put the implementation in an object so we don't pollute the top-level namespace
+internal object uniffiCallbackInterfaceHostSyncTransport {
+    internal object `ensureDir`: UniffiCallbackInterfaceHostSyncTransportMethod0 {
+        override fun callback(`uniffiHandle`: Long,`url`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeHostSyncTransport.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`ensureDir`(
+                    FfiConverterString.lift(`url`),
+                )
+            }
+            val writeReturn = { value: kotlin.String -> uniffiOutReturn.setValue(FfiConverterString.lower(value)) }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+    internal object `get`: UniffiCallbackInterfaceHostSyncTransportMethod1 {
+        override fun callback(`uniffiHandle`: Long,`url`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeHostSyncTransport.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`get`(
+                    FfiConverterString.lift(`url`),
+                )
+            }
+            val writeReturn = { value: kotlin.String -> uniffiOutReturn.setValue(FfiConverterString.lower(value)) }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+    internal object `put`: UniffiCallbackInterfaceHostSyncTransportMethod2 {
+        override fun callback(`uniffiHandle`: Long,`url`: RustBuffer.ByValue,`body`: RustBuffer.ByValue,`ifMatch`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeHostSyncTransport.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`put`(
+                    FfiConverterString.lift(`url`),
+                    FfiConverterByteArray.lift(`body`),
+                    FfiConverterOptionalString.lift(`ifMatch`),
+                )
+            }
+            val writeReturn = { value: kotlin.String -> uniffiOutReturn.setValue(FfiConverterString.lower(value)) }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+
+    internal object uniffiFree: UniffiCallbackInterfaceFree {
+        override fun callback(handle: Long) {
+            FfiConverterTypeHostSyncTransport.handleMap.remove(handle)
+        }
+    }
+
+    internal var vtable = UniffiVTableCallbackInterfaceHostSyncTransport.UniffiByValue(
+        `ensureDir`,
+        `get`,
+        `put`,
+        uniffiFree,
+    )
+
+    // Registers the foreign callback with the Rust side.
+    // This method is generated for each callback interface.
+    internal fun register(lib: UniffiLib) {
+        lib.uniffi_lifeboard_core_fn_init_callback_vtable_hostsynctransport(vtable)
+    }
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeHostSyncTransport: FfiConverter<HostSyncTransport, Pointer> {
+    internal val handleMap = UniffiHandleMap<HostSyncTransport>()
+
+    override fun lower(value: HostSyncTransport): Pointer {
+        return Pointer(handleMap.insert(value))
+    }
+
+    override fun lift(value: Pointer): HostSyncTransport {
+        return HostSyncTransportImpl(value)
+    }
+
+    override fun read(buf: ByteBuffer): HostSyncTransport {
+        // The Rust code always writes pointers as 8 bytes, and will
+        // fail to compile if they don't fit.
+        return lift(Pointer(buf.getLong()))
+    }
+
+    override fun allocationSize(value: HostSyncTransport) = 8UL
+
+    override fun write(value: HostSyncTransport, buf: ByteBuffer) {
+        // The Rust code always expects pointers written as 8 bytes,
+        // and will fail to compile if they don't fit.
+        buf.putLong(Pointer.nativeValue(lower(value)))
+    }
+}
+
+
 
 /**
  * 打开核心所需的宿主信息。
@@ -6054,6 +6734,38 @@ public object FfiConverterOptionalString: FfiConverterRustBuffer<kotlin.String?>
         } else {
             buf.put(1)
             FfiConverterString.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalByteArray: FfiConverterRustBuffer<kotlin.ByteArray?> {
+    override fun read(buf: ByteBuffer): kotlin.ByteArray? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterByteArray.read(buf)
+    }
+
+    override fun allocationSize(value: kotlin.ByteArray?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterByteArray.allocationSize(value)
+        }
+    }
+
+    override fun write(value: kotlin.ByteArray?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterByteArray.write(value, buf)
         }
     }
 }

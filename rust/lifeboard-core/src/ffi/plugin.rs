@@ -44,6 +44,8 @@ pub trait HostPluginInvoker: Send + Sync {
     fn auth_state_json(&self, plugin_id: String) -> Option<String>;
     /// 节点树 JSON；`null` 表示插件没有自定义界面。
     fn detail_ui_json(&self, plugin_id: String) -> Option<String>;
+    /// 顶栏卡片数组 JSON；`null` 表示插件没有实现或调用失败。
+    fn header_ui_json(&self, plugin_id: String) -> Option<String>;
     fn collect_now_json(&self, plugin_id: String) -> String;
     /// `values_json` 是字段名 → 值的 JSON 对象。
     fn login_json(&self, plugin_id: String, intent: String, values_json: String) -> String;
@@ -144,6 +146,10 @@ impl PluginInvoker for PluginInvokerAdapter {
 
     fn detail_ui(&self, plugin_id: &str) -> Option<serde_json::Value> {
         json::parse_optional_value(self.0.detail_ui_json(plugin_id.to_string()))
+    }
+
+    fn header_ui(&self, plugin_id: &str) -> Option<serde_json::Value> {
+        json::parse_optional_value(self.0.header_ui_json(plugin_id.to_string()))
     }
 
     fn collect_now(&self, plugin_id: &str) -> CollectOutcome {

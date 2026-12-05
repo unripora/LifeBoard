@@ -1144,6 +1144,10 @@ class JsPluginLoader(
                 pluginIdProvider = { manifest.id },
                 notifierProvider = notifierProvider,
                 barcodeProvider = barcodeProvider,
+                // 扫码要等用户，必须走挂起 Promise；同步等待会被同步预算判成死循环
+                hostAsyncRunner = { block ->
+                    runtime.hostAsync(block) { json -> json }
+                },
             )
             // WebSocket 桥同样只持有 runtime：OkHttp 回调在别的线程，
             // 帧统一投回插件专用线程再落地 Promise

@@ -151,7 +151,7 @@ mod tests {
     fn write_metric(db: &Db, source: &str, bucket: &str, value: f64) {
         db.with_writer(|conn| {
             conn.execute(
-                "INSERT OR REPLACE INTO metric(sourceType,date,bucket,value) VALUES (?,?,?,?)",
+                "INSERT OR REPLACE INTO metric(sourceType,date,bucket,value,updatedAt) VALUES (?,?,?,?,CAST(strftime('%s','now') AS INTEGER) * 1000)",
                 rusqlite::params![source, today(), bucket, value],
             )
             .map_err(|error| error.to_string())?;

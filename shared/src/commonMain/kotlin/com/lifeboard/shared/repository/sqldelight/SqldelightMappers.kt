@@ -132,6 +132,7 @@ object SqldelightMappers {
         doneRemindLevel = doneRemindLevel.code.toLong(),
         doneToastEnabled = if (doneToastEnabled) 1L else 0L,
         windowOffsetMinutes = windowOffsetMinutes.toLong(),
+        updatedAt = 0L,
     )
 
     // ---- 每日记录 ----
@@ -152,6 +153,7 @@ object SqldelightMappers {
         completed = if (completed) 1L else 0L,
         score = score,
         origin = origin,
+        updatedAt = 0L,
     )
 
     // ---- 连击 ----
@@ -256,6 +258,7 @@ object SqldelightMappers {
         order = order.toLong(),
         isBuiltin = if (isBuiltin) 1L else 0L,
         enabled = if (enabled) 1L else 0L,
+        updatedAt = 0L,
     )
 
     fun Dashboard_card.toModel(): DashboardCard = DashboardCard(
@@ -278,6 +281,7 @@ object SqldelightMappers {
         tabId = tabId,
         configJson = configJson,
         enabled = if (enabled) 1L else 0L,
+        updatedAt = 0L,
     )
 
     // ---- 规则与自建源 ----
@@ -324,6 +328,7 @@ object SqldelightMappers {
         weekdayMask = weekdayMask,
         anchorDay = anchorDay.toLong(),
         anchorMonth = anchorMonth.toLong(),
+        updatedAt = 0L,
     )
 
     fun Custom_source.toModel(): CustomSourceRecord = CustomSourceRecord(

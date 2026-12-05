@@ -305,14 +305,14 @@ class MigrationDataPreservationTest {
 
         driver.execute(
             null,
-            "INSERT INTO dashboard_tab (tabId, name, `order`, isBuiltin, enabled) " +
-                "VALUES ('t', '测试', 0, 0, 1)",
+            "INSERT INTO dashboard_tab (tabId, name, `order`, isBuiltin, enabled, updatedAt) " +
+                "VALUES ('t', '测试', 0, 0, 1, 0)",
             0,
         )
         driver.execute(
             null,
-            "INSERT INTO dashboard_card (cardId, type, sourceKey, metricKey, `order`, tabId, configJson, enabled) " +
-                "VALUES ('c', 'METRIC', 'STEPS', 'STEPS', 0, 't', NULL, 1)",
+            "INSERT INTO dashboard_card (cardId, type, sourceKey, metricKey, `order`, tabId, configJson, enabled, updatedAt) " +
+                "VALUES ('c', 'METRIC', 'STEPS', 'STEPS', 0, 't', NULL, 1, 0)",
             0,
         )
         driver.execute(null, "DELETE FROM dashboard_tab WHERE tabId = 't'", 0)

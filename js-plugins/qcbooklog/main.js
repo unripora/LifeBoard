@@ -369,7 +369,9 @@ async function scanAndAdd(cfg) {
 
   let code = null;
   try {
-    code = ctx.barcode.scan(false);
+    // 扫码要等用户对准条码，宿主侧是异步 Promise，必须 await；
+    // 直接赋值会拿到挂起标记而不是条码
+    code = await ctx.barcode.scan(false);
   } catch (error) {
     return { type: 'showMessage', text: '扫码失败：' + describe(error) };
   }
@@ -421,6 +423,35 @@ async function deleteBook(cfg, value) {
   }
   await api(cfg, '/api/books/' + id, { method: 'DELETE' });
   return await refreshUi();
+}
+
+// ---------- 顶栏 / 通知卡片 ----------
+
+/**
+ * 桌面顶栏与 Android 常驻通知共用的小卡片。
+ *
+ * 只查一次书籍总数；失败或未配置时返回空数组，让宿主显示兜底内容。
+ */
+export async function headerUi() {
+  const cfg = loadConfig();
+  if (!cfg) return [];
+  try {
+    const res = await api(cfg, '/api/books/count');
+    const count = Number(res && res.count) || 0;
+    return [
+      {
+        id: 'book-count',
+        title: '藏书数量',
+        icon: 'book',
+        value: String(count),
+        caption: '本',
+        tone: 'DEFAULT',
+      },
+    ];
+  } catch (error) {
+    ctx.log.w('qcbooklog: 读取顶栏卡片失败 ' + describe(error));
+    return [];
+  }
 }
 
 // ---------- 生命周期 ----------

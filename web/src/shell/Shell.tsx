@@ -5,11 +5,15 @@ import {
   type CSSProperties,
   type PointerEvent as ReactPointerEvent,
 } from 'react'
+import { isTauri } from '@tauri-apps/api/core'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { bridge } from '../bridge'
+import { Icon, IconRefView } from '../components/Icon'
+import { useChrome } from '../store/chrome'
 import { enabledTabs, tabPath, usePanels } from '../store/panels'
 import { TabManagerDialog } from './TabManagerDialog'
 import { TaskIndicator } from './TaskIndicator'
+import { TopBar, type ShellPlatform } from './TopBar'
 
 /** 侧栏宽度偏好（U5）：存字符串到 settings，与其它设置项同一落库点 */
 const NAV_WIDTH_KEY = 'web.nav.width'
@@ -19,13 +23,47 @@ const NAV_MIN = 140
 const NAV_MAX = 320
 
 /**
+ * 运行平台。
+ *
+ * - Tauri：桌面，渲染自绘顶栏与窗口按钮；
+ * - 安卓：不渲染顶栏，页签条在顶部，卡片走常驻通知；
+ * - 浏览器 / Docker 等 Web 宿主：不渲染顶栏，header 与窗口外框由宿主自己绘制。
+ */
+function detectPlatform(): ShellPlatform {
+  if (isTauri()) return 'desktop'
+  const native = (window as Window & { lifeboardNative?: unknown }).lifeboardNative
+  return native != null ? 'android' : 'web'
+}
+
+/** 当前运行平台：页面布局（如面板单列判定）也要用，导出供其它页面读取 */
+export const PLATFORM: ShellPlatform = detectPlatform()
+
+/** 内置页签的默认图标；用户页签没有图标时回退首字 */
+function defaultTabIcon(route: string | null): string | null {
+  switch (route) {
+    case 'panel':
+    case 'rules':
+    case 'trend':
+    case 'metrics':
+    case 'remind':
+    case 'notice':
+    case 'plugin':
+    case 'debug':
+    case 'settings':
+      return `builtin:${route}`
+    default:
+      return null
+  }
+}
+
+/**
  * 页签壳（M4）。
  *
  * 导航完全由 `panel.list` 驱动：库里启用了哪些页签，就显示哪些入口。
  * 宽屏（≥840px）用左侧竖栏，窄屏用底部横栏——与 Compose 版
  * `DashboardHost` 的断点一致，避免两端行为分叉。
  *
- * 页签增删改走 `panel.tab.*` 桥方法（M5a），入口在导航末尾的「＋ 页签」。
+ * 页签增删改走 `panel.tab.*` 桥方法（M5a），入口在导航末尾的「＋ 页签」按钮。
  */
 export function Shell() {
   const data = usePanels((s) => s.data)
@@ -35,6 +73,10 @@ export function Shell() {
   const [managerOpen, setManagerOpen] = useState(false)
   const [navWidth, setNavWidth] = useState(NAV_DEFAULT)
   const [navCollapsed, setNavCollapsed] = useState(false)
+  const [appIcon, setAppIcon] = useState<string | null>(null)
+  const [appIconBroken, setAppIconBroken] = useState(false)
+  const tabIcons = useChrome((state) => state.tabIcons)
+  const loadChrome = useChrome((state) => state.load)
   const navResize = useRef<{ startX: number; base: number } | null>(null)
   const navigate = useNavigate()
   const location = useLocation()
@@ -42,6 +84,24 @@ export function Shell() {
   useEffect(() => {
     void load()
   }, [load])
+
+  useEffect(() => {
+    void loadChrome()
+  }, [loadChrome])
+
+  // 侧栏品牌图标：取不到或加载失败时回退内置 Logo
+  useEffect(() => {
+    let cancelled = false
+    void bridge
+      .call('app.icon', undefined)
+      .then((result) => {
+        if (!cancelled) setAppIcon(result.dataUri)
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   // 侧栏偏好（U5）：读不到就用默认值，不影响其它入口
   useEffect(() => {
@@ -148,95 +208,121 @@ export function Shell() {
     <div
       className="lb-shell"
       data-nav-collapsed={navCollapsed ? 'true' : 'false'}
+      data-platform={PLATFORM}
       style={{ '--nav-width': `${navWidth}px` } as CSSProperties}
     >
-      <nav className="lb-nav" aria-label="页签">
-        <div className="lb-brand" title="LifeBoard">
-          <span className="lb-brand-full">LifeBoard</span>
-          <span className="lb-brand-short">LB</span>
-        </div>
+      <TopBar platform={PLATFORM} />
 
-        <div className="lb-navlist">
-          {tabs.map((tab) => (
-            <NavItem key={tab.tabId} to={tabPath(tab)} label={tab.name} />
-          ))}
+      <div className="lb-body">
+        <nav className="lb-nav" aria-label="页签">
+          <div className="lb-brand" title="LifeBoard">
+            <span className="lb-brand-mark" aria-hidden="true">
+              {appIcon && !appIconBroken ? (
+                <img src={appIcon} alt="" onError={() => setAppIconBroken(true)} />
+              ) : (
+                <Icon name="logo" size={22} />
+              )}
+            </span>
+            <span className="lb-brand-full">LifeBoard</span>
+          </div>
 
-          {!ready && (
-            <>
-              <span className="lb-navitem lb-navitem-muted">面板</span>
-              <span className="lb-navitem lb-navitem-muted">插件</span>
-              <span className="lb-navitem lb-navitem-muted">设置</span>
-            </>
-          )}
+          <div className="lb-navlist">
+            {tabs.map((tab) => (
+              <NavItem
+                key={tab.tabId}
+                to={tabPath(tab)}
+                label={tab.name}
+                icon={tabIcons[tab.tabId] ?? defaultTabIcon(tab.route)}
+              />
+            ))}
 
-          {fallback && (
-            <>
-              <NavItem to="/panel/builtin_panel" label="面板" />
-              <NavItem to="/plugins" label="插件" />
-              <NavItem to="/settings" label="设置" />
-            </>
-          )}
+            {!ready && (
+              <>
+                <span className="lb-navitem lb-navitem-muted">面板</span>
+                <span className="lb-navitem lb-navitem-muted">插件</span>
+                <span className="lb-navitem lb-navitem-muted">设置</span>
+              </>
+            )}
 
-          {error && (
-            <button
-              className="lb-navitem lb-navitem-error"
-              onClick={() => void load()}
-              title={error}
-            >
-              读取页签失败，点击重试
-            </button>
-          )}
+            {fallback && (
+              <>
+                <NavItem to="/panel/builtin_panel" label="面板" icon="builtin:panel" />
+                <NavItem to="/plugins" label="插件" icon="builtin:plugin" />
+                <NavItem to="/settings" label="设置" icon="builtin:settings" />
+              </>
+            )}
 
-          {ready && !error && (
-            <button
-              className="lb-navitem lb-navitem-action"
-              onClick={() => setManagerOpen(true)}
-              title="新建、改名、排序或隐藏页签"
-            >
-              ＋ 页签
-            </button>
-          )}
-        </div>
+            {error && (
+              <button
+                className="lb-navitem lb-navitem-error"
+                onClick={() => void load()}
+                title={error}
+              >
+                <Icon name="debug" size={18} className="lb-nav-icon" />
+                <span className="lb-nav-label">读取页签失败，点击重试</span>
+              </button>
+            )}
 
-        {/* 任务指示环（S1）：位置与 Compose 桌面壳一致，放在页签行右端 */}
-        <div className="lb-navactions">
-          <TaskIndicator />
-        </div>
+            {ready && !error && (
+              <button
+                className="lb-navitem lb-navitem-action"
+                onClick={() => setManagerOpen(true)}
+                title="新建、改名、排序或隐藏页签"
+              >
+                <Icon name="plus" size={18} className="lb-nav-icon" />
+                <span className="lb-nav-label">页签</span>
+              </button>
+            )}
+          </div>
 
-        <button
-          className="lb-nav-toggle"
-          onClick={toggleNavCollapsed}
-          title={navCollapsed ? '展开侧栏' : '收起侧栏'}
-          aria-label={navCollapsed ? '展开侧栏' : '收起侧栏'}
-        >
-          {navCollapsed ? '»' : '«'}
-        </button>
+          {/* 任务指示环（S1）：位置与 Compose 桌面壳一致，放在页签行右端 */}
+          <div className="lb-navactions">
+            <TaskIndicator />
+          </div>
 
-        {!bridge.isNative() && <span className="lb-badge">浏览器调试模式</span>}
+          <button
+            className="lb-nav-toggle"
+            onClick={toggleNavCollapsed}
+            title={navCollapsed ? '展开侧栏' : '收起侧栏'}
+            aria-label={navCollapsed ? '展开侧栏' : '收起侧栏'}
+          >
+            {navCollapsed ? '»' : '«'}
+          </button>
 
-        {/* 拖拽条只用于宽屏竖栏，窄屏由 CSS 隐藏 */}
-        <div
-          className="lb-nav-resizer"
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="拖动调整侧栏宽度"
-          onPointerDown={startNavResize}
-          onPointerMove={moveNavResize}
-          onPointerUp={endNavResize}
-          onPointerCancel={endNavResize}
-        />
-      </nav>
+          {!bridge.isNative() && <span className="lb-badge">浏览器调试模式</span>}
 
-      <main className="lb-content">
-        <Outlet />
-      </main>
+          {/* 拖拽条只用于宽屏竖栏，窄屏由 CSS 隐藏 */}
+          <div
+            className="lb-nav-resizer"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="拖动调整侧栏宽度"
+            onPointerDown={startNavResize}
+            onPointerMove={moveNavResize}
+            onPointerUp={endNavResize}
+            onPointerCancel={endNavResize}
+          />
+        </nav>
+
+        <main className="lb-content">
+          <Outlet />
+        </main>
+      </div>
 
       {managerOpen && <TabManagerDialog onClose={() => setManagerOpen(false)} />}
     </div>
   )
 }
 
-function NavItem({ to, label }: { to: string; label: string }) {
+function NavItem({
+  to,
+  label,
+  icon,
+}: {
+  to: string
+  label: string
+  icon?: string | null
+}) {
   return (
     <NavLink
       to={to}
@@ -244,10 +330,15 @@ function NavItem({ to, label }: { to: string; label: string }) {
       title={label}
       className={({ isActive }) => (isActive ? 'lb-navitem lb-navitem-active' : 'lb-navitem')}
     >
+      {icon ? (
+        <IconRefView value={icon} size={18} className="lb-nav-icon" />
+      ) : null}
       <span className="lb-nav-label">{label}</span>
-      <span className="lb-nav-initial" aria-hidden="true">
-        {label.slice(0, 1)}
-      </span>
+      {!icon && (
+        <span className="lb-nav-initial" aria-hidden="true">
+          {label.slice(0, 1)}
+        </span>
+      )}
     </NavLink>
   )
 }

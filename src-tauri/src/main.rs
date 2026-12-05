@@ -6,6 +6,7 @@ mod core_host;
 mod platform;
 mod plugins;
 mod proxy_host;
+mod sync;
 
 use std::io::Write;
 use tauri::menu::{Menu, MenuItem};
@@ -48,7 +49,19 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             show_main(app);
         }))
-        .plugin(tauri_plugin_window_state::Builder::default().build())
+        // 位置/尺寸照常记忆，但不要把 decorations 一起恢复：
+        // 旧的系统标题栏状态会把自绘顶栏重新盖住。
+        // 可见性也不恢复：上次「隐藏到托盘」后退出，若记住 visible=false，
+        // 下次启动窗口会直接不出现（进程在、界面没影），只能靠托盘菜单找回。
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_state_flags(
+                    tauri_plugin_window_state::StateFlags::all()
+                        - tauri_plugin_window_state::StateFlags::DECORATIONS
+                        - tauri_plugin_window_state::StateFlags::VISIBLE,
+                )
+                .build(),
+        )
         .plugin(tauri_plugin_dialog::init())
         .manage(core_host::HostState::default())
         .invoke_handler(tauri::generate_handler![
@@ -221,6 +234,8 @@ fn create_main_window(app: &tauri::App) {
     }
     match tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App("index.html".into()))
         .title("LifeBoard")
+        // 标题栏由前端自绘：去掉系统装饰，窗口按钮与拖拽区都在 Web 顶栏里
+        .decorations(false)
         .inner_size(1280.0, 800.0)
         .min_inner_size(960.0, 640.0)
         .data_directory(data_dir)

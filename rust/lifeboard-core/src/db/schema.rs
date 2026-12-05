@@ -18,6 +18,7 @@ const STRUCTURE_FILES: &[&str] = &[
     include_str!("../../../../shared/src/commonMain/sqldelight/com/lifeboard/shared/db/Notice.sq"),
     include_str!("../../../../shared/src/commonMain/sqldelight/com/lifeboard/shared/db/Plugin.sq"),
     include_str!("../../../../shared/src/commonMain/sqldelight/com/lifeboard/shared/db/Remote.sq"),
+    include_str!("../../../../shared/src/commonMain/sqldelight/com/lifeboard/shared/db/Sync.sq"),
     include_str!("../../../../shared/src/commonMain/sqldelight/com/lifeboard/shared/db/Task.sq"),
 ];
 
@@ -42,6 +43,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../../../shared/src/commonMain/sqldelight/com/lifeboard/shared/db/migrations/17.sqm"),
     include_str!("../../../../shared/src/commonMain/sqldelight/com/lifeboard/shared/db/migrations/18.sqm"),
     include_str!("../../../../shared/src/commonMain/sqldelight/com/lifeboard/shared/db/migrations/19.sqm"),
+    include_str!("../../../../shared/src/commonMain/sqldelight/com/lifeboard/shared/db/migrations/20.sqm"),
 ];
 
 /// 当前结构的建表语句（仅供新库初始化）。
@@ -113,10 +115,11 @@ mod tests {
 
     #[test]
     fn 迁移编号与版本一一对应() {
-        assert_eq!(MIGRATIONS.len(), 19);
+        assert_eq!(MIGRATIONS.len(), 20);
         assert!(migration_sql(19).unwrap().contains("remote_profile"));
+        assert!(migration_sql(20).unwrap().contains("sync_uid"));
         assert!(migration_sql(1).unwrap().contains("raw_notification"));
-        assert!(migration_sql(20).is_none());
+        assert!(migration_sql(21).is_none());
         assert!(migration_sql(0).is_none());
     }
 }

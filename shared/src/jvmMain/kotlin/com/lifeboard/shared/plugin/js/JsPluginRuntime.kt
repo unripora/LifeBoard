@@ -9,6 +9,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 
@@ -43,6 +44,20 @@ class JsPluginRuntime private constructor(
     /** 用 SupervisorJob：单次调用失败不应该让整个插件的调度器失效。 */
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
 
+    /**
+     * 宿主边车线程池。
+     *
+     * 给「等外部事件」的宿主操作（扫码等用户、权限弹窗）用：这类等待不能挂在
+     * [dispatcher] 上，否则 QuickJS 的专用线程被占住，JS 调用、卸载、扫描全部排队。
+     * 只做一次挂起点，拿到结果后由 [resolveAndDrain] 投回专用线程。
+     */
+    private val sidecar = Executors.newCachedThreadPool { r ->
+        Thread(r, "js-plugin-$pluginId-sidecar").apply { isDaemon = true }
+    }
+
+    /** 边车线程池对应的协程调度器，见 [hostAsync] */
+    private val sidecarScope = CoroutineScope(SupervisorJob() + sidecar.asCoroutineDispatcher())
+
     /** 运行时本身；只在 [dispatcher] 线程上访问。 */
     private var runtime: JsRuntime? = null
 
@@ -61,6 +76,9 @@ class JsPluginRuntime private constructor(
 
     /** 单段同步预算超限次数；连续超限用于停用插件 */
     private val syncBudgetExceeded = java.util.concurrent.atomic.AtomicInteger(0)
+
+    /** 宿主异步 token 序号：保证同一插件内多次扫码不撞 token */
+    private val hostAsyncSeq = AtomicLong(0)
 
     /**
      * 当前这次调用里「已经交给宿主、还没回结果」的异步 token。
@@ -215,6 +233,39 @@ class JsPluginRuntime private constructor(
 
     /** 最近一次实质推进（Promise 落地）的时间戳，供无活动超时判定 */
     fun lastActivityAt(): Long = lastActivityAt
+
+    /**
+     * 用一个宿主异步实现完成一次挂起调用。
+     *
+     * 语义与 `ctx.http.*` 一致：**立刻**返回 `<pending:token>`，让 JS 拿到
+     * 挂起的 Promise 并让出专用线程；实现完成后自动用 [resolveAndDrain] 落地。
+     * token 由本方法按插件 id + 自增序号生成，调用方不需要关心唯一性。
+     *
+     * @param block 在边车线程上运行、不碰 [JsRuntime] 的宿主操作
+     * @param settle 成功值的 JSON 编码
+     * @return 交给 JS 的 `<pending:token>` 标记
+     */
+    fun <T> hostAsync(
+        block: suspend () -> T,
+        settle: (T) -> String,
+    ): String {
+        val token = "host#$pluginId#${hostAsyncSeq.incrementAndGet()}"
+        // 登记在预算账本里：等待用户操作期间没有任何 Promise 落地，
+        // 不登记就会被上层当成同步空转
+        synchronized(callPendingTokens) { callPendingTokens += token }
+        // 不用 CompletableDeferred 的回调：deferred 回调跑在调度线程上，
+        // 而落地必须回专用线程，用显式 launch + try/catch 更直白
+        sidecarScope.launch {
+            val result = runCatching { block() }
+            result.fold(
+                onSuccess = { value -> resolveAndDrain(token, settle(value)) },
+                onFailure = { error ->
+                    resolveAndDrain(token, error = error.message ?: "宿主操作失败")
+                },
+            )
+        }
+        return HostFunctionDispatcher.pending(token)
+    }
 
     /**
      * 设置常驻泵每轮推进前的钩子。
@@ -418,6 +469,8 @@ class JsPluginRuntime private constructor(
             }.get(CLOSE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         }
         scope.cancel()
+        sidecarScope.cancel()
+        sidecar.shutdownNow()
         executor.shutdownNow()
     }
 

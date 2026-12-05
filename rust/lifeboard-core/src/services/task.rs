@@ -340,7 +340,7 @@ mod tests {
         // 当日已有采集值时拒绝
         db.with_writer(|conn| {
             conn.execute(
-                "INSERT INTO metric(sourceType,date,bucket,value) VALUES ('MANUAL',?,'FLAG',2.0)",
+                "INSERT INTO metric(sourceType,date,bucket,value,updatedAt) VALUES ('MANUAL',?,'FLAG',2.0,0)",
                 [today()],
             )
             .map_err(|error| error.to_string())?;
@@ -361,7 +361,7 @@ mod tests {
         let id = service.save(&draft()).unwrap();
         db.with_writer(|conn| {
             conn.execute(
-                "INSERT INTO metric(sourceType,date,bucket,value) VALUES ('MANUAL',?,'FLAG',1.0)",
+                "INSERT INTO metric(sourceType,date,bucket,value,updatedAt) VALUES ('MANUAL',?,'FLAG',1.0,0)",
                 [today()],
             )
             .map_err(|error| error.to_string())?;
@@ -400,7 +400,7 @@ mod tests {
         let db = fixture();
         db.with_writer(|conn| {
             conn.execute(
-                "INSERT INTO custom_source(displayName,bucket,createdAt) VALUES ('喝水','COUNT',0)",
+                "INSERT INTO custom_source(displayName,bucket,createdAt,updatedAt) VALUES ('喝水','COUNT',0,0)",
                 [],
             )
             .map_err(|error| error.to_string())?;
@@ -424,8 +424,9 @@ mod tests {
                 conn.execute(
                     "INSERT INTO capture_rule(packageName,sourceName,bucketName,includeKeywords,\
                      excludeKeywords,timeRegex,windowStartMinute,windowEndMinute,dailyOnce,enabled,\
-                     createdAt,windows,startDate,endDate,repeatType,weekdayMask,anchorDay,anchorMonth) \
-                     VALUES (?,'MANUAL','FLAG','a,b','c','',0,1440,1,?,0,'0-1440','','','DAILY','',1,1)",
+                     createdAt,windows,startDate,endDate,repeatType,weekdayMask,anchorDay,anchorMonth,\
+                     updatedAt) \
+                     VALUES (?,'MANUAL','FLAG','a,b','c','',0,1440,1,?,0,'0-1440','','','DAILY','',1,1,0)",
                     rusqlite::params![pkg, enabled],
                 )
                 .map_err(|error| error.to_string())?;

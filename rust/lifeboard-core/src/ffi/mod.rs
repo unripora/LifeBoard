@@ -19,6 +19,7 @@
 pub mod callbacks;
 pub mod plugin;
 pub mod plugin_json;
+pub mod sync;
 
 use crate::bridge::methods::register_all;
 use crate::bridge::Dispatcher;
@@ -223,6 +224,62 @@ impl CoreHandle {
             },
         };
         self.dispatcher.dispatch(&method, params.as_ref()).to_string()
+    }
+
+    /// 执行一次同步：网络交给宿主传输回调，合并与落地留在核心。
+    ///
+    /// 返回 JSON：成功 `{"ok":true,"merged":"<base64>",...}`，失败
+    /// `{"ok":false,"error":{"code","message"}}`。`merged` 由宿主持久化为下次的 base。
+    pub fn sync_run(
+        &self,
+        transport: Arc<dyn sync::HostSyncTransport>,
+        root: String,
+        device_id: String,
+        base: Option<Vec<u8>>,
+    ) -> String {
+        sync::run_sync_ffi(&self._services, transport, root, device_id, base)
+    }
+
+    /// 备份当前状态到远端（`source` 为 `manual` 或 `auto`）。
+    pub fn sync_backup(
+        &self,
+        transport: Arc<dyn sync::HostSyncTransport>,
+        root: String,
+        device_id: String,
+        source: String,
+    ) -> String {
+        sync::backup_ffi(&self._services, transport, root, device_id, source)
+    }
+
+    /// 列出远端备份。
+    pub fn sync_backups_list(
+        &self,
+        transport: Arc<dyn sync::HostSyncTransport>,
+        root: String,
+        device_id: String,
+    ) -> String {
+        sync::list_backups_ffi(transport, root, device_id)
+    }
+
+    /// 从远端备份恢复。
+    pub fn sync_restore(
+        &self,
+        transport: Arc<dyn sync::HostSyncTransport>,
+        root: String,
+        device_id: String,
+        backup_id: String,
+    ) -> String {
+        sync::restore_backup_ffi(&self._services, transport, root, device_id, backup_id)
+    }
+
+    /// 导出本地快照（base64 gzip）供宿主保存为文件。
+    pub fn sync_export_local(&self, device_id: String) -> String {
+        sync::export_local_ffi(&self._services, device_id)
+    }
+
+    /// 用本地备份文件恢复。
+    pub fn sync_import_local(&self, data: Vec<u8>) -> String {
+        sync::import_local_ffi(&self._services, data)
     }
 
     pub fn core_version(&self) -> String {
@@ -506,6 +563,9 @@ mod tests {
             Some(r#"{"state":"LOGGED_OUT"}"#.to_string())
         }
         fn detail_ui_json(&self, _plugin_id: String) -> Option<String> {
+            None
+        }
+        fn header_ui_json(&self, _plugin_id: String) -> Option<String> {
             None
         }
         fn collect_now_json(&self, _plugin_id: String) -> String {

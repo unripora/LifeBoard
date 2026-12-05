@@ -185,6 +185,10 @@ pub trait PluginInvoker: Send + Sync {
     fn auth_state(&self, plugin_id: &str) -> Option<AuthState>;
     /// 插件详情节点树；无实现或调用失败返回 `None`。
     fn detail_ui(&self, plugin_id: &str) -> Option<Value>;
+    /// 插件顶栏卡片（`headerUi()`）；未实现或调用失败返回 `None`。
+    fn header_ui(&self, _plugin_id: &str) -> Option<Value> {
+        None
+    }
     fn collect_now(&self, plugin_id: &str) -> CollectOutcome;
     /// 按指定日期采集一天。
     ///

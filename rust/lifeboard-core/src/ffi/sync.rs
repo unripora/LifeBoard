@@ -1,0 +1,389 @@
+//! 同步编排的 FFI 边界（M3 Android）。
+//!
+//! 核心的 `services::sync` 只定义「怎么搬字节」，具体网络由宿主实现
+//! [`HostSyncTransport`] 后注入：Android 用 OkHttp，桌面用 reqwest。
+//! 合并、落地与设备列表条件写仍全部留在核心，两端共用同一套逻辑。
+//!
+//! ## 为什么回调走 JSON 信封
+//!
+//! 与 [`super::plugin`] 一致：FFI 侧只承认按值类型，若把
+//! [`TransportError`] 的五个分支逐个镜像成 UniFFI 枚举，会多出一组
+//! 只为绑定存在的类型。这里统一用 `{"ok":...}` 信封，Kotlin 侧照常
+//! 把 HTTP 状态翻成语义化 `kind`，适配器再转回核心枚举。
+
+use crate::services::sync::{
+    backup_now, decode_snapshot, encode_snapshot, export_local, import_local, list_backups,
+    restore_backup, run_sync, RemoteObject, SyncTransport, TransportError,
+};
+use crate::services::AppServices;
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
+use serde_json::{json, Value};
+use std::sync::Arc;
+
+/// 宿主传输层回调。
+///
+/// 三个方法都返回 JSON 字符串：
+/// - 成功：`{"ok":true,...}`
+/// - 失败：`{"ok":false,"kind":"network|unauthorized|protocol|...","message":"..."}`
+///
+/// `get` 成功时还要带 `found`、`data`（标准 base64）与可选 `etag`；
+/// `put` 成功时带可选 `etag`。
+#[uniffi::export(with_foreign)]
+pub trait HostSyncTransport: Send + Sync {
+    /// 确保远端目录存在；对象存储实现可直接返回成功。
+    fn ensure_dir(&self, url: String) -> String;
+
+    /// 读取一个远端对象；不存在返回 `ok=true,found=false`。
+    fn get(&self, url: String) -> String;
+
+    /// 写入；`if_match` 有值时要求服务端做条件写。
+    fn put(&self, url: String, body: Vec<u8>, if_match: Option<String>) -> String;
+}
+
+/// 把 FFI 传输契约接到核心 [`SyncTransport`]。
+pub(crate) struct SyncTransportAdapter(pub Arc<dyn HostSyncTransport>);
+
+impl SyncTransport for SyncTransportAdapter {
+    fn ensure_dir(&self, url: &str) -> Result<(), TransportError> {
+        parse_envelope(&self.0.ensure_dir(url.to_string())).map(|_| ())
+    }
+
+    fn get(&self, url: &str) -> Result<Option<RemoteObject>, TransportError> {
+        let value = parse_envelope(&self.0.get(url.to_string()))?;
+        if !value.get("found").and_then(Value::as_bool).unwrap_or(false) {
+            return Ok(None);
+        }
+        let data = value
+            .get("data")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let bytes = STANDARD
+            .decode(data)
+            .map_err(|error| TransportError::Protocol(format!("同步数据不是合法 base64：{error}")))?;
+        let etag = value.get("etag").and_then(Value::as_str).map(str::to_string);
+        Ok(Some(RemoteObject { bytes, etag }))
+    }
+
+    fn put(
+        &self,
+        url: &str,
+        body: &[u8],
+        if_match: Option<&str>,
+    ) -> Result<Option<String>, TransportError> {
+        let value = parse_envelope(&self.0.put(
+            url.to_string(),
+            body.to_vec(),
+            if_match.map(str::to_string),
+        ))?;
+        Ok(value.get("etag").and_then(Value::as_str).map(str::to_string))
+    }
+}
+
+/// 执行一次完整同步并返回 JSON 结果。
+///
+/// 成功：`{"ok":true,"merged":"<base64>","rows":n,"conflicts":n,"deleted":n,"devices":n}`；
+/// 失败：`{"ok":false,"error":{"code":"SYNC_*","message":"..."}}`。
+/// `merged` 由宿主持久化成本地下次的 base。
+pub(crate) fn run_sync_ffi(
+    services: &AppServices,
+    transport: Arc<dyn HostSyncTransport>,
+    root: String,
+    device_id: String,
+    base: Option<Vec<u8>>,
+) -> String {
+    let base_snapshot = match base {
+        Some(bytes) => match decode_snapshot(&bytes) {
+            Ok(snapshot) => Some(snapshot),
+            Err(error) => return error_json(error.code(), &error.to_string()),
+        },
+        None => None,
+    };
+
+    let adapter = SyncTransportAdapter(transport);
+    let settings = services.settings_arc();
+    let outcome = match run_sync(
+        &adapter,
+        &root,
+        services.db(),
+        &device_id,
+        settings.as_deref(),
+        base_snapshot.as_ref(),
+    ) {
+        Ok(outcome) => outcome,
+        Err(error) => return error_json(error.code(), &error.to_string()),
+    };
+
+    let merged = match encode_snapshot(&outcome.merged) {
+        Ok(bytes) => bytes,
+        Err(error) => return error_json(error.code(), &error.to_string()),
+    };
+
+    json!({
+        "ok": true,
+        "merged": STANDARD.encode(merged),
+        "rows": outcome.applied.rows,
+        "conflicts": outcome.stats.conflicts,
+        "conflictItems": outcome.stats.conflict_items,
+        "deleted": outcome.stats.deleted,
+        "devices": outcome.devices,
+    })
+    .to_string()
+}
+
+/// 备份到远端，返回备份索引里全部条目的元信息。
+///
+/// 成功：`{"ok":true,"backups":[{"id","createdAt","schema","deviceId","source","size"}]}`。
+pub(crate) fn backup_ffi(
+    services: &AppServices,
+    transport: Arc<dyn HostSyncTransport>,
+    root: String,
+    device_id: String,
+    source: String,
+) -> String {
+    let adapter = SyncTransportAdapter(transport);
+    let settings = services.settings_arc();
+    match backup_now(
+        &adapter,
+        &root,
+        services.db(),
+        &device_id,
+        settings.as_deref(),
+        &source,
+    ) {
+        Ok(backups) => json!({ "ok": true, "backups": backups }).to_string(),
+        Err(error) => error_json(error.code(), &error.to_string()),
+    }
+}
+
+/// 列出远端备份（不修改任何数据）。
+pub(crate) fn list_backups_ffi(
+    transport: Arc<dyn HostSyncTransport>,
+    root: String,
+    device_id: String,
+) -> String {
+    let adapter = SyncTransportAdapter(transport);
+    match list_backups(&adapter, &root, &device_id) {
+        Ok(backups) => json!({ "ok": true, "backups": backups }).to_string(),
+        Err(error) => error_json(error.code(), &error.to_string()),
+    }
+}
+
+/// 从远端备份恢复。
+///
+/// 成功：`{"ok":true,"rows":n,"base":"<base64>"}`；`base` 用于更新本地同步基线。
+pub(crate) fn restore_backup_ffi(
+    services: &AppServices,
+    transport: Arc<dyn HostSyncTransport>,
+    root: String,
+    device_id: String,
+    backup_id: String,
+) -> String {
+    let adapter = SyncTransportAdapter(transport);
+    let settings = services.settings_arc();
+    let outcome = match restore_backup(
+        &adapter,
+        &root,
+        services.db(),
+        &device_id,
+        settings.as_deref(),
+        &backup_id,
+    ) {
+        Ok(outcome) => outcome,
+        Err(error) => return error_json(error.code(), &error.to_string()),
+    };
+    let base = match encode_snapshot(&outcome.snapshot) {
+        Ok(bytes) => bytes,
+        Err(error) => return error_json(error.code(), &error.to_string()),
+    };
+    json!({
+        "ok": true,
+        "rows": outcome.applied.rows,
+        "base": STANDARD.encode(base),
+    })
+    .to_string()
+}
+
+/// 导出本地快照为 base64(gzip)，供宿主写入用户选择的文件。
+pub(crate) fn export_local_ffi(services: &AppServices, device_id: String) -> String {
+    let settings = services.settings_arc();
+    match export_local(services.db(), &device_id, settings.as_deref()) {
+        Ok(bytes) => json!({ "ok": true, "data": STANDARD.encode(bytes) }).to_string(),
+        Err(error) => error_json(error.code(), &error.to_string()),
+    }
+}
+
+/// 用宿主读到的本地备份文件恢复（整体替换）。
+///
+/// 成功：`{"ok":true,"rows":n,"base":"<base64>"}`。
+pub(crate) fn import_local_ffi(services: &AppServices, data: Vec<u8>) -> String {
+    let settings = services.settings_arc();
+    let outcome = match import_local(services.db(), &data, settings.as_deref()) {
+        Ok(outcome) => outcome,
+        Err(error) => return error_json(error.code(), &error.to_string()),
+    };
+    let base = match encode_snapshot(&outcome.snapshot) {
+        Ok(bytes) => bytes,
+        Err(error) => return error_json(error.code(), &error.to_string()),
+    };
+    json!({
+        "ok": true,
+        "rows": outcome.applied.rows,
+        "base": STANDARD.encode(base),
+    })
+    .to_string()
+}
+
+/// 解析宿主回调的成功信封；失败时把 `kind` 转回核心的 [`TransportError`]。
+fn parse_envelope(text: &str) -> Result<Value, TransportError> {
+    let value: Value = serde_json::from_str(text)
+        .map_err(|error| TransportError::Protocol(format!("传输回调返回非法 JSON：{error}")))?;
+    if value.get("ok").and_then(Value::as_bool).unwrap_or(false) {
+        return Ok(value);
+    }
+    Err(transport_error(&value))
+}
+
+fn transport_error(value: &Value) -> TransportError {
+    let kind = value
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("protocol");
+    let message = value
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("传输层失败")
+        .to_string();
+    match kind {
+        "not_found" => TransportError::NotFound,
+        "precondition_failed" => TransportError::PreconditionFailed,
+        "unauthorized" => TransportError::Unauthorized,
+        "network" => TransportError::Network(message),
+        _ => TransportError::Protocol(message),
+    }
+}
+
+fn error_json(code: &str, message: &str) -> String {
+    json!({ "ok": false, "error": { "code": code, "message": message } }).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Db;
+    use serde_json::Value;
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Mutex;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    /// 内存传输：验证 JSON 信封与远端布局，不联网。
+    #[derive(Default)]
+    struct MemoryTransport(Mutex<HashMap<String, Vec<u8>>>);
+
+    impl HostSyncTransport for MemoryTransport {
+        fn ensure_dir(&self, _url: String) -> String {
+            json!({ "ok": true }).to_string()
+        }
+
+        fn get(&self, url: String) -> String {
+            let map = self.0.lock().unwrap();
+            match map.get(&url) {
+                Some(bytes) => json!({
+                    "ok": true,
+                    "found": true,
+                    "data": STANDARD.encode(bytes),
+                })
+                .to_string(),
+                None => json!({ "ok": true, "found": false }).to_string(),
+            }
+        }
+
+        fn put(&self, url: String, body: Vec<u8>, _if_match: Option<String>) -> String {
+            self.0.lock().unwrap().insert(url, body);
+            json!({ "ok": true }).to_string()
+        }
+    }
+
+    fn temp_path(tag: &str) -> PathBuf {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "lifeboard_ffi_sync_{tag}_{}_{}_{nanos}.db",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::SeqCst)
+        ))
+    }
+
+    fn cleanup(path: &Path) {
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
+
+    fn services(path: &Path) -> AppServices {
+        AppServices::new(Arc::new(Db::open(path).unwrap()))
+    }
+
+    #[test]
+    fn 内存传输完成往返并上传设备文件() {
+        let path = temp_path("roundtrip");
+        let services = services(&path);
+        let transport = Arc::new(MemoryTransport::default());
+        let dyn_transport: Arc<dyn HostSyncTransport> = transport.clone();
+
+        let response = run_sync_ffi(
+            &services,
+            dyn_transport,
+            "https://dav.example.com/dav/LifeBoard".to_string(),
+            "device-a".to_string(),
+            None,
+        );
+        cleanup(&path);
+
+        let value: Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(value["ok"], true, "实际回包：{response}");
+        assert_eq!(value["devices"], 1);
+        assert!(value["merged"].as_str().is_some_and(|text| !text.is_empty()));
+
+        // 每台设备写自己的文件，设备列表用条件写补上自己
+        let map = transport.0.lock().unwrap();
+        assert!(map.contains_key("https://dav.example.com/dav/LifeBoard/devices/device-a.json.gz"));
+        assert!(map.contains_key("https://dav.example.com/dav/LifeBoard/devices.json"));
+    }
+
+    #[test]
+    fn 传输失败映射成同步错误信封() {
+        struct Denied;
+        impl HostSyncTransport for Denied {
+            fn ensure_dir(&self, _url: String) -> String {
+                json!({ "ok": false, "kind": "unauthorized", "message": "认证失败" }).to_string()
+            }
+            fn get(&self, _url: String) -> String {
+                json!({ "ok": false, "kind": "unauthorized", "message": "认证失败" }).to_string()
+            }
+            fn put(&self, _url: String, _body: Vec<u8>, _if_match: Option<String>) -> String {
+                json!({ "ok": false, "kind": "unauthorized", "message": "认证失败" }).to_string()
+            }
+        }
+
+        let path = temp_path("denied");
+        let services = services(&path);
+        let response = run_sync_ffi(
+            &services,
+            Arc::new(Denied),
+            "https://dav.example.com/dav/LifeBoard".to_string(),
+            "device-a".to_string(),
+            None,
+        );
+        cleanup(&path);
+
+        let value: Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(value["ok"], false);
+        assert_eq!(value["error"]["code"], "SYNC_TRANSPORT_ERROR");
+    }
+}

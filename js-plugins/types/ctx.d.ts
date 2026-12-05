@@ -629,14 +629,16 @@ export interface LogApi {
 /**
  * 扫码。
  *
- * - 返回条码内容；用户取消返回 `null`（不是错误）
+ * - 返回 Promise：等用户扫完才落定。**必须 `await`**，
+ *   直接取值会拿到挂起标记而不是条码
+ * - 落定值是条码内容；用户取消返回 `null`（不是错误）
  * - `continuous` 为 true 时命中后不关闭，可连续扫多个，完成时返回最后一个
- * - 平台没有扫码能力（如桌面）或后台调用（界面未就绪）时调用失败
+ * - 平台没有扫码能力（如桌面）或后台调用（界面未就绪）时 Promise 以可读错误拒绝
  *
  * 需要相机权限：首次调用时由平台申请，被拒会以可读错误返回。
  */
 export interface BarcodeApi {
-    scan(continuous?: boolean): string | null;
+    scan(continuous?: boolean): Promise<string | null>;
 }
 
 /** 已落库的历史指标样本。 */

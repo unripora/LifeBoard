@@ -1120,12 +1120,12 @@ mod tests {
         let db = fixture();
         db.with_writer(|conn| {
             conn.execute(
-                "INSERT INTO metric(sourceType,date,bucket,value) VALUES('SCREEN_TIME','2026-11-30','DURATION_MINUTES',120)",
+                "INSERT INTO metric(sourceType,date,bucket,value,updatedAt) VALUES('SCREEN_TIME','2026-11-30','DURATION_MINUTES',120,0)",
                 [],
             )
             .map_err(|error| error.to_string())?;
             conn.execute(
-                "INSERT INTO metric(sourceType,date,bucket,value) VALUES('SCREEN_TIME','2026-12-01','DURATION_MINUTES',60)",
+                "INSERT INTO metric(sourceType,date,bucket,value,updatedAt) VALUES('SCREEN_TIME','2026-12-01','DURATION_MINUTES',60,0)",
                 [],
             )
             .map_err(|error| error.to_string())?;
@@ -1150,14 +1150,14 @@ mod tests {
                 "INSERT INTO task(id,title,sourceType,metricBucket,threshold,weight,remindLevel,\
                  windowStartMinute,windowEndMinute,enabled,windows,startDate,endDate,repeatType,\
                  weekdayMask,anchorDay,anchorMonth,ruleId,timeSource,doneRemindLevel,\
-                 doneToastEnabled,windowOffsetMinutes) VALUES(1,'任务','MANUAL','COUNT',1,2,0,0,0,1,'',\
-                 '2026-01-01','2026-12-31','DAILY','',1,1,0,'FOLLOW_RULE',0,0,0)",
+                 doneToastEnabled,windowOffsetMinutes,updatedAt) VALUES(1,'任务','MANUAL','COUNT',1,2,0,0,0,1,'',\
+                 '2026-01-01','2026-12-31','DAILY','',1,1,0,'FOLLOW_RULE',0,0,0,0)",
                 [],
             )
             .map_err(|error| error.to_string())?;
             conn.execute(
-                "INSERT INTO daily_record(taskId,date,value,completed,score,origin) \
-                 VALUES(1,'2026-11-30',1,1,2.0,'MANUAL')",
+                "INSERT INTO daily_record(taskId,date,value,completed,score,origin,updatedAt) \
+                 VALUES(1,'2026-11-30',1,1,2.0,'MANUAL',0)",
                 [],
             )
             .map_err(|error| error.to_string())?;

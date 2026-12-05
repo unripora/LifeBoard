@@ -9,7 +9,7 @@ import {
   TooltipComponent,
   VisualMapComponent,
 } from 'echarts/components'
-import { CanvasRenderer } from 'echarts/renderers'
+import { SVGRenderer } from 'echarts/renderers'
 import type { EChartsCoreOption } from 'echarts/core'
 
 // 按需注册：只打进实际用到的图表与组件，避免把整包 echarts 拉进首屏
@@ -24,24 +24,18 @@ echarts.use([
   TitleComponent,
   TooltipComponent,
   VisualMapComponent,
-  CanvasRenderer,
+  SVGRenderer,
 ])
-
-/**
- * 高分屏渲染倍率上限。
- *
- * 画布像素面积随 dpr² 增长：2 倍屏比 1.5 倍多出约 78% 的像素与显存。
- * 页面上十几张图同时存在时，这点差距就是卡不卡的分界线。
- */
-const MAX_DEVICE_PIXEL_RATIO = 1.5
 
 /**
  * 懒加载图表容器。
  *
  * 三条约束都是为了「十几张图同屏但不炸内存」：
- * 1. 只有滚进视口才 init，不提前为看不见的卡片建画布；
- * 2. 滚出视口就 dispose，释放画布与内部缓存；
- * 3. 设备像素比封顶 1.5。
+ * 1. 只有滚进视口才 init，不提前为看不见的卡片建实例；
+ * 2. 滚出视口就 dispose，释放内部缓存；
+ * 3. **用 SVG 渲染**：canvas 在 WebView2 里每建一次就占一块 GPU 纹理，
+ *    切页签反复重建会把 GPU 内存顶到几百 MB；SVG 不占纹理，重建只产生
+ *    可回收的 DOM，代价是数据点特别多的图表略慢。
  *
  * 图表实例的生命周期跟着可见性走，option 更新则单独走 `setOption`，
  * 数据变化不会重建实例。
@@ -68,9 +62,7 @@ export function EChart({
 
     const mount = () => {
       if (chart.current) return
-      const instance = echarts.init(element, undefined, {
-        devicePixelRatio: Math.min(window.devicePixelRatio || 1, MAX_DEVICE_PIXEL_RATIO),
-      })
+      const instance = echarts.init(element, undefined, { renderer: 'svg' })
       instance.setOption(optionRef.current)
       chart.current = instance
       // 卡片改宽、侧栏调宽都不会触发 window resize，用容器观察兜住
@@ -81,8 +73,14 @@ export function EChart({
     const unmount = () => {
       resizeObserver?.disconnect()
       resizeObserver = null
-      chart.current?.dispose()
+      const instance = chart.current
       chart.current = null
+      if (instance) {
+        instance.clear()
+        instance.dispose()
+      }
+      // 兜底：清掉渲染器残留节点，帮助 GC 回收图表内部对象
+      element.replaceChildren()
     }
 
     // 首次回调一定会触发一次，可见的卡片立即挂载，不可见的留到滚进来

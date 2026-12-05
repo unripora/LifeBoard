@@ -106,8 +106,8 @@ class DriverBehaviourTest {
         val d1 = DatabaseDriverFactory(migrate = true).create(dbFile.absolutePath)
         d1.execute(
             null,
-            "INSERT INTO dashboard_tab (tabId, name, `order`, isBuiltin, enabled) " +
-                "VALUES ('keep', '要留下的', 0, 0, 1)",
+            "INSERT INTO dashboard_tab (tabId, name, `order`, isBuiltin, enabled, updatedAt) " +
+                "VALUES ('keep', '要留下的', 0, 0, 1, 0)",
             0,
         )
         d1.close()

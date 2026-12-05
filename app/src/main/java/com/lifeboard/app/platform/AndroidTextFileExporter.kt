@@ -54,7 +54,7 @@ class AndroidTextFileExporter(
                 putExtra(Intent.EXTRA_SUBJECT, fileName)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            val chooser = Intent.createChooser(send, "导出行程日志").apply {
+            val chooser = Intent.createChooser(send, "导出文件").apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(chooser)

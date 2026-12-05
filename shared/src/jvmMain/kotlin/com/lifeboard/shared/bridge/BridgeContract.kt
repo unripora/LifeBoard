@@ -96,6 +96,9 @@ object BridgeContract {
     const val PLUGIN_DETAIL_ORDER_GET = "plugin.detail.order.get"
     const val PLUGIN_DETAIL_ORDER_SET = "plugin.detail.order.set"
 
+    /** 插件顶栏/通知卡片（E4）：聚合已信任插件的 `headerUi()` */
+    const val PLUGIN_HEADER_LIST = "plugin.header.list"
+
     /** 插件卡片内交互（M5b-E）；详情页交互随 M5c 一起接入 */
     const val PLUGIN_ACTION = "plugin.action"
 
@@ -298,6 +301,7 @@ object BridgeContract {
         PANEL_CHART_SOURCES,
         PANEL_WIDGET_LIST,
         PANEL_WIDGET_TREE,
+        PLUGIN_HEADER_LIST,
         PLUGIN_ACTION,
         PLUGIN_SESSION_SUBMIT,
         PLUGIN_WEB_PAGE,

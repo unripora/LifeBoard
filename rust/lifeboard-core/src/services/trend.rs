@@ -192,8 +192,8 @@ mod tests {
                 "INSERT INTO task(title,sourceType,metricBucket,threshold,weight,remindLevel,\
                  windowStartMinute,windowEndMinute,enabled,windows,startDate,endDate,repeatType,\
                  weekdayMask,anchorDay,anchorMonth,ruleId,timeSource,doneRemindLevel,\
-                 doneToastEnabled,windowOffsetMinutes) \
-                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                 doneToastEnabled,windowOffsetMinutes,updatedAt) \
+                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)",
                 rusqlite::params![
                     title,
                     "MANUAL",

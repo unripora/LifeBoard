@@ -37,6 +37,9 @@ enum class CardType {
      * 渲染时重新调用插件的 `detailUi` 并取出对应子树。
      */
     PLUGIN_WIDGET,
+
+    /** 资源占用：自身内存/CPU 与一次工作集回收，前端绘制 */
+    RESOURCE,
 }
 
 /**

@@ -119,6 +119,13 @@ impl PluginInvoker for DesktopInvoker {
             .filter(|value| !value.is_null())
     }
 
+    fn header_ui(&self, plugin_id: &str) -> Option<Value> {
+        // 未实现 headerUi 的插件会调用失败；这里按「没有卡片」处理，不向上报错
+        self.call(plugin_id, "headerUi", json!([]))
+            .ok()
+            .filter(|value| value.is_array())
+    }
+
     fn collect_now(&self, plugin_id: &str) -> CollectOutcome {
         let date = Local::now().date_naive().to_string();
         self.collect_for_date(plugin_id, &date)
@@ -424,7 +431,8 @@ impl DesktopInvoker {
                 };
                 let source = format!("PLUGIN_{plugin_id}:{key}");
                 let _ = conn.execute(
-                    "INSERT OR REPLACE INTO metric(sourceType, date, bucket, value) VALUES (?, ?, ?, ?)",
+                    "INSERT OR REPLACE INTO metric(sourceType, date, bucket, value, updatedAt) \
+                     VALUES (?, ?, ?, ?, CAST(strftime('%s','now') AS INTEGER) * 1000)",
                     (
                         source.as_str(),
                         date,

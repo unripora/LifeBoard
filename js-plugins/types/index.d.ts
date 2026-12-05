@@ -46,6 +46,7 @@ type ChatMessage = import('./plugin-contract.js').ChatMessage;
 type Emphasis = import('./plugin-contract.js').Emphasis;
 type FetchResult = import('./plugin-contract.js').FetchResult;
 type FetchResultObject = import('./plugin-contract.js').FetchResultObject;
+type HeaderCard = import('./plugin-contract.js').HeaderCard;
 type InputField = import('./plugin-contract.js').InputField;
 type LoginIntent = import('./plugin-contract.js').LoginIntent;
 type LoginOptions = import('./plugin-contract.js').LoginOptions;

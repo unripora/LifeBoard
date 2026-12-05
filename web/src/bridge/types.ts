@@ -267,6 +267,21 @@ export interface PluginWidgetDto {
   size: string
 }
 
+/** 插件顶栏/通知卡片（`plugin.header.list`） */
+export interface PluginHeaderCardDto {
+  pluginId: string
+  pluginName: string
+  cardId: string
+  title: string
+  icon: string
+  value: string
+  caption: string | null
+  tone: string
+  actionId: string | null
+  actionValue: string | null
+  error: string | null
+}
+
 /** `plugin.action` 的结果；message 只在插件希望提示用户时有值 */
 export interface ActionResultDto {
   ok: boolean
@@ -941,6 +956,101 @@ export interface RemindActionResultDto {
   message: string
 }
 
+/** 资源卡：单条进程/分区占用 */
+export interface SystemProcessUsageDto {
+  label: string
+  pid: number | null
+  mb: number
+  kind: 'app' | 'render' | 'gpu' | 'utility' | 'heap'
+}
+
+/** 资源卡：一次采样（内存单位 MB） */
+export interface SystemUsageDto {
+  platform: 'desktop' | 'android' | 'web'
+  totalMb: number
+  appMb: number
+  renderMb: number
+  gpuMb: number
+  cpuPercent: number | null
+  heapUsedMb: number | null
+  heapMaxMb: number | null
+  threads: number | null
+  uptimeSec: number
+  sampledAt: number
+  processes: SystemProcessUsageDto[]
+}
+
+/** 资源卡：一次清理的结果 */
+export interface SystemTrimResultDto {
+  supported: boolean
+  beforeMb: number
+  afterMb: number
+  freedMb: number
+  actions: string[]
+  note?: string
+}
+
+/** 同步通道：WebDAV 或 Cloudflare Worker + R2。 */
+export type SyncChannel = 'webdav' | 'cloudflare'
+
+/** 多设备同步状态与配置（密码/令牌只回 hasXxx，不返回明文）。 */
+export interface SyncStatusDto {
+  channel: SyncChannel
+  url: string
+  user: string
+  hasPassword: boolean
+  cfEndpoint: string
+  cfSpace: string
+  hasToken: boolean
+  auto: boolean
+  intervalHours: number
+  deviceId: string
+  lastAt: string
+  lastResult: string
+  lastStats: unknown
+}
+
+/** 写配置 / 测试连接的入参；省略字段表示沿用已保存值。 */
+export interface SyncConfigPatch {
+  channel?: SyncChannel
+  url?: string
+  user?: string
+  /** 空串表示清除 */
+  password?: string
+  cfEndpoint?: string
+  cfSpace?: string
+  /** 空串表示清除 */
+  cfToken?: string
+  auto?: boolean
+  intervalHours?: number
+}
+
+/** 备份条目（不含快照本体，只用于列表展示）。 */
+export interface SyncBackupDto {
+  id: string
+  createdAt: number
+  schema: number
+  deviceId: string
+  /** manual：用户手动备份；auto：恢复前的安全快照 */
+  source: string
+  /** 压缩后字节数 */
+  size: number
+}
+
+/** 备份列表。 */
+export interface SyncBackupListDto {
+  backups: SyncBackupDto[]
+}
+
+/** 恢复结果；cancelled 为用户在选择文件时取消。 */
+export interface SyncRestoreResultDto {
+  rows?: number
+  cancelled?: boolean
+  /** 本地恢复时写入的安全备份路径 */
+  path?: string
+  size?: number
+}
+
 /** 方法名 → 参数 / 返回值。新增桥方法时先改这里，再改 Kotlin 侧。 */
 export interface BridgeMethods {
   'app.info': { params: undefined; result: AppInfoDto }
@@ -950,6 +1060,42 @@ export interface BridgeMethods {
   'app.task.cancel': { params: { taskId: number }; result: { ok: boolean } }
   'settings.get': { params: { key: string }; result: string | null }
   'settings.set': { params: { key: string; value: string }; result: void }
+  /** 多设备同步：读取配置与上次结果 */
+  'sync.config.get': { params: undefined; result: SyncStatusDto }
+  /** 多设备同步：写配置；password/cfToken 为空串表示清除 */
+  'sync.config.set': { params: SyncConfigPatch; result: SyncStatusDto }
+  'sync.status': { params: undefined; result: SyncStatusDto }
+  /** 只做连通性与鉴权校验，不写远端 */
+  'sync.test': {
+    params: Pick<SyncConfigPatch, 'channel' | 'url' | 'user' | 'password' | 'cfEndpoint' | 'cfSpace' | 'cfToken'>
+    result: { message: string }
+  }
+  /** 立即同步一次；conflictItems 为冲突行的简要标识（最多 20 条） */
+  'sync.run': {
+    params: undefined
+    result: {
+      rows: number
+      conflicts: number
+      deleted: number
+      devices: number
+      at: number
+      conflictItems?: string[]
+    }
+  }
+  /** 备份当前状态到云端（最多保留 10 份） */
+  'sync.backup': { params: undefined; result: SyncBackupListDto }
+  /** 列出云端备份 */
+  'sync.backups.list': { params: undefined; result: SyncBackupListDto }
+  /** 从云端备份恢复 */
+  'sync.restore': { params: { id: string }; result: SyncRestoreResultDto }
+  /** 本地备份：弹系统保存对话框 */
+  'sync.backup.local': { params: undefined; result: SyncRestoreResultDto }
+  /** 本地恢复：弹系统文件选择对话框 */
+  'sync.restore.local': { params: undefined; result: SyncRestoreResultDto }
+  /** 资源卡：自身内存占用采样 */
+  'system.usage': { params: undefined; result: SystemUsageDto }
+  /** 资源卡：回收工作集（Android 触发 GC） */
+  'system.trim': { params: undefined; result: SystemTrimResultDto }
   'panel.list': { params: undefined; result: PanelListDto }
   'panel.tab.create': { params: { name: string }; result: { tabId: string } }
   'panel.tab.rename': { params: { tabId: string; name: string }; result: boolean }
@@ -1000,6 +1146,16 @@ export interface BridgeMethods {
   'panel.widget.tree': {
     params: { pluginId: string; widgetId: string }
     result: { root: PluginNodeDto | null }
+  }
+  /** 插件顶栏/通知卡片：只调用已信任插件的 headerUi */
+  'plugin.header.list': {
+    params: { pluginIds?: string[] }
+    result: { cards: PluginHeaderCardDto[] }
+  }
+  /** Android 常驻通知开关：由 Web 壳拦截处理，桌面不调用 */
+  'app.statusNotification.set': {
+    params: { enabled: boolean }
+    result: { ok: boolean }
   }
   'plugin.action': {
     params: { pluginId: string; actionId: string; value?: string }
@@ -1098,6 +1254,11 @@ export interface BridgeMethods {
   'log.export': {
     params: { level?: string | null; query?: string | null }
     result: ActionResultDto
+  }
+  /** 把一段文本交给平台保存/分享（主题包导出等大文本，避开剪贴板长度限制） */
+  'text.export': {
+    params: { fileName: string; mimeType: string; content: string }
+    result: boolean
   }
   'log.clear': { params: undefined; result: ActionResultDto }
   /** 规则页（S3）：列表、应用候选、启停、删除、清空今日、授权重检 */

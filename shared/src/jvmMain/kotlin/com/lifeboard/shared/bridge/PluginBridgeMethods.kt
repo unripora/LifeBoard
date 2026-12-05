@@ -16,6 +16,7 @@ import com.lifeboard.shared.proxy.PluginProxyTokenDto
 import com.lifeboard.shared.service.ActionResultDto
 import com.lifeboard.shared.service.ApplicationServices
 import com.lifeboard.shared.service.HttpFetchResultDto
+import com.lifeboard.shared.service.PluginHeaderListDto
 import com.lifeboard.shared.service.PluginWebPageDto
 import com.lifeboard.shared.task.TaskCenter
 import kotlinx.coroutines.CancellationException
@@ -62,6 +63,18 @@ internal fun BridgeDispatcher.registerPluginMethods(
             )
         }
         BridgeJson.encodeToJsonElement(ActionResultDto.serializer(), result)
+    }
+
+    register(BridgeContract.PLUGIN_HEADER_LIST) { params ->
+        val ids = (params as? JsonObject)?.get("pluginIds")?.let { element ->
+            (element as? JsonArray)?.mapNotNull { item ->
+                (item as? JsonPrimitive)?.takeIf { it.isString }?.content
+            }
+        }
+        BridgeJson.encodeToJsonElement(
+            PluginHeaderListDto.serializer(),
+            services.pluginHeaderList(ids),
+        )
     }
 
     register(BridgeContract.PLUGIN_WEB_PAGE) { params ->

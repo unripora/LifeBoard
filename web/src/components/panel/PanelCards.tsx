@@ -17,6 +17,7 @@ export const CARD_LABELS: Record<string, string> = {
   METRIC: '指标',
   CHART: '自定义图表',
   PLUGIN_WIDGET: '插件卡片',
+  RESOURCE: '资源占用',
 }
 
 export function labelOf(type: string): string {

@@ -270,7 +270,9 @@ impl CtxBackend for HostContext {
             )
             .map_err(|error| error.to_string())?;
             conn.execute(
-                "UPDATE metric SET value = value + ? WHERE sourceType = ? AND date = ? AND bucket = ?",
+                "UPDATE metric \
+                 SET value = value + ?, updatedAt = CAST(strftime('%s','now') AS INTEGER) * 1000 \
+                 WHERE sourceType = ? AND date = ? AND bucket = ?",
                 (value, source.as_str(), date.as_str(), bucket.as_str()),
             )
             .map_err(|error| error.to_string())?;

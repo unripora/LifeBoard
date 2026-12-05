@@ -660,6 +660,34 @@ export type UiNode =
     | { type: 'video'; source: string; posterDataUri?: string; aspectRatio?: number; title?: string; autoplay?: boolean; id?: string; locked?: boolean };
 
 // ---------------------------------------------------------------------------
+// 顶栏 / 通知卡片
+// ---------------------------------------------------------------------------
+
+/**
+ * `headerUi()` 返回的一张卡片。
+ *
+ * 桌面显示在自绘顶栏，Android 显示在常驻通知。宿主会裁剪长度、
+ * 拒绝未知图标与色调；不要在这里返回 HTML。
+ */
+export interface HeaderCard {
+    /** 插件内稳定唯一；同一插件重复 id 只保留第一条 */
+    id: string;
+    /** tooltip / 无障碍名称，≤ 40 字 */
+    title: string;
+    /** 宿主内置图标名，如 book / weather / steps / star；未知回退 dot */
+    icon: string;
+    /** 主文本，≤ 16 字 */
+    value: string;
+    /** 次级小字，≤ 24 字 */
+    caption?: string;
+    /** DEFAULT / PRIMARY / WARNING / ERROR */
+    tone?: 'DEFAULT' | 'PRIMARY' | 'WARNING' | 'ERROR';
+    /** 可选：点击后回传 onAction(actionId, actionValue) */
+    actionId?: string;
+    actionValue?: string;
+}
+
+// ---------------------------------------------------------------------------
 // 按钮动作
 // ---------------------------------------------------------------------------
 

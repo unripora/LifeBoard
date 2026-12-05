@@ -135,6 +135,28 @@ class AndroidHostPluginInvoker(
             PluginNodeJson.encode(invoker.detailUi(pluginId))?.toString()
         }
 
+    override fun headerUiJson(pluginId: String): String? =
+        guarded("headerUi", { null }) {
+            invoker.headerUi(pluginId)?.let { cards ->
+                buildJsonArray {
+                    cards.forEach { card ->
+                        add(
+                            buildJsonObject {
+                                put("id", card.id)
+                                put("title", card.title)
+                                put("icon", card.icon)
+                                put("value", card.value)
+                                card.caption?.let { put("caption", it) }
+                                put("tone", card.tone)
+                                card.actionId?.let { put("actionId", it) }
+                                card.actionValue?.let { put("actionValue", it) }
+                            },
+                        )
+                    }
+                }.toString()
+            }
+        }
+
     override fun collectNowJson(pluginId: String): String =
         guarded("collectNow", { reason -> collectToJson(CollectOutcome.Failed(reason)) }) {
             collectToJson(invoker.collectNow(pluginId))

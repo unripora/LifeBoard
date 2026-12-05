@@ -29,6 +29,9 @@ dist/
 tmp/
 # Web 前端构建链（产物 dist/ 已被上面的 dist/ 规则覆盖）
 web/node_modules/
+# pnpm 试验产物：项目构建链统一用 npm，避免本地 store 与第二份锁文件入库
+web/.pnpm/
+web/pnpm-lock.yaml
 
 # JS 插件构建链
 js-plugins/node_modules/

@@ -1,6 +1,6 @@
 //! 桥方法清单与注册（Phase 5）。
 //!
-//! [`BRIDGE_METHODS`] 与 Kotlin `BridgeContract.IMPLEMENTED` 逐项一致（87 个）。
+//! [`BRIDGE_METHODS`] 与 Kotlin `BridgeContract.IMPLEMENTED` 逐项一致（88 个）。
 //! 已迁移的业务域注册真实处理器；其余显式返回 `NOT_MIGRATED`，避免外壳
 //! 把「还没做」误当成「方法不存在」或「参数错误」。
 
@@ -12,7 +12,7 @@ use crate::services::AppServices;
 use serde_json::{json, Value};
 
 /// 全部业务桥方法（与 `BridgeContract.IMPLEMENTED` 一致）。
-pub const BRIDGE_METHODS: [&str; 87] = [
+pub const BRIDGE_METHODS: [&str; 88] = [
     "app.info",
     "settings.get",
     "settings.set",
@@ -69,6 +69,7 @@ pub const BRIDGE_METHODS: [&str; 87] = [
     "plugin.detail.raw",
     "plugin.detail.order.get",
     "plugin.detail.order.set",
+    "plugin.header.list",
     "settings.collection",
     "settings.collection.set",
     "settings.capture",
@@ -103,7 +104,7 @@ pub const BRIDGE_METHODS: [&str; 87] = [
 ];
 
 /// 已迁移到 Rust Core 的方法（用于进度门禁与文档同步）。
-pub const MIGRATED_METHODS: [&str; 87] = [
+pub const MIGRATED_METHODS: [&str; 88] = [
     "panel.list",
     "panel.tab.create",
     "panel.tab.rename",
@@ -189,6 +190,7 @@ pub const MIGRATED_METHODS: [&str; 87] = [
     "plugin.detail.raw",
     "plugin.detail.order.get",
     "plugin.detail.order.set",
+    "plugin.header.list",
     "panel.widget.list",
     "panel.widget.tree",
 ];
@@ -196,6 +198,8 @@ pub const MIGRATED_METHODS: [&str; 87] = [
 /// 注册全部方法。
 pub fn register_all(dispatcher: &mut Dispatcher, services: Option<&AppServices>) {
     super::register_core_methods(dispatcher);
+    // 资源卡不依赖业务服务，装配与否都注册
+    crate::services::system_usage::register(dispatcher);
 
     // 先给全部业务方法挂「未迁移」兜底，再由已迁移域覆盖
     for method in BRIDGE_METHODS {
@@ -360,11 +364,32 @@ fn register_plugins(dispatcher: &mut Dispatcher, services: &AppServices) {
 
 fn register_plugin_runtime(dispatcher: &mut Dispatcher, services: &AppServices) {
     use crate::platform::plugin::PluginWebRequest;
+    use crate::services::plugin_header;
     use crate::services::plugin_runtime;
 
     let widgets = services.plugin_widgets_arc();
     let web = services.plugin_web_arc();
     let sessions = services.plugin_sessions_arc();
+
+    let header_host = services.plugin_host_arc();
+    let header_invoker = services.plugin_invoker_arc();
+    dispatcher.register("plugin.header.list", move |params| {
+        let ids = params
+            .and_then(|value| value.get("pluginIds"))
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            });
+        Ok(plugin_header::list(
+            header_host.as_deref(),
+            header_invoker.as_deref(),
+            ids.as_deref(),
+        ))
+    });
 
     let action_widgets = widgets.clone();
     dispatcher.register("plugin.action", move |params| {
@@ -1151,18 +1176,18 @@ mod tests {
 
     #[test]
     fn 全部桥方法都已注册且未迁移项明确报错() {
-        assert_eq!(MIGRATED_METHODS.len(), 87);
+        assert_eq!(MIGRATED_METHODS.len(), 88);
         let mut dispatcher = Dispatcher::new();
         register_all(&mut dispatcher, None);
         let registered = dispatcher.implemented_methods();
-        assert_eq!(registered.len(), BRIDGE_METHODS.len() + 1, "应覆盖 87 个业务方法 + core.version");
+        assert_eq!(registered.len(), BRIDGE_METHODS.len() + 1, "应覆盖 88 个业务方法 + core.version");
         for method in BRIDGE_METHODS {
             assert!(registered.contains(&method), "缺少注册：{method}");
         }
         for method in MIGRATED_METHODS {
             assert!(BRIDGE_METHODS.contains(&method), "迁移清单里出现了不存在的桥方法：{method}");
         }
-        // 86 个业务方法已全部迁移，未注册的方法只能是不存在的名字
+        // 88 个业务方法已全部迁移，未注册的方法只能是不存在的名字
         let envelope = dispatcher.dispatch("plugin.not.exists", None);
         assert_eq!(envelope["error"]["code"], "METHOD_NOT_FOUND");
     }

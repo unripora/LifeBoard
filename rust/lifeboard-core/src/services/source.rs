@@ -270,7 +270,7 @@ mod tests {
         let db = fixture();
         db.with_writer(|conn| {
             conn.execute(
-                "INSERT INTO custom_source(id,displayName,bucket,createdAt) VALUES (7,'喝水','COUNT',0)",
+                "INSERT INTO custom_source(id,displayName,bucket,createdAt,updatedAt) VALUES (7,'喝水','COUNT',0,0)",
                 [],
             )
             .map_err(|error| error.to_string())?;
@@ -325,12 +325,12 @@ mod tests {
         let db = fixture();
         db.with_writer(|conn| {
             conn.execute(
-                "INSERT INTO custom_source(displayName,bucket,createdAt) VALUES ('A','COUNT',0)",
+                "INSERT INTO custom_source(displayName,bucket,createdAt,updatedAt) VALUES ('A','COUNT',0,0)",
                 [],
             )
             .map_err(|error| error.to_string())?;
             conn.execute(
-                "INSERT INTO custom_source(displayName,bucket,createdAt) VALUES ('B','FLAG',0)",
+                "INSERT INTO custom_source(displayName,bucket,createdAt,updatedAt) VALUES ('B','FLAG',0,0)",
                 [],
             )
             .map_err(|error| error.to_string())?;

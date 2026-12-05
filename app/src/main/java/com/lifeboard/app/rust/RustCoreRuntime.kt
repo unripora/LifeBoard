@@ -11,6 +11,7 @@ import kotlinx.serialization.json.put
 import uniffi.lifeboard_core.CoreConfig
 import uniffi.lifeboard_core.CoreHandle
 import uniffi.lifeboard_core.HostPlugins
+import uniffi.lifeboard_core.HostSyncTransport
 
 /**
  * Rust 核心的单例入口（Phase 6.2b，2026-12-01 起为默认）。
@@ -134,6 +135,85 @@ object RustCoreRuntime {
             throw e
         } catch (t: Throwable) {
             AppLogger.error("Rust 核心调用 $method 失败", t)
+            errorEnvelope(CODE_CORE_ERROR, t.message ?: t.javaClass.simpleName)
+        }
+    }
+
+    /**
+     * 执行一次导出一合并一落地（M3 同步）。
+     *
+     * 网络由 [transport] 在本次调用的线程上完成，因此**必须在 IO 线程调**；
+     * 未启动核心时返回 `null`，由调用方给出「当前内核不支持」而不是伪造成功。
+     * 返回值是核心的 JSON 信封，与 `call` 的形态一致。
+     */
+    fun syncRun(
+        transport: HostSyncTransport,
+        root: String,
+        deviceId: String,
+        base: ByteArray?,
+    ): String? {
+        val core = handle ?: return null
+        return try {
+            core.syncRun(transport, root, deviceId, base)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            AppLogger.error("Rust 核心同步失败", t)
+            errorEnvelope(CODE_CORE_ERROR, t.message ?: t.javaClass.simpleName)
+        }
+    }
+
+    /** 备份当前状态到云端（`source`：manual / auto）。未启动核心返回 null。 */
+    fun syncBackup(
+        transport: HostSyncTransport,
+        root: String,
+        deviceId: String,
+        source: String,
+    ): String? = guarded("Rust 核心备份失败") {
+        it.syncBackup(transport, root, deviceId, source)
+    }
+
+    /** 列出云端备份。 */
+    fun syncBackupsList(
+        transport: HostSyncTransport,
+        root: String,
+        deviceId: String,
+    ): String? = guarded("Rust 核心读取备份列表失败") {
+        it.syncBackupsList(transport, root, deviceId)
+    }
+
+    /** 从云端备份恢复。 */
+    fun syncRestore(
+        transport: HostSyncTransport,
+        root: String,
+        deviceId: String,
+        backupId: String,
+    ): String? = guarded("Rust 核心恢复失败") {
+        it.syncRestore(transport, root, deviceId, backupId)
+    }
+
+    /** 导出本地快照（base64 gzip）。 */
+    fun syncExportLocal(deviceId: String): String? = guarded("Rust 核心导出失败") {
+        it.syncExportLocal(deviceId)
+    }
+
+    /** 用本地备份文件恢复。 */
+    fun syncImportLocal(data: ByteArray): String? = guarded("Rust 核心导入失败") {
+        it.syncImportLocal(data)
+    }
+
+    /**
+     * 统一的同步类 FFI 调用包装：未启动返回 null；异常折成 CORE_ERROR 信封，
+     * 保证前端一定有回包、进程不会因为未捕获异常被带走。
+     */
+    private fun guarded(tag: String, block: (CoreHandle) -> String): String? {
+        val core = handle ?: return null
+        return try {
+            block(core)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            AppLogger.error(tag, t)
             errorEnvelope(CODE_CORE_ERROR, t.message ?: t.javaClass.simpleName)
         }
     }
