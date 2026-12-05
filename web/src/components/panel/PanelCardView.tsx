@@ -58,6 +58,7 @@ export function PanelCardView({
       return (
         <SourceHealthCard
           entries={current?.brokenSources ?? []}
+          loading={current == null}
           onOpen={onOpenSourceHealth}
           onRefresh={onRefreshHealth}
         />

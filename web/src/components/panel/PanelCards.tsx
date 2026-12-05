@@ -227,28 +227,58 @@ function WeekBars({ scores }: { scores: WeekScoreDto[] }) {
   )
 }
 
-/** 数据源状态卡：断源为空时整张不渲染（与 Compose 版一致） */
+/**
+ * 数据源状态卡。
+ *
+ * 空数组时**不能整张 return null**：网格布局是按卡位固定高度画的，
+ * 卡片不渲染只会在面板上留一个 4 行高的空洞，看起来像「卡片丢了」。
+ * 桌面壳的 `brokenSources` 目前恒为空（M9 的聚合还没接），
+ * 所以这里必须自己把「无异常」和「还没读到」区分开并画出来。
+ */
 export function SourceHealthCard({
   entries,
+  loading = false,
   onOpen,
   onRefresh,
 }: {
   entries: SourceHealthDto[]
+  /** 读数还没到手：此时空数组不代表「健康」 */
+  loading?: boolean
   /** 点「去授权」：actionKey 原样交给宿主跳系统设置（M9） */
   onOpen: (actionKey: string) => void
   /** 重新探测数据源健康度（M9）：重拉面板读数 */
   onRefresh: () => void
 }) {
-  if (entries.length === 0) return null
+  const aside = (
+    <button className="lb-btn lb-btn-ghost lb-btn-mini" onClick={onRefresh}>
+      重新检测
+    </button>
+  )
+  if (loading) {
+    return (
+      <CardShell title="数据源状态" aside={aside}>
+        <Muted>正在读取…</Muted>
+      </CardShell>
+    )
+  }
+  if (entries.length === 0) {
+    // 与有断源时用同一套行版式，避免空态和其他卡片视觉上对不齐
+    return (
+      <CardShell title="数据源状态" aside={aside}>
+        <div className="lb-healthrow">
+          <div className="lb-healthrow-main">
+            <div className="lb-healthrow-title">
+              <span>所有数据源正常</span>
+              <span className="lb-pill">无异常</span>
+            </div>
+            <Muted>最近一次检测未发现断源；插件登录过期、接口变更会在这里列出</Muted>
+          </div>
+        </div>
+      </CardShell>
+    )
+  }
   return (
-    <CardShell
-      title="数据源状态"
-      aside={
-        <button className="lb-btn lb-btn-ghost lb-btn-mini" onClick={onRefresh}>
-          重新检测
-        </button>
-      }
-    >
+    <CardShell title="数据源状态" aside={aside}>
       {entries.map((entry) => {
         const missing = entry.state === 'NO_PERMISSION'
         return (
