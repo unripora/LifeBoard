@@ -296,12 +296,14 @@ fn register_plugins(dispatcher: &mut Dispatcher, services: &AppServices) {
     let sync = service.clone();
     dispatcher.register("plugin.sync", move |params| {
         let plugin_id = params::string(params, "pluginId")?;
-        Ok(sync.sync(&plugin_id))
+        let instance_id = params::optional_string(params, "instanceId").unwrap_or_default();
+        Ok(sync.sync(&plugin_id, &instance_id))
     });
 
     let auth = service.clone();
     dispatcher.register("plugin.auth", move |params| {
         let plugin_id = params::string(params, "pluginId")?;
+        let instance_id = params::optional_string(params, "instanceId").unwrap_or_default();
         let intent = params::string(params, "intent")?;
         let values: std::collections::BTreeMap<String, String> = params
             .and_then(|value| value.get("values"))
@@ -316,21 +318,80 @@ fn register_plugins(dispatcher: &mut Dispatcher, services: &AppServices) {
                     .collect()
             })
             .unwrap_or_default();
-        Ok(auth.auth(&plugin_id, &intent, &values))
+        Ok(auth.auth(&plugin_id, &instance_id, &intent, &values))
     });
 
     let detail = service.clone();
     dispatcher.register("plugin.detail", move |params| {
         let plugin_id = params::string(params, "pluginId")?;
-        Ok(detail.detail(&plugin_id))
+        let instance_id = params::optional_string(params, "instanceId").unwrap_or_default();
+        Ok(detail.detail(&plugin_id, &instance_id))
     });
 
     let detail_raw = service;
     dispatcher.register("plugin.detail.raw", move |params| {
         let plugin_id = params::string(params, "pluginId")?;
+        let instance_id = params::optional_string(params, "instanceId").unwrap_or_default();
         let from = params::optional_string(params, "from");
         let to = params::string(params, "to")?;
-        Ok(detail_raw.detail_raw(&plugin_id, from.as_deref(), &to))
+        Ok(detail_raw.detail_raw(&plugin_id, &instance_id, from.as_deref(), &to))
+    });
+
+    let instance_host = services.plugin_host_arc();
+    dispatcher.register("plugin.instance.list", move |params| {
+        let plugin_id = params::string(params, "pluginId")?;
+        let list = instance_host
+            .as_deref()
+            .map(|host| host.instances(&plugin_id))
+            .unwrap_or_default();
+        Ok(json!({
+            "instances": list.into_iter().map(|item| json!({
+                "instanceId": item.instance_id,
+                "label": item.label,
+            })).collect::<Vec<_>>(),
+        }))
+    });
+
+    let create_host = services.plugin_host_arc();
+    dispatcher.register("plugin.instance.create", move |params| {
+        let plugin_id = params::string(params, "pluginId")?;
+        let label = params::optional_string(params, "label").unwrap_or_default();
+        let created = create_host
+            .as_deref()
+            .and_then(|host| host.create_instance(&plugin_id, &label));
+        match created {
+            Some(item) => Ok(json!({
+                "instanceId": item.instance_id,
+                "label": item.label,
+            })),
+            None => Err(BridgeError::new(
+                "PLUGIN_INSTANCE_UNSUPPORTED",
+                "当前宿主不支持多账号",
+            )),
+        }
+    });
+
+    let rename_host = services.plugin_host_arc();
+    dispatcher.register("plugin.instance.rename", move |params| {
+        let plugin_id = params::string(params, "pluginId")?;
+        let instance_id = params::string(params, "instanceId")?;
+        let label = params::string(params, "label")?;
+        let ok = rename_host
+            .as_deref()
+            .map(|host| host.rename_instance(&plugin_id, &instance_id, &label))
+            .unwrap_or(false);
+        Ok(json!(ok))
+    });
+
+    let delete_host = services.plugin_host_arc();
+    dispatcher.register("plugin.instance.delete", move |params| {
+        let plugin_id = params::string(params, "pluginId")?;
+        let instance_id = params::string(params, "instanceId")?;
+        let ok = delete_host
+            .as_deref()
+            .map(|host| host.delete_instance(&plugin_id, &instance_id))
+            .unwrap_or(false);
+        Ok(json!(ok))
     });
 
     const MODE_PREFIX: &str = "plugin.webOrderMode.";
@@ -339,12 +400,14 @@ fn register_plugins(dispatcher: &mut Dispatcher, services: &AppServices) {
     let read_settings = services.settings_arc();
     dispatcher.register("plugin.detail.order.get", move |params| {
         let plugin_id = params::string(params, "pluginId")?;
+        let instance_id = params::optional_string(params, "instanceId").unwrap_or_default();
+        let key = scoped_plugin_key(&plugin_id, &instance_id);
         let service = SettingsService::new(read_settings.as_deref(), None, None);
         let mode = service
-            .get(&format!("{MODE_PREFIX}{plugin_id}"))
+            .get(&format!("{MODE_PREFIX}{key}"))
             .unwrap_or_else(|| "default".to_string());
         let order: Vec<String> = service
-            .get(&format!("{ORDER_PREFIX}{plugin_id}"))
+            .get(&format!("{ORDER_PREFIX}{key}"))
             .map(|raw| {
                 raw.split(',')
                     .map(str::trim)
@@ -359,22 +422,33 @@ fn register_plugins(dispatcher: &mut Dispatcher, services: &AppServices) {
     let write_settings = services.settings_arc();
     dispatcher.register("plugin.detail.order.set", move |params| {
         let plugin_id = params::string(params, "pluginId")?;
+        let instance_id = params::optional_string(params, "instanceId").unwrap_or_default();
+        let key = scoped_plugin_key(&plugin_id, &instance_id);
         let mode = params::string(params, "mode")?;
         let service = SettingsService::new(write_settings.as_deref(), None, None);
         service
-            .set(&format!("{MODE_PREFIX}{plugin_id}"), &mode)
+            .set(&format!("{MODE_PREFIX}{key}"), &mode)
             .map_err(internal)?;
         if let Some(order) = params::optional_string(params, "order") {
             service
-                .set(&format!("{ORDER_PREFIX}{plugin_id}"), &order)
+                .set(&format!("{ORDER_PREFIX}{key}"), &order)
                 .map_err(internal)?;
         }
         Ok(json!(true))
     });
 }
 
+/// 设置项里的插件路由键：默认实例沿用旧键，其它实例追加 `#实例`。
+fn scoped_plugin_key(plugin_id: &str, instance_id: &str) -> String {
+    if instance_id.is_empty() {
+        plugin_id.to_string()
+    } else {
+        format!("{plugin_id}#{instance_id}")
+    }
+}
+
 fn register_plugin_runtime(dispatcher: &mut Dispatcher, services: &AppServices) {
-    use crate::platform::plugin::PluginWebRequest;
+    use crate::platform::plugin::{PluginScope, PluginWebRequest};
     use crate::services::plugin_header;
     use crate::services::plugin_runtime;
 
@@ -405,11 +479,13 @@ fn register_plugin_runtime(dispatcher: &mut Dispatcher, services: &AppServices) 
     let action_widgets = widgets.clone();
     dispatcher.register("plugin.action", move |params| {
         let plugin_id = params::string(params, "pluginId")?;
+        let instance_id = params::optional_string(params, "instanceId").unwrap_or_default();
         let action_id = params::string(params, "actionId")?;
         let value = params::optional_string(params, "value");
+        let scope = PluginScope::new(plugin_id, instance_id);
         Ok(plugin_runtime::action(
             action_widgets.as_deref(),
-            &plugin_id,
+            &scope,
             &action_id,
             value.as_deref(),
         ))
@@ -419,18 +495,20 @@ fn register_plugin_runtime(dispatcher: &mut Dispatcher, services: &AppServices) 
     let session_sessions = sessions.clone();
     dispatcher.register("plugin.session.submit", move |params| {
         let plugin_id = params::string(params, "pluginId")?;
+        let instance_id = params::optional_string(params, "instanceId").unwrap_or_default();
         let key = params::string(params, "key")?;
         let text = params::string(params, "text")?;
+        let scope = PluginScope::new(plugin_id, instance_id);
         // 前端传的是节点的 `submitTo`，形如 `session:<key>`（两段）；
         // 插件 `sessionStart` 要的是第二段（`options.sessionKey`）。
         let session_key = key.strip_prefix("session:").unwrap_or(&key).to_string();
         // 兜底：详情页没出现过绑定（例如插件卡里的对话）时也要把会话起起来
         if let Some(sessions) = session_sessions.as_deref() {
-            sessions.ensure(&plugin_id, &session_key);
+            sessions.ensure(&scope, &session_key);
         }
         Ok(plugin_runtime::session_submit(
             session_widgets.as_deref(),
-            &plugin_id,
+            &scope,
             &key,
             &text,
         ))
@@ -445,6 +523,7 @@ fn register_plugin_runtime(dispatcher: &mut Dispatcher, services: &AppServices) 
     let fetch_web = web.clone();
     dispatcher.register("http.fetch", move |params| {
         let plugin_id = params::string(params, "pluginId")?;
+        let instance_id = params::optional_string(params, "instanceId").unwrap_or_default();
         let url = params::string(params, "url")?;
         let headers = params
             .and_then(|value| value.get("headers"))
@@ -468,9 +547,10 @@ fn register_plugin_runtime(dispatcher: &mut Dispatcher, services: &AppServices) 
             body: params::optional_string(params, "body"),
             timeout_ms,
         };
+        let scope = PluginScope::new(plugin_id, instance_id);
         Ok(plugin_runtime::http_fetch(
             fetch_web.as_deref(),
-            &plugin_id,
+            &scope,
             &request,
         ))
     });
@@ -483,10 +563,12 @@ fn register_plugin_runtime(dispatcher: &mut Dispatcher, services: &AppServices) 
     let tree_widgets = widgets;
     dispatcher.register("panel.widget.tree", move |params| {
         let plugin_id = params::string(params, "pluginId")?;
+        let instance_id = params::optional_string(params, "instanceId").unwrap_or_default();
         let widget_id = params::string(params, "widgetId")?;
+        let scope = PluginScope::new(plugin_id, instance_id);
         Ok(plugin_runtime::widget_tree(
             tree_widgets.as_deref(),
-            &plugin_id,
+            &scope,
             &widget_id,
         ))
     });
@@ -862,6 +944,7 @@ fn register_dashboard(dispatcher: &mut Dispatcher, services: &AppServices) {
         let card_type = params::string(params, "type")?;
         let source_key = params::optional_string(params, "sourceKey");
         let metric_key = params::optional_string(params, "metricKey");
+        let instance_id = params::optional_string(params, "instanceId");
         let config_json = params::optional_string(params, "configJson");
         let (ok, message) = DashboardService::new(add_db.as_ref())
             .add_card(
@@ -869,6 +952,7 @@ fn register_dashboard(dispatcher: &mut Dispatcher, services: &AppServices) {
                 &card_type,
                 source_key.as_deref(),
                 metric_key.as_deref(),
+                instance_id.as_deref(),
                 config_json.as_deref(),
             )
             .map_err(internal)?;
@@ -934,8 +1018,15 @@ fn register_dashboard(dispatcher: &mut Dispatcher, services: &AppServices) {
         let card_id = params::string(params, "cardId")?;
         let source_key = params::string(params, "sourceKey")?;
         let metric_key = params::optional_string(params, "metricKey");
+        let instance_id = params::optional_string(params, "instanceId");
         DashboardService::new(rebind_db.as_ref())
-            .rebind_metric_card(&tab_id, &card_id, &source_key, metric_key.as_deref())
+            .rebind_metric_card(
+                &tab_id,
+                &card_id,
+                &source_key,
+                metric_key.as_deref(),
+                instance_id.as_deref(),
+            )
             .map(|value| json!(value))
             .map_err(internal)
     });
@@ -1194,12 +1285,26 @@ mod tests {
         for method in ["core.version", "system.usage", "system.trim"] {
             assert!(registered.contains(&method), "缺少注册：{method}");
         }
-        assert_eq!(registered.len(), BRIDGE_METHODS.len() + 3);
+        // 3 个内核方法 + surface.enter 都不依赖业务服务，装配与否都注册
+        assert_eq!(registered.len(), BRIDGE_METHODS.len() + 4);
         for method in BRIDGE_METHODS {
             assert!(registered.contains(&method), "缺少注册：{method}");
         }
         for method in MIGRATED_METHODS {
             assert!(BRIDGE_METHODS.contains(&method), "迁移清单里出现了不存在的桥方法：{method}");
+        }
+        // 插件实例方法只随业务服务注册（旧 Kotlin 兜底桥不实现），单独校验
+        let services = services();
+        let mut with_services = Dispatcher::new();
+        register_all(&mut with_services, Some(&services));
+        let registered_with_services = with_services.implemented_methods();
+        for method in [
+            "plugin.instance.list",
+            "plugin.instance.create",
+            "plugin.instance.rename",
+            "plugin.instance.delete",
+        ] {
+            assert!(registered_with_services.contains(&method), "缺少注册：{method}");
         }
         // 88 个业务方法已全部迁移，未注册的方法只能是不存在的名字
         let envelope = dispatcher.dispatch("plugin.not.exists", None);

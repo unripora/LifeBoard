@@ -5,11 +5,14 @@ import android.net.Uri
 import com.lifeboard.app.rust.PluginWebRuntime
 import com.lifeboard.server.plugin.CredentialVault
 import com.lifeboard.server.plugin.InstallOutcome
+import com.lifeboard.server.plugin.PluginInstances
 import com.lifeboard.server.plugin.PluginManager
 import com.lifeboard.server.plugin.js.JsPluginLoader
+import com.lifeboard.server.db.DatabaseProviders
 import com.lifeboard.shared.platform.PendingPlugin
 import com.lifeboard.shared.platform.PickedFile
 import com.lifeboard.shared.platform.PluginHost
+import com.lifeboard.shared.platform.PluginInstance
 import com.lifeboard.shared.platform.PluginInstallResult
 import com.lifeboard.shared.platform.PluginList
 import com.lifeboard.shared.platform.PluginSummary
@@ -183,4 +186,49 @@ class AndroidPluginHost(
 
     override suspend fun clearCredentials(pluginId: String): Int =
         CredentialVault.clearPlugin(appContext, pluginId)
+
+    override suspend fun instances(pluginId: String): List<PluginInstance> =
+        withContext(Dispatchers.IO) {
+            PluginInstances.list(appContext, pluginId).map { record ->
+                PluginInstance(
+                    instanceId = record.instanceId,
+                    pluginId = pluginId,
+                    label = record.label,
+                )
+            }
+        }
+
+    override suspend fun createInstance(pluginId: String, label: String): PluginInstance? =
+        withContext(Dispatchers.IO) {
+            val store = DatabaseProviders.pluginInstanceStore(appContext)
+            // 先把默认实例落库：否则首个新账号建好后，默认账号会因「没有行」而从列表中消失
+            store.ensureDefault(pluginId)
+            val finalLabel = label.trim().ifEmpty {
+                "账号 ${store.list(pluginId).size + 1}"
+            }
+            val record = store.create(pluginId, finalLabel)
+            PluginInstance(
+                instanceId = record.instanceId,
+                pluginId = pluginId,
+                label = record.label,
+            )
+        }
+
+    override suspend fun renameInstance(
+        pluginId: String,
+        instanceId: String,
+        label: String,
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (label.isBlank()) return@withContext false
+        DatabaseProviders.pluginInstanceStore(appContext).rename(pluginId, instanceId, label.trim())
+        true
+    }
+
+    override suspend fun deleteInstance(pluginId: String, instanceId: String): Boolean =
+        withContext(Dispatchers.IO) {
+            // 默认实例承载升级前的历史数据，不允许删除
+            if (instanceId.isEmpty()) return@withContext false
+            DatabaseProviders.pluginInstanceStore(appContext).softDelete(pluginId, instanceId)
+            true
+        }
 }

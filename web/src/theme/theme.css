@@ -167,6 +167,15 @@ body {
   scrollbar-width: none;
 }
 
+/* 卡片区与编辑按钮同处一层：卡片滚动，按钮始终留在可视区 */
+.lb-topbar-cardbar {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 .lb-topbar-cards::-webkit-scrollbar {
   display: none;
 }
@@ -3639,6 +3648,246 @@ body {
 .lb-topbar-grip:disabled {
   opacity: 0.35;
   cursor: default;
+}
+
+/* 拖拽把手已改为长按整卡；`lb-topbar-grip` 属于已公开的稳定类名，保留兼容不再渲染 */
+
+/* 聚合入口：同插件的多张纯展示卡片收成一张 */
+.lb-topbar-group-entry {
+  cursor: pointer;
+}
+
+.lb-topbar-group-title {
+  max-width: 128px;
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lb-topbar-group-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 4px;
+  border-radius: 7px;
+  background: var(--surface-variant);
+  color: var(--on-surface-variant);
+  font-size: 10px;
+  line-height: 1;
+}
+
+/* 浮层挂在 body 上，避开顶栏横向滚动容器的裁剪 */
+.lb-topbar-popover {
+  position: fixed;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 280px;
+  max-height: 360px;
+  padding: 6px;
+  overflow-y: auto;
+  border: 1px solid var(--outline-variant);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: 0 10px 28px color-mix(in srgb, #000 28%, transparent);
+}
+
+.lb-topbar-popover-section {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.lb-topbar-popover-account {
+  padding: 4px 8px 2px;
+  color: var(--on-surface-variant);
+  font-size: 11px;
+}
+
+.lb-topbar-popover-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--on-surface);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.lb-topbar-popover-item:hover {
+  background: var(--surface-variant);
+}
+
+.lb-topbar-popover-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lb-topbar-popover-value {
+  flex: 0 0 auto;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 右键快速查看：浮层标题与隐藏标记 */
+.lb-topbar-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px 6px;
+  border-bottom: 1px solid var(--outline-variant);
+  color: var(--on-surface);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.lb-topbar-popover-count {
+  color: var(--on-surface-variant);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.lb-topbar-popover-item-hidden {
+  opacity: 0.5;
+}
+
+.lb-topbar-popover-note {
+  flex: 0 0 auto;
+  padding: 1px 4px;
+  border: 1px solid var(--outline-variant);
+  border-radius: 6px;
+  color: var(--on-surface-variant);
+  font-size: 10px;
+}
+
+/* 编辑抽屉：纵向排序，卡片再多也不用在窄条里横着挪 */
+.lb-topbar-drawer {
+  position: fixed;
+  top: calc(var(--topbar-height) + 6px);
+  left: 50%;
+  z-index: 58;
+  display: flex;
+  flex-direction: column;
+  width: min(520px, calc(100vw - 24px));
+  max-height: min(60vh, 480px);
+  padding: 10px;
+  border: 1px solid var(--outline-variant);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: 0 16px 40px color-mix(in srgb, #000 30%, transparent);
+  transform: translateX(-50%);
+}
+
+.lb-topbar-drawer-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 4px 8px;
+}
+
+.lb-topbar-drawer-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.lb-topbar-drawer-hint {
+  flex: 1 1 auto;
+  color: var(--on-surface-variant);
+  font-size: 11px;
+}
+
+.lb-topbar-drawer-done {
+  padding: 4px 10px;
+  border: 1px solid var(--outline-variant);
+  border-radius: 8px;
+  background: var(--surface-variant);
+  color: var(--on-surface);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.lb-topbar-drawer-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+}
+
+.lb-topbar-drawer-section {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-bottom: 4px;
+}
+
+.lb-topbar-drawer-section-title {
+  padding: 6px 6px 2px;
+  color: var(--on-surface-variant);
+  font-size: 11px;
+}
+
+.lb-topbar-drawer-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  background: var(--surface);
+  cursor: grab;
+}
+
+.lb-topbar-drawer-row:hover {
+  background: var(--surface-variant);
+}
+
+.lb-topbar-drawer-row-pinned {
+  background: color-mix(in srgb, var(--surface-variant) 70%, transparent);
+  cursor: default;
+}
+
+.lb-topbar-drawer-row-hidden {
+  opacity: 0.45;
+}
+
+.lb-topbar-drawer-row-dragging {
+  z-index: 2;
+  box-shadow: 0 6px 18px color-mix(in srgb, #000 25%, transparent);
+}
+
+.lb-topbar-drawer-row-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lb-topbar-drawer-row-account {
+  flex: 0 0 auto;
+  color: var(--on-surface-variant);
+  font-size: 11px;
+}
+
+.lb-topbar-drawer-row-value {
+  flex: 0 0 auto;
+  color: var(--on-surface-variant);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 .lb-topbar-tool {

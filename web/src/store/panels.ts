@@ -41,6 +41,8 @@ interface PanelsStore {
     type: string
     sourceKey?: string
     metricKey?: string
+    /** 指标卡绑定的账号实例；默认实例为空串 */
+    instanceId?: string
     configJson?: string
   }) => Promise<CardAddResultDto>
   deleteCard: (tabId: string, cardId: string) => Promise<boolean>
@@ -54,6 +56,7 @@ interface PanelsStore {
     cardId: string,
     sourceKey: string,
     metricKey: string | null,
+    instanceId?: string,
   ) => Promise<boolean>
   /** 页签删空或全隐藏时恢复默认（S2） */
   restoreTabs: () => Promise<boolean>
@@ -233,8 +236,14 @@ export const usePanels = create<PanelsStore>((set, get) => ({
     return ok
   },
 
-  async rebindCardMetric(tabId, cardId, sourceKey, metricKey) {
-    const ok = await bridge.call('panel.card.rebind', { tabId, cardId, sourceKey, metricKey })
+  async rebindCardMetric(tabId, cardId, sourceKey, metricKey, instanceId) {
+    const ok = await bridge.call('panel.card.rebind', {
+      tabId,
+      cardId,
+      sourceKey,
+      metricKey,
+      instanceId,
+    })
     if (ok) await syncAfterCardWrite(get)
     return ok
   },

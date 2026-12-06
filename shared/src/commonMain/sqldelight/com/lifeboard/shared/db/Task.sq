@@ -30,7 +30,8 @@ CREATE TABLE `task` (
     `doneRemindLevel` INTEGER NOT NULL,
     `doneToastEnabled` INTEGER NOT NULL,
     `windowOffsetMinutes` INTEGER NOT NULL,
-    `updatedAt` INTEGER NOT NULL
+    `updatedAt` INTEGER NOT NULL,
+    `instanceId` TEXT NOT NULL DEFAULT ''
 );
 
 -- 每日完成记录。同一任务同一天只应有一条，故以 (taskId, date) 为主键。

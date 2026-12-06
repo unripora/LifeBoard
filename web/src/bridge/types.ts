@@ -39,6 +39,8 @@ export interface PanelCardDto {
   order: number
   sourceKey: string | null
   metricKey: string | null
+  /** 指标卡绑定的账号实例；空/缺省表示默认账号 */
+  instanceId: string | null
   configJson: string | null
   enabled: boolean
 }
@@ -108,10 +110,14 @@ export interface MetricOptionDto {
   metricKey: string | null
   label: string
   unit: string
+  /** 默认账号为空串 */
+  instanceId: string
+  instanceLabel: string
 }
 
 export interface MetricSourceDto {
   sourceKey: string
+  instanceId: string
   displayName: string
   groupName: string
   metrics: MetricOptionDto[]
@@ -265,6 +271,8 @@ export interface PluginWidgetDto {
   widgetId: string
   title: string
   size: string
+  instanceId: string
+  instanceLabel: string
 }
 
 /** 插件顶栏/通知卡片（`plugin.header.list`） */
@@ -272,6 +280,9 @@ export interface PluginHeaderCardDto {
   pluginId: string
   pluginName: string
   cardId: string
+  /** 默认实例为空串 */
+  instanceId: string
+  instanceLabel: string
   title: string
   icon: string
   value: string
@@ -549,6 +560,7 @@ export interface LoginFieldDto {
 /** state：NEED_INPUT / SUCCESS / FAILED / CLOSED */
 export interface LoginUiDto {
   pluginId: string
+  instanceId: string
   displayName: string
   state: string
   prompt: string
@@ -557,12 +569,21 @@ export interface LoginUiDto {
   error: string | null
   canRestart: boolean
   message: string | null
+  /** 登录成功时插件给出的账号名；用于回填实例名 */
+  accountName: string | null
+}
+
+export interface PluginInstanceDto {
+  instanceId: string
+  label: string
 }
 
 /** plugin.detail：插件已不在盘上时 info 与 root 都为 null */
 export interface PluginDetailDto {
   info: PluginRowDto | null
   root: PluginNodeDto | null
+  instances: PluginInstanceDto[]
+  instanceId: string
 }
 
 export interface RawRecordDto {
@@ -1121,6 +1142,7 @@ export interface BridgeMethods {
       type: string
       sourceKey?: string
       metricKey?: string
+      instanceId?: string
       configJson?: string
     }
     result: CardAddResultDto
@@ -1138,7 +1160,13 @@ export interface BridgeMethods {
   }
   /** 指标卡换源（S2）：保留卡片位置，只改绑定 */
   'panel.card.rebind': {
-    params: { tabId: string; cardId: string; sourceKey: string; metricKey?: string | null }
+    params: {
+      tabId: string
+      cardId: string
+      sourceKey: string
+      metricKey?: string | null
+      instanceId?: string
+    }
     result: boolean
   }
   /** 页签删空或全隐藏时恢复默认（S2） */
@@ -1155,7 +1183,7 @@ export interface BridgeMethods {
   'panel.chart.sources': { params: undefined; result: ChartSourceDto[] }
   'panel.widget.list': { params: undefined; result: PluginWidgetDto[] }
   'panel.widget.tree': {
-    params: { pluginId: string; widgetId: string }
+    params: { pluginId: string; widgetId: string; instanceId?: string }
     result: { root: PluginNodeDto | null }
   }
   /** 插件顶栏/通知卡片：只调用已信任插件的 headerUi */
@@ -1171,12 +1199,12 @@ export interface BridgeMethods {
     result: { ok: boolean }
   }
   'plugin.action': {
-    params: { pluginId: string; actionId: string; value?: string }
+    params: { pluginId: string; actionId: string; value?: string; instanceId?: string }
     result: ActionResultDto
   }
   /** 把输入投给插件的会话源（chat composer，M6） */
   'plugin.session.submit': {
-    params: { pluginId: string; key: string; text: string }
+    params: { pluginId: string; key: string; text: string; instanceId?: string }
     result: ActionResultDto
   }
   /** 插件网页入口（M7）；没有入口时 available=false，前端回落节点协议 */
@@ -1185,6 +1213,7 @@ export interface BridgeMethods {
   'http.fetch': {
     params: {
       pluginId: string
+      instanceId?: string
       url: string
       method?: string
       headers?: Record<string, string>
@@ -1230,15 +1259,40 @@ export interface BridgeMethods {
   'plugin.enabled': { params: { pluginId: string; enabled: boolean }; result: boolean }
   'plugin.uninstall': { params: { pluginId: string; clearData: boolean }; result: boolean }
   'plugin.clearData': { params: { pluginId: string }; result: boolean }
-  'plugin.sync': { params: { pluginId: string }; result: ActionResultDto }
+  'plugin.sync': { params: { pluginId: string; instanceId?: string }; result: ActionResultDto }
   'plugin.auth': {
-    params: { pluginId: string; intent: string; values?: Record<string, string> }
+    params: {
+      pluginId: string
+      instanceId?: string
+      intent: string
+      values?: Record<string, string>
+    }
     result: LoginUiDto
   }
-  'plugin.detail': { params: { pluginId: string }; result: PluginDetailDto }
+  'plugin.detail': {
+    params: { pluginId: string; instanceId?: string }
+    result: PluginDetailDto
+  }
   'plugin.detail.raw': {
-    params: { pluginId: string; from?: string | null; to: string }
+    params: { pluginId: string; instanceId?: string; from?: string | null; to: string }
     result: PluginRawDto
+  }
+  /** 账号实例：列表 / 新建 / 改名 / 软删 */
+  'plugin.instance.list': {
+    params: { pluginId: string }
+    result: { instances: PluginInstanceDto[] }
+  }
+  'plugin.instance.create': {
+    params: { pluginId: string; label?: string }
+    result: PluginInstanceDto
+  }
+  'plugin.instance.rename': {
+    params: { pluginId: string; instanceId: string; label: string }
+    result: boolean
+  }
+  'plugin.instance.delete': {
+    params: { pluginId: string; instanceId: string }
+    result: boolean
   }
   /** 插件详情区块顺序（S2）：默认 / 自定义 */
   'plugin.detail.order.get': {

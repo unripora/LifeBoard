@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import type { PluginRowDto } from '../bridge/types'
 import { PageTitle } from '../components/Card'
+import { PluginLoginDialog } from '../components/PluginLoginDialog'
 import { usePlugins } from '../store/plugins'
 
 /**
@@ -18,9 +19,6 @@ export function PluginsPage() {
   const error = usePlugins((s) => s.error)
   const message = usePlugins((s) => s.message)
   const consuming = usePlugins((s) => s.installing)
-  const login = usePlugins((s) => s.login)
-  const loginValues = usePlugins((s) => s.loginValues)
-  const loginBusy = usePlugins((s) => s.loginBusy)
   const confirmUninstall = usePlugins((s) => s.confirmUninstall)
   const conflict = usePlugins((s) => s.conflict)
 
@@ -33,10 +31,6 @@ export function PluginsPage() {
   const uninstall = usePlugins((s) => s.uninstall)
   const sync = usePlugins((s) => s.sync)
   const startLogin = usePlugins((s) => s.startLogin)
-  const updateLoginValue = usePlugins((s) => s.updateLoginValue)
-  const submitLogin = usePlugins((s) => s.submitLogin)
-  const restartLogin = usePlugins((s) => s.restartLogin)
-  const cancelLogin = usePlugins((s) => s.cancelLogin)
   const logout = usePlugins((s) => s.logout)
   const openUninstall = usePlugins((s) => s.openUninstall)
   const closeConfirm = usePlugins((s) => s.closeConfirm)
@@ -213,45 +207,7 @@ export function PluginsPage() {
         </div>
       )}
 
-      {login && (
-        <div className="lb-modal" role="dialog" aria-modal="true">
-          <div className="lb-modal-card">
-            <div className="lb-modal-head">
-              <strong>{login.displayName} 登录</strong>
-              <button className="lb-btn lb-btn-ghost" onClick={cancelLogin}>
-                关闭
-              </button>
-            </div>
-            {login.prompt && <div className="lb-hint">{login.prompt}</div>}
-            {login.captchaImage && (
-              <img className="lb-captcha" src={login.captchaImage} alt="验证码" />
-            )}
-            {login.fields.map((field) => (
-              <label className="lb-field" key={field.name}>
-                <span>{field.displayName}</span>
-                <input
-                  type={field.secret ? 'password' : 'text'}
-                  placeholder={field.hint}
-                  value={loginValues[field.name] ?? ''}
-                  disabled={loginBusy}
-                  onChange={(event) => updateLoginValue(field.name, event.target.value)}
-                />
-              </label>
-            ))}
-            {login.error && <div className="lb-form-error">{login.error}</div>}
-            <div className="lb-modal-actions">
-              {login.canRestart && (
-                <button className="lb-btn" disabled={loginBusy} onClick={() => void restartLogin()}>
-                  重新输入账号
-                </button>
-              )}
-              <button className="lb-btn lb-btn-primary" disabled={loginBusy} onClick={() => void submitLogin()}>
-                {loginBusy ? '正在提交…' : '登录'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <PluginLoginDialog />
     </div>
   )
 }

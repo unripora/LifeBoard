@@ -23,7 +23,9 @@ use crate::platform::SettingsStore;
 /// 每个设备保留的备份份数。
 pub const MAX_BACKUPS: usize = 10;
 
-const ARCHIVE_VERSION: i64 = 1;
+/// 归档索引版本。v2 起快照带 `instanceId`；读取侧不校验该字段，
+/// 旧索引仍能解析，写入时统一升级为新版本。
+const ARCHIVE_VERSION: i64 = 2;
 
 /// 远端备份索引。字段名与前端 DTO 对齐（camelCase）。
 #[derive(Debug, Clone, Serialize, Deserialize)]

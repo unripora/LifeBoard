@@ -26,11 +26,28 @@ import com.lifeboard.core.source.DataSource
  */
 object SourceProviderRegistry {
 
-    /** 一个可被 Worker 主动拉取的源：标识 + 造实例的方法 */
+    /**
+     * 一个可被 Worker 主动拉取的源：标识 + 造实例的方法。
+     *
+     * 身份是 `(source.key, instanceId)` 的复合键：`source.key` 不含实例
+     * （落库格式保持 `PLUGIN_{id}:{metric}` 不变），如果只按 key 去重，
+     * 同一插件的第二个账号会被当成重复项直接丢掉——表现为「加了账号但永远不采」。
+     */
     class Provider(
         val source: SourceRef,
         val factory: (Context) -> DataSource,
-    )
+    ) {
+        /** 账号实例；内置源与默认账号为空串 */
+        val instanceId: String = (source as? SourceRef.Plugin)?.instanceId.orEmpty()
+
+        /** 注册表内唯一身份，供去重与日志使用 */
+        val identity: String = "${source.key}#$instanceId"
+
+        /** 是否就是这个源的注册项 */
+        fun matches(ref: SourceRef): Boolean =
+            source.key == ref.key &&
+                instanceId == (ref as? SourceRef.Plugin)?.instanceId.orEmpty()
+    }
 
     /**
      * 内置的主动拉取源。
@@ -70,7 +87,7 @@ object SourceProviderRegistry {
      * 是跳过它，而不是让整个聚合任务失败。
      */
     fun create(context: Context, source: SourceRef): DataSource? =
-        providers().firstOrNull { it.source.key == source.key }?.factory?.invoke(context)
+        providers().firstOrNull { it.matches(source) }?.factory?.invoke(context)
 
     /**
      * 对指定日期跑一遍全部主动拉取源。

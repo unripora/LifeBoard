@@ -83,7 +83,13 @@ export function PanelCardView({
           </Card>
         )
       }
-      return <WidgetCard pluginId={config.pluginId} widgetId={config.widgetId} />
+      return (
+        <WidgetCard
+          pluginId={config.pluginId}
+          widgetId={config.widgetId}
+          instanceId={config.instanceId}
+        />
+      )
     }
     default:
       return (

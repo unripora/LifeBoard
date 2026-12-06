@@ -7,7 +7,7 @@
 use base64::Engine as _;
 use chrono::{Duration as ChronoDuration, Local};
 use lifeboard_core::db::Db;
-use lifeboard_core::platform::plugin::PluginInvoker;
+use lifeboard_core::platform::plugin::{PluginInvoker, PluginScope};
 use lifeboard_core::platform::SecretCodec;
 use lifeboard_core::plugins::ctx::{
     CtxBackend, DeliveryLevel, NotifyRequest, RawRecord,
@@ -17,11 +17,15 @@ use lifeboard_core::services::backfill as backfill_service;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-/// 某插件的上下文后端。
+/// 某个插件实例的上下文后端。
+///
+/// 作用域同时决定三件事：凭据/原始记录/查询痕迹落在哪一行、
+/// 指标写入带哪个 `instanceId`、文件落在哪个私有目录。
+/// `ctx.pluginId()` 仍返回 manifest id，插件源码无感知。
 pub struct HostContext {
     db: Arc<Db>,
     secret: Arc<dyn SecretCodec>,
-    plugin_id: String,
+    scope: PluginScope,
     collect_date: Arc<Mutex<String>>,
     root: PathBuf,
     ws: Arc<crate::plugins::ws::WsHub>,
@@ -34,18 +38,18 @@ impl HostContext {
     pub fn new(
         db: Arc<Db>,
         secret: Arc<dyn SecretCodec>,
-        plugin_id: String,
+        scope: PluginScope,
         collect_date: Arc<Mutex<String>>,
         ws: Arc<crate::plugins::ws::WsHub>,
         sessions: Arc<crate::plugins::session::SessionHub>,
         invoker: Option<Arc<dyn PluginInvoker>>,
     ) -> Self {
-        let root = crate::platform::files::plugin_data_dir(&plugin_id)
+        let root = crate::platform::files::plugin_instance_dir(&scope.plugin_id, &scope.instance_id)
             .unwrap_or_else(|_| crate::platform::files::lifeboard_dir().join("plugins"));
         Self {
             db,
             secret,
-            plugin_id,
+            scope,
             collect_date,
             root,
             ws,
@@ -54,8 +58,16 @@ impl HostContext {
         }
     }
 
+    fn plugin_id(&self) -> &str {
+        &self.scope.plugin_id
+    }
+
+    fn instance_id(&self) -> &str {
+        &self.scope.instance_id
+    }
+
     fn source_key(&self, metric_key: &str) -> String {
-        format!("PLUGIN_{}:{}", self.plugin_id, metric_key)
+        format!("PLUGIN_{}:{}", self.plugin_id(), metric_key)
     }
 
     fn now_millis() -> i64 {
@@ -81,13 +93,17 @@ impl HostContext {
 
 impl CtxBackend for HostContext {
     fn credentials_get(&self, slot: &str) -> Result<Option<String>, String> {
-        let plugin_id = self.plugin_id.clone();
+        let plugin_id = self.plugin_id().to_string();
+        let instance_id = self.instance_id().to_string();
         let cipher = self.db.with_writer(|conn| {
             let mut stmt = conn
-                .prepare("SELECT cipherText FROM plugin_credential WHERE pluginId = ? AND slot = ?")
+                .prepare(
+                    "SELECT cipherText FROM plugin_credential \
+                     WHERE pluginId = ? AND instanceId = ? AND slot = ?",
+                )
                 .map_err(|error| error.to_string())?;
             let mut rows = stmt
-                .query((plugin_id.as_str(), slot))
+                .query((plugin_id.as_str(), instance_id.as_str(), slot))
                 .map_err(|error| error.to_string())?;
             match rows.next().map_err(|error| error.to_string())? {
                 Some(row) => Ok(Some(row.get::<_, String>(0).map_err(|e| e.to_string())?)),
@@ -108,12 +124,14 @@ impl CtxBackend for HostContext {
     }
 
     fn credentials_set(&self, slot: &str, value: Option<&str>) -> Result<(), String> {
-        let plugin_id = self.plugin_id.clone();
+        let plugin_id = self.plugin_id().to_string();
+        let instance_id = self.instance_id().to_string();
         let Some(value) = value else {
             self.db.with_writer(|conn| {
                 conn.execute(
-                    "DELETE FROM plugin_credential WHERE pluginId = ? AND slot = ?",
-                    (plugin_id.as_str(), slot),
+                    "DELETE FROM plugin_credential \
+                     WHERE pluginId = ? AND instanceId = ? AND slot = ?",
+                    (plugin_id.as_str(), instance_id.as_str(), slot),
                 )
                 .map_err(|error| error.to_string())?;
                 Ok(())
@@ -125,9 +143,15 @@ impl CtxBackend for HostContext {
         let now = Self::now_millis();
         self.db.with_writer(|conn| {
             conn.execute(
-                "INSERT OR REPLACE INTO plugin_credential(pluginId, slot, cipherText, updatedAt) \
-                 VALUES (?, ?, ?, ?)",
-                (plugin_id.as_str(), slot, cipher.as_str(), now),
+                "INSERT OR REPLACE INTO plugin_credential(pluginId, instanceId, slot, cipherText, updatedAt) \
+                 VALUES (?, ?, ?, ?, ?)",
+                (
+                    plugin_id.as_str(),
+                    instance_id.as_str(),
+                    slot,
+                    cipher.as_str(),
+                    now,
+                ),
             )
             .map_err(|error| error.to_string())?;
             Ok(())
@@ -135,10 +159,14 @@ impl CtxBackend for HostContext {
     }
 
     fn credentials_clear(&self) -> Result<(), String> {
-        let plugin_id = self.plugin_id.clone();
+        let plugin_id = self.plugin_id().to_string();
+        let instance_id = self.instance_id().to_string();
         self.db.with_writer(|conn| {
-            conn.execute("DELETE FROM plugin_credential WHERE pluginId = ?", [plugin_id.as_str()])
-                .map_err(|error| error.to_string())?;
+            conn.execute(
+                "DELETE FROM plugin_credential WHERE pluginId = ? AND instanceId = ?",
+                (plugin_id.as_str(), instance_id.as_str()),
+            )
+            .map_err(|error| error.to_string())?;
             Ok(())
         })
     }
@@ -153,23 +181,33 @@ impl CtxBackend for HostContext {
             return Ok(Vec::new());
         }
         let source = self.source_key(key);
+        let instance = self.instance_id().to_string();
         let today = Local::now().date_naive();
         let from = (today - ChronoDuration::days(days as i64 - 1)).to_string();
         let to = today.to_string();
         self.db.with_writer(|conn| {
             let mut stmt = conn
                 .prepare(
-                    "SELECT date, value FROM metric WHERE sourceType = ? AND date BETWEEN ? AND ? \
+                    "SELECT date, value FROM metric \
+                     WHERE sourceType = ? AND instanceId = ? AND date BETWEEN ? AND ? \
                      ORDER BY date ASC",
                 )
                 .map_err(|error| error.to_string())?;
             let rows = stmt
-                .query_map((source.as_str(), from.as_str(), to.as_str()), |row| {
-                    Ok(MetricSample {
-                        date: row.get(0)?,
-                        value: row.get(1)?,
-                    })
-                })
+                .query_map(
+                    (
+                        source.as_str(),
+                        instance.as_str(),
+                        from.as_str(),
+                        to.as_str(),
+                    ),
+                    |row| {
+                        Ok(MetricSample {
+                            date: row.get(0)?,
+                            value: row.get(1)?,
+                        })
+                    },
+                )
                 .map_err(|error| error.to_string())?;
             rows.collect::<Result<Vec<_>, _>>()
                 .map_err(|error| error.to_string())
@@ -185,23 +223,31 @@ impl CtxBackend for HostContext {
         if key.trim().is_empty() || records.is_empty() {
             return Ok(());
         }
-        let plugin_id = self.plugin_id.clone();
+        let plugin_id = self.plugin_id().to_string();
+        let instance_id = self.instance_id().to_string();
         let metric_key = key.to_string();
         let date = self.effective_date(date);
         self.db.with_writer(|conn| {
             conn.execute(
-                "DELETE FROM plugin_raw_record WHERE pluginId = ? AND date = ? AND metricKey = ?",
-                (plugin_id.as_str(), date.as_str(), metric_key.as_str()),
+                "DELETE FROM plugin_raw_record \
+                 WHERE pluginId = ? AND instanceId = ? AND date = ? AND metricKey = ?",
+                (
+                    plugin_id.as_str(),
+                    instance_id.as_str(),
+                    date.as_str(),
+                    metric_key.as_str(),
+                ),
             )
             .map_err(|error| error.to_string())?;
             for (index, record) in records.iter().enumerate() {
                 conn.execute(
-                    "INSERT INTO plugin_raw_record(pluginId, date, metricKey, timestamp, value, detail, seq) \
-                     VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO plugin_raw_record(pluginId, date, metricKey, instanceId, timestamp, value, detail, seq) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         plugin_id.as_str(),
                         date.as_str(),
                         metric_key.as_str(),
+                        instance_id.as_str(),
                         record.timestamp,
                         record.value,
                         record.detail.clone().unwrap_or_default(),
@@ -211,8 +257,14 @@ impl CtxBackend for HostContext {
                 .map_err(|error| error.to_string())?;
             }
             conn.execute(
-                "INSERT OR REPLACE INTO plugin_metric_query(pluginId, date, metricKey) VALUES (?, ?, ?)",
-                (plugin_id.as_str(), date.as_str(), metric_key.as_str()),
+                "INSERT OR REPLACE INTO plugin_metric_query(pluginId, instanceId, date, metricKey) \
+                 VALUES (?, ?, ?, ?)",
+                (
+                    plugin_id.as_str(),
+                    instance_id.as_str(),
+                    date.as_str(),
+                    metric_key.as_str(),
+                ),
             )
             .map_err(|error| error.to_string())?;
             Ok(())
@@ -223,13 +275,20 @@ impl CtxBackend for HostContext {
         if key.trim().is_empty() {
             return Ok(());
         }
-        let plugin_id = self.plugin_id.clone();
+        let plugin_id = self.plugin_id().to_string();
+        let instance_id = self.instance_id().to_string();
         let metric_key = key.to_string();
         let date = self.effective_date(date);
         self.db.with_writer(|conn| {
             conn.execute(
-                "INSERT OR REPLACE INTO plugin_metric_query(pluginId, date, metricKey) VALUES (?, ?, ?)",
-                (plugin_id.as_str(), date.as_str(), metric_key.as_str()),
+                "INSERT OR REPLACE INTO plugin_metric_query(pluginId, instanceId, date, metricKey) \
+                 VALUES (?, ?, ?, ?)",
+                (
+                    plugin_id.as_str(),
+                    instance_id.as_str(),
+                    date.as_str(),
+                    metric_key.as_str(),
+                ),
             )
             .map_err(|error| error.to_string())?;
             Ok(())
@@ -255,7 +314,10 @@ impl CtxBackend for HostContext {
         })?;
         // 未声明的指标没有量纲，丢弃并记日志（与 Kotlin 一致）
         let Some(bucket) = bucket else {
-            eprintln!("[plugin] {} 上报了未声明的指标 {key}，已丢弃", self.plugin_id);
+            eprintln!(
+                "[plugin] {} 上报了未声明的指标 {key}，已丢弃",
+                self.plugin_id()
+            );
             return Ok(());
         };
         let date = if at.trim().is_empty() {
@@ -263,17 +325,30 @@ impl CtxBackend for HostContext {
         } else {
             at.to_string()
         };
+        let instance_id = self.instance_id().to_string();
         self.db.with_writer(|conn| {
             conn.execute(
-                "INSERT OR IGNORE INTO metric(sourceType, date, bucket, value) VALUES (?, ?, ?, 0)",
-                (source.as_str(), date.as_str(), bucket.as_str()),
+                "INSERT OR IGNORE INTO metric(sourceType, date, bucket, value, updatedAt, instanceId) \
+                 VALUES (?, ?, ?, 0, CAST(strftime('%s','now') AS INTEGER) * 1000, ?)",
+                (
+                    source.as_str(),
+                    date.as_str(),
+                    bucket.as_str(),
+                    instance_id.as_str(),
+                ),
             )
             .map_err(|error| error.to_string())?;
             conn.execute(
                 "UPDATE metric \
                  SET value = value + ?, updatedAt = CAST(strftime('%s','now') AS INTEGER) * 1000 \
-                 WHERE sourceType = ? AND date = ? AND bucket = ?",
-                (value, source.as_str(), date.as_str(), bucket.as_str()),
+                 WHERE sourceType = ? AND instanceId = ? AND date = ? AND bucket = ?",
+                (
+                    value,
+                    source.as_str(),
+                    instance_id.as_str(),
+                    date.as_str(),
+                    bucket.as_str(),
+                ),
             )
             .map_err(|error| error.to_string())?;
             Ok(())
@@ -299,18 +374,19 @@ impl CtxBackend for HostContext {
         if level == "w" || level == "e" {
             crate::log_line(&format!("[plugin:{level}] [{plugin_id}] {message}"));
         } else {
-            eprintln!("[plugin:{}:{level}] {message}", self.plugin_id);
+            eprintln!("[plugin:{}:{level}] {message}", self.plugin_id());
         }
     }
 
     fn emit_stream(&self, text: &str) {
         // 阶段 C 差异：事件推送尚未接线到 Tauri 事件总线，先落日志保证不丢
-        eprintln!("[plugin:{}:stream] {text}", self.plugin_id);
+        eprintln!("[plugin:{}:stream] {text}", self.plugin_id());
     }
 
     fn emit_session(&self, payload: &str) {
-        // 会话事件交给会话中心折成快照；`plugin.detail` 再从快照求值绑定
-        self.sessions.emit(&self.plugin_id, payload);
+        // 会话事件交给会话中心折成快照；`plugin.detail` 再从快照求值绑定。
+        // 作用域带上实例，两个账号的会话不会互相覆盖。
+        self.sessions.emit(&self.scope, payload);
     }
 
     fn collect_date(&self) -> String {
@@ -325,7 +401,7 @@ impl CtxBackend for HostContext {
             .invoker
             .clone()
             .ok_or_else(|| "插件调用能力未装配，无法回补".to_string())?;
-        backfill_service::start(invoker, &self.plugin_id, days)
+        backfill_service::start(invoker, &self.scope, days)
     }
 
     fn ws_call(

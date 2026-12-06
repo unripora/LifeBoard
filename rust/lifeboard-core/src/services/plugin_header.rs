@@ -6,7 +6,7 @@
 //! 这里只处理 JSON：桌面与 Android 的插件运行时分别通过 `PluginInvoker`
 //! 返回 JSON，核心不感知 JS 引擎。
 
-use crate::platform::plugin::{PluginHost, PluginInvoker};
+use crate::platform::plugin::{PluginHost, PluginInstanceInfo, PluginInvoker, PluginScope};
 use serde_json::{json, Value};
 
 /// 单插件最多返回的卡片数
@@ -173,18 +173,37 @@ pub fn list(
                 continue;
             }
         }
-        let Some(raw) = invoker.header_ui(&summary.plugin_id) else {
-            continue;
-        };
-        let Some(items) = raw.as_array() else {
-            continue;
-        };
-        for item in items.iter().take(MAX_CARDS_PER_PLUGIN) {
+        // 一个插件包可以有多个账号实例：每个实例各出一组卡片
+        let mut instances = host.instances(&summary.plugin_id);
+        if instances.is_empty() {
+            instances.push(PluginInstanceInfo::default());
+        }
+        if !instances.iter().any(|item| item.instance_id.is_empty()) {
+            instances.insert(0, PluginInstanceInfo::default());
+        }
+        for instance in instances {
             if cards.len() >= MAX_CARDS_TOTAL {
                 break;
             }
-            if let Some(card) = parse_card(item, &summary.plugin_id, &summary.display_name) {
-                cards.push(card);
+            let scope = PluginScope::new(&summary.plugin_id, &instance.instance_id);
+            let Some(raw) = invoker.header_ui(&scope) else {
+                continue;
+            };
+            let Some(items) = raw.as_array() else {
+                continue;
+            };
+            for item in items.iter().take(MAX_CARDS_PER_PLUGIN) {
+                if cards.len() >= MAX_CARDS_TOTAL {
+                    break;
+                }
+                if let Some(card) = parse_card(
+                    item,
+                    &scope,
+                    &summary.display_name,
+                    &instance.label,
+                ) {
+                    cards.push(card);
+                }
             }
         }
     }
@@ -192,7 +211,12 @@ pub fn list(
     json!({ "cards": cards })
 }
 
-fn parse_card(raw: &Value, plugin_id: &str, plugin_name: &str) -> Option<Value> {
+fn parse_card(
+    raw: &Value,
+    scope: &PluginScope,
+    plugin_name: &str,
+    instance_label: &str,
+) -> Option<Value> {
     let object = raw.as_object()?;
     let card_id = clean(object.get("id")?.as_str()?, MAX_ID)?;
     let value = clean(object.get("value")?.as_str()?, MAX_VALUE)?;
@@ -230,7 +254,9 @@ fn parse_card(raw: &Value, plugin_id: &str, plugin_name: &str) -> Option<Value> 
         .map(str::to_string);
 
     Some(json!({
-        "pluginId": plugin_id,
+        "pluginId": scope.plugin_id,
+        "instanceId": scope.instance_id,
+        "instanceLabel": instance_label,
         "pluginName": plugin_name,
         "cardId": card_id,
         "title": title,
@@ -261,7 +287,7 @@ fn clean(raw: &str, max_chars: usize) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::platform::plugin::{PluginHealth, PluginSummary};
+    use crate::platform::plugin::{PluginHealth, PluginScope, PluginSummary};
     use serde_json::json;
     use std::collections::BTreeMap;
 
@@ -312,39 +338,39 @@ mod tests {
 
     struct FakeInvoker(Value);
     impl PluginInvoker for FakeInvoker {
-        fn health(&self, _: &str) -> Option<PluginHealth> {
+        fn health(&self, _: &PluginScope) -> Option<PluginHealth> {
             None
         }
-        fn auth_state(&self, _: &str) -> Option<crate::platform::plugin::AuthState> {
+        fn auth_state(&self, _: &PluginScope) -> Option<crate::platform::plugin::AuthState> {
             None
         }
-        fn detail_ui(&self, _: &str) -> Option<Value> {
+        fn detail_ui(&self, _: &PluginScope) -> Option<Value> {
             None
         }
-        fn header_ui(&self, _: &str) -> Option<Value> {
+        fn header_ui(&self, _: &PluginScope) -> Option<Value> {
             Some(self.0.clone())
         }
-        fn collect_now(&self, _: &str) -> crate::platform::plugin::CollectOutcome {
+        fn collect_now(&self, _: &PluginScope) -> crate::platform::plugin::CollectOutcome {
             crate::platform::plugin::CollectOutcome::NoData
         }
         fn login(
             &self,
-            _: &str,
+            _: &PluginScope,
             _: &str,
             _: &BTreeMap<String, String>,
         ) -> crate::platform::plugin::LoginResult {
             crate::platform::plugin::LoginResult::Success
         }
-        fn logout(&self, _: &str) {}
+        fn logout(&self, _: &PluginScope) {}
         fn action(
             &self,
-            _: &str,
+            _: &PluginScope,
             _: &str,
             _: Option<&str>,
         ) -> crate::platform::plugin::ActionResult {
             crate::platform::plugin::ActionResult::Done
         }
-        fn submit_session(&self, _: &str, _: &str, _: &str) -> bool {
+        fn submit_session(&self, _: &PluginScope, _: &str, _: &str) -> bool {
             false
         }
     }
@@ -407,5 +433,133 @@ mod tests {
         let invoker = FakeInvoker(json!([{ "id": "x", "value": "1" }]));
         let out = list(Some(&FakeHost), Some(&invoker), Some(&["other".to_string()]));
         assert!(out["cards"].as_array().unwrap().is_empty());
+    }
+
+    struct MultiHost;
+    impl PluginHost for MultiHost {
+        fn engine_available(&self) -> bool {
+            true
+        }
+        fn refresh(&self) -> Vec<PluginSummary> {
+            vec![PluginSummary {
+                plugin_id: "p1".into(),
+                display_name: "插件一".into(),
+                trusted: true,
+                ..Default::default()
+            }]
+        }
+        fn pending(&self) -> Vec<crate::platform::plugin::PendingPlugin> {
+            vec![]
+        }
+        fn broken(&self) -> Vec<crate::platform::plugin::PendingPlugin> {
+            vec![]
+        }
+        fn install(&self, _: &str) -> crate::platform::plugin::PluginInstallResult {
+            crate::platform::plugin::PluginInstallResult::Failed {
+                reason: "no".into(),
+            }
+        }
+        fn confirm_overwrite(&self, _: &str) -> bool {
+            false
+        }
+        fn discard_staged(&self) {}
+        fn trust(&self, _: &str, _: &[String]) -> bool {
+            false
+        }
+        fn revoke_trust(&self, _: &str) -> bool {
+            false
+        }
+        fn uninstall(&self, _: &str, _: bool) -> bool {
+            false
+        }
+        fn clear_plugin_data(&self, _: &str) -> bool {
+            false
+        }
+        fn uninstall_pending(&self, _: &str) -> bool {
+            false
+        }
+        fn instances(&self, _: &str) -> Vec<crate::platform::plugin::PluginInstanceInfo> {
+            vec![
+                crate::platform::plugin::PluginInstanceInfo {
+                    instance_id: "inst_a".into(),
+                    label: "甲".into(),
+                },
+                crate::platform::plugin::PluginInstanceInfo {
+                    instance_id: "inst_b".into(),
+                    label: "乙".into(),
+                },
+            ]
+        }
+    }
+
+    /// 把收到的作用域实例 id 回填到卡片 value，便于断言每实例各自求值。
+    struct ScopedInvoker;
+    impl PluginInvoker for ScopedInvoker {
+        fn health(&self, _: &PluginScope) -> Option<PluginHealth> {
+            None
+        }
+        fn auth_state(&self, _: &PluginScope) -> Option<crate::platform::plugin::AuthState> {
+            None
+        }
+        fn detail_ui(&self, _: &PluginScope) -> Option<Value> {
+            None
+        }
+        fn header_ui(&self, scope: &PluginScope) -> Option<Value> {
+            let value = if scope.is_default() {
+                "default".to_string()
+            } else {
+                scope.instance_id.clone()
+            };
+            Some(json!([{ "id": "x", "value": value }]))
+        }
+        fn collect_now(&self, _: &PluginScope) -> crate::platform::plugin::CollectOutcome {
+            crate::platform::plugin::CollectOutcome::NoData
+        }
+        fn login(
+            &self,
+            _: &PluginScope,
+            _: &str,
+            _: &BTreeMap<String, String>,
+        ) -> crate::platform::plugin::LoginResult {
+            crate::platform::plugin::LoginResult::Success
+        }
+        fn logout(&self, _: &PluginScope) {}
+        fn action(
+            &self,
+            _: &PluginScope,
+            _: &str,
+            _: Option<&str>,
+        ) -> crate::platform::plugin::ActionResult {
+            crate::platform::plugin::ActionResult::Done
+        }
+        fn submit_session(&self, _: &PluginScope, _: &str, _: &str) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn 每个实例各出一张卡片() {
+        let out = list(Some(&MultiHost), Some(&ScopedInvoker), None);
+        let cards = out["cards"].as_array().unwrap();
+        // host 只给了两个实例，默认实例由服务兜底补上
+        assert_eq!(cards.len(), 3);
+        let mut pairs: Vec<(String, String)> = cards
+            .iter()
+            .map(|card| {
+                (
+                    card["instanceId"].as_str().unwrap().to_string(),
+                    card["value"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        pairs.sort();
+        assert_eq!(
+            pairs,
+            vec![
+                (String::new(), "default".to_string()),
+                ("inst_a".to_string(), "inst_a".to_string()),
+                ("inst_b".to_string(), "inst_b".to_string()),
+            ]
+        );
     }
 }

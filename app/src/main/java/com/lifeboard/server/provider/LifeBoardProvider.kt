@@ -199,6 +199,7 @@ class LifeBoardProvider : ContentProvider() {
                             LifeBoardContract.COL_DATE -> m.date
                             LifeBoardContract.COL_BUCKET -> m.bucket.name
                             LifeBoardContract.COL_VALUE -> m.value
+                            LifeBoardContract.COL_INSTANCE_ID -> m.instanceId
                             else -> null
                         }
                     },
@@ -269,6 +270,7 @@ class LifeBoardProvider : ContentProvider() {
                             LifeBoardContract.COL_HEALTHY -> if (h.healthy) 1 else 0
                             LifeBoardContract.COL_LAST_SUCCESS_AT -> h.lastSuccessAt
                             LifeBoardContract.COL_MESSAGE -> h.message
+                            LifeBoardContract.COL_INSTANCE_ID -> h.instanceId
                             else -> null
                         }
                     },
@@ -322,6 +324,7 @@ class LifeBoardProvider : ContentProvider() {
             LifeBoardContract.COL_DATE,
             LifeBoardContract.COL_BUCKET,
             LifeBoardContract.COL_VALUE,
+            LifeBoardContract.COL_INSTANCE_ID,
         )
 
         private val DAILY_COLUMNS = arrayOf(
@@ -344,6 +347,7 @@ class LifeBoardProvider : ContentProvider() {
             LifeBoardContract.COL_HEALTHY,
             LifeBoardContract.COL_LAST_SUCCESS_AT,
             LifeBoardContract.COL_MESSAGE,
+            LifeBoardContract.COL_INSTANCE_ID,
         )
 
         private val matcher = UriMatcher(UriMatcher.NO_MATCH).apply {
@@ -403,6 +407,7 @@ private fun ContentValues.toMetricRecord(): MetricRecord {
         ),
         date = getAsString(LifeBoardContract.COL_DATE).orEmpty(),
         value = getAsDouble(LifeBoardContract.COL_VALUE) ?: 0.0,
+        instanceId = getAsString(LifeBoardContract.COL_INSTANCE_ID).orEmpty(),
     )
 }
 
@@ -432,5 +437,6 @@ private fun ContentValues.toSourceHealth(): SourceHealth {
         healthy = (getAsInteger(LifeBoardContract.COL_HEALTHY) ?: 0) == 1,
         lastSuccessAt = getAsLong(LifeBoardContract.COL_LAST_SUCCESS_AT) ?: 0L,
         message = getAsString(LifeBoardContract.COL_MESSAGE).orEmpty(),
+        instanceId = getAsString(LifeBoardContract.COL_INSTANCE_ID).orEmpty(),
     )
 }

@@ -41,6 +41,23 @@ pub fn plugin_data_dir(plugin_id: &str) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// 插件某个账号实例的私有数据目录，确保已创建。
+///
+/// 默认实例沿用旧目录 `plugins/<pluginId>`，升级后老数据原地可读；
+/// 其它实例落在 `plugins/<pluginId>/instances/<instanceId>`。
+pub fn plugin_instance_dir(plugin_id: &str, instance_id: &str) -> Result<PathBuf, String> {
+    let base = plugin_data_dir(plugin_id)?;
+    if instance_id.trim().is_empty() {
+        return Ok(base);
+    }
+    if instance_id.contains(['/', '\\', ':']) || instance_id.contains("..") {
+        return Err(format!("非法 instanceId：{instance_id}"));
+    }
+    let dir = base.join("instances").join(instance_id);
+    std::fs::create_dir_all(&dir).map_err(|error| format!("创建插件实例目录失败：{error}"))?;
+    Ok(dir)
+}
+
 /// pluginId 会拼进路径，必须先拦住空串、`..`、路径分隔符与冒号。
 pub fn is_safe_plugin_id(plugin_id: &str) -> bool {
     !plugin_id.trim().is_empty()

@@ -23,6 +23,7 @@ import com.lifeboard.shared.db.Dashboard_tab
 import com.lifeboard.shared.db.Metric
 import com.lifeboard.shared.db.Metric_meta
 import com.lifeboard.shared.db.Notification_log
+import com.lifeboard.shared.db.Plugin_instance
 import com.lifeboard.shared.db.Plugin_raw_record
 import com.lifeboard.shared.db.Raw_notification
 import com.lifeboard.shared.db.Source_health
@@ -38,6 +39,7 @@ import com.lifeboard.shared.repository.model.DashboardCard
 import com.lifeboard.shared.repository.model.DashboardTab
 import com.lifeboard.shared.repository.model.MetricMeta
 import com.lifeboard.shared.repository.model.NotificationLogRecord
+import com.lifeboard.shared.repository.model.PluginInstanceRecord
 import com.lifeboard.shared.repository.model.PluginRawRecord
 import com.lifeboard.shared.repository.model.RawNotificationRecord
 
@@ -133,6 +135,8 @@ object SqldelightMappers {
         doneToastEnabled = if (doneToastEnabled) 1L else 0L,
         windowOffsetMinutes = windowOffsetMinutes.toLong(),
         updatedAt = 0L,
+        // M0 只有默认实例；多账号绑定在后续里程碑由仓储显式写入
+        instanceId = "",
     )
 
     // ---- 每日记录 ----
@@ -190,6 +194,7 @@ object SqldelightMappers {
             source = ref,
             date = date,
             value = value_,
+            instanceId = instanceId,
         )
     }
 
@@ -210,6 +215,7 @@ object SqldelightMappers {
         healthy = healthy != 0L,
         lastSuccessAt = lastSuccessAt,
         message = message,
+        instanceId = instanceId,
     )
 
     fun SourceHealth.toRow(source: SourceRef): Source_health = Source_health(
@@ -217,6 +223,7 @@ object SqldelightMappers {
         healthy = if (healthy) 1L else 0L,
         lastSuccessAt = lastSuccessAt,
         message = message,
+        instanceId = instanceId,
     )
 
     // ---- 分应用用量 ----
@@ -282,6 +289,7 @@ object SqldelightMappers {
         configJson = configJson,
         enabled = if (enabled) 1L else 0L,
         updatedAt = 0L,
+        instanceId = "",
     )
 
     // ---- 规则与自建源 ----
@@ -329,6 +337,7 @@ object SqldelightMappers {
         anchorDay = anchorDay.toLong(),
         anchorMonth = anchorMonth.toLong(),
         updatedAt = 0L,
+        instanceId = "",
     )
 
     fun Custom_source.toModel(): CustomSourceRecord = CustomSourceRecord(
@@ -426,6 +435,7 @@ object SqldelightMappers {
         value = value_,
         detail = detail,
         seq = seq.toInt(),
+        instanceId = instanceId,
     )
 
     fun PluginRawRecord.toRow(): Plugin_raw_record = Plugin_raw_record(
@@ -437,6 +447,16 @@ object SqldelightMappers {
         value_ = value,
         detail = detail,
         seq = seq.toLong(),
+        instanceId = instanceId,
+    )
+
+    fun Plugin_instance.toModel(): PluginInstanceRecord = PluginInstanceRecord(
+        instanceId = instanceId,
+        pluginId = pluginId,
+        label = label,
+        createdAt = createdAt,
+        updatedAt = updatedAt,
+        deletedAt = deletedAt,
     )
 
     // ---- 内部 ----

@@ -41,13 +41,13 @@ interface PluginsStore {
   deletePending: (archiveName: string) => Promise<void>
   setEnabled: (row: PluginRowDto, enabled: boolean) => Promise<void>
   uninstall: (row: PluginRowDto, clearData: boolean) => Promise<void>
-  sync: (row: PluginRowDto) => Promise<void>
-  startLogin: (row: PluginRowDto) => Promise<void>
+  sync: (row: PluginRowDto, instanceId?: string) => Promise<void>
+  startLogin: (row: PluginRowDto, instanceId?: string) => Promise<void>
   updateLoginValue: (name: string, value: string) => void
   submitLogin: () => Promise<void>
   restartLogin: () => Promise<void>
   cancelLogin: () => void
-  logout: (row: PluginRowDto) => Promise<void>
+  logout: (row: PluginRowDto, instanceId?: string) => Promise<void>
   openUninstall: (row: PluginRowDto) => void
   openDanger: (kind: 'revoke' | 'clearData', row: PluginRowDto) => void
   closeConfirm: () => void
@@ -89,13 +89,31 @@ export const usePlugins = create<PluginsStore>((set, get) => {
     }
     // SUCCESS / CLOSED
     set({ login: null, loginValues: {}, loginBusy: false, message: ui.message })
+    // 登录成功后插件会给出账号名：回填到当前实例名，用户可以再手动改；
+    // 回填失败不影响登录结果，只是实例名保持占位
+    if (ui.state === 'SUCCESS' && ui.instanceId && ui.accountName) {
+      try {
+        await bridge.call('plugin.instance.rename', {
+          pluginId: ui.pluginId,
+          instanceId: ui.instanceId,
+          label: ui.accountName,
+        })
+      } catch {
+        // 忽略：账号名回填是锦上添花
+      }
+    }
     await reload()
   }
 
-  async function callAuth(pluginId: string, intent: string, values?: Record<string, string>) {
+  async function callAuth(
+    pluginId: string,
+    instanceId: string,
+    intent: string,
+    values?: Record<string, string>,
+  ) {
     set({ loginBusy: true })
     try {
-      const ui = await bridge.call('plugin.auth', { pluginId, intent, values })
+      const ui = await bridge.call('plugin.auth', { pluginId, instanceId, intent, values })
       await applyLogin(ui)
     } catch (error) {
       set({ loginBusy: false, message: `登录失败：${errorText(error)}` })
@@ -218,10 +236,11 @@ export const usePlugins = create<PluginsStore>((set, get) => {
       }
     },
 
-    async sync(row) {
+    async sync(row, instanceId = '') {
       try {
         const result: ActionResultDto = await bridge.call('plugin.sync', {
           pluginId: row.pluginId,
+          instanceId,
         })
         await reload(result.message ?? (result.ok ? '同步完成' : '同步失败'))
       } catch (error) {
@@ -229,8 +248,8 @@ export const usePlugins = create<PluginsStore>((set, get) => {
       }
     },
 
-    async startLogin(row) {
-      await callAuth(row.pluginId, 'OPEN')
+    async startLogin(row, instanceId = '') {
+      await callAuth(row.pluginId, instanceId, 'OPEN')
     },
 
     updateLoginValue(name, value) {
@@ -240,13 +259,13 @@ export const usePlugins = create<PluginsStore>((set, get) => {
     async submitLogin() {
       const login = get().login
       if (!login) return
-      await callAuth(login.pluginId, 'SUBMIT', get().loginValues)
+      await callAuth(login.pluginId, login.instanceId, 'SUBMIT', get().loginValues)
     },
 
     async restartLogin() {
       const login = get().login
       if (!login) return
-      await callAuth(login.pluginId, 'RESTART')
+      await callAuth(login.pluginId, login.instanceId, 'RESTART')
     },
 
     cancelLogin() {
@@ -254,8 +273,8 @@ export const usePlugins = create<PluginsStore>((set, get) => {
       set({ login: null, loginBusy: false })
     },
 
-    async logout(row) {
-      await callAuth(row.pluginId, 'LOGOUT')
+    async logout(row, instanceId = '') {
+      await callAuth(row.pluginId, instanceId, 'LOGOUT')
     },
 
     openUninstall(row) {

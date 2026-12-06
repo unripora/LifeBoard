@@ -676,7 +676,7 @@ internal interface UniffiCallbackInterfaceHostFilePickerMethod0 : com.sun.jna.Ca
     fun callback(`uniffiHandle`: Long,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
 }
 internal interface UniffiCallbackInterfaceHostPluginDetailMethod0 : com.sun.jna.Callback {
-    fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`from`: RustBuffer.ByValue,`to`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
+    fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`from`: RustBuffer.ByValue,`to`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
 }
 internal interface UniffiCallbackInterfaceHostPluginHostMethod0 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`uniffiOutReturn`: ByteByReference,uniffiCallStatus: UniffiRustCallStatus,)
@@ -714,50 +714,62 @@ internal interface UniffiCallbackInterfaceHostPluginHostMethod10 : com.sun.jna.C
 internal interface UniffiCallbackInterfaceHostPluginHostMethod11 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`archiveName`: RustBuffer.ByValue,`uniffiOutReturn`: ByteByReference,uniffiCallStatus: UniffiRustCallStatus,)
 }
-internal interface UniffiCallbackInterfaceHostPluginInvokerMethod0 : com.sun.jna.Callback {
+internal interface UniffiCallbackInterfaceHostPluginHostMethod12 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceHostPluginHostMethod13 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`label`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceHostPluginHostMethod14 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`label`: RustBuffer.ByValue,`uniffiOutReturn`: ByteByReference,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceHostPluginHostMethod15 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`uniffiOutReturn`: ByteByReference,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceHostPluginInvokerMethod0 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
 }
 internal interface UniffiCallbackInterfaceHostPluginInvokerMethod1 : com.sun.jna.Callback {
-    fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
+    fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
 }
 internal interface UniffiCallbackInterfaceHostPluginInvokerMethod2 : com.sun.jna.Callback {
-    fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
+    fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
 }
 internal interface UniffiCallbackInterfaceHostPluginInvokerMethod3 : com.sun.jna.Callback {
-    fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
+    fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
 }
 internal interface UniffiCallbackInterfaceHostPluginInvokerMethod4 : com.sun.jna.Callback {
-    fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
+    fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
 }
 internal interface UniffiCallbackInterfaceHostPluginInvokerMethod5 : com.sun.jna.Callback {
-    fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`intent`: RustBuffer.ByValue,`valuesJson`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
+    fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`intent`: RustBuffer.ByValue,`valuesJson`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
 }
 internal interface UniffiCallbackInterfaceHostPluginInvokerMethod6 : com.sun.jna.Callback {
-    fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+    fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
 }
 internal interface UniffiCallbackInterfaceHostPluginInvokerMethod7 : com.sun.jna.Callback {
-    fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`actionId`: RustBuffer.ByValue,`value`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
+    fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`actionId`: RustBuffer.ByValue,`value`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
 }
 internal interface UniffiCallbackInterfaceHostPluginInvokerMethod8 : com.sun.jna.Callback {
-    fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,`uniffiOutReturn`: ByteByReference,uniffiCallStatus: UniffiRustCallStatus,)
+    fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,`uniffiOutReturn`: ByteByReference,uniffiCallStatus: UniffiRustCallStatus,)
 }
 internal interface UniffiCallbackInterfaceHostPluginWebMethod0 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
 }
 internal interface UniffiCallbackInterfaceHostPluginWebMethod1 : com.sun.jna.Callback {
-    fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`requestJson`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
+    fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`requestJson`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
 }
 internal interface UniffiCallbackInterfaceHostPluginWidgetsMethod0 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
 }
 internal interface UniffiCallbackInterfaceHostPluginWidgetsMethod1 : com.sun.jna.Callback {
-    fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`widgetId`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
+    fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`widgetId`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
 }
 internal interface UniffiCallbackInterfaceHostPluginWidgetsMethod2 : com.sun.jna.Callback {
-    fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`actionId`: RustBuffer.ByValue,`value`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
+    fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`actionId`: RustBuffer.ByValue,`value`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
 }
 internal interface UniffiCallbackInterfaceHostPluginWidgetsMethod3 : com.sun.jna.Callback {
-    fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,`uniffiOutReturn`: ByteByReference,uniffiCallStatus: UniffiRustCallStatus,)
+    fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,`uniffiOutReturn`: ByteByReference,uniffiCallStatus: UniffiRustCallStatus,)
 }
 internal interface UniffiCallbackInterfaceHostSettingsMethod0 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`key`: RustBuffer.ByValue,`uniffiOutReturn`: ByteByReference,uniffiCallStatus: UniffiRustCallStatus,)
@@ -853,7 +865,7 @@ internal open class UniffiVTableCallbackInterfaceHostPluginDetail(
     }
 
 }
-@Structure.FieldOrder("engineAvailable", "refreshJson", "pendingJson", "brokenJson", "install", "confirmOverwrite", "discardStaged", "trust", "revokeTrust", "uninstall", "clearPluginData", "uninstallPending", "uniffiFree")
+@Structure.FieldOrder("engineAvailable", "refreshJson", "pendingJson", "brokenJson", "install", "confirmOverwrite", "discardStaged", "trust", "revokeTrust", "uninstall", "clearPluginData", "uninstallPending", "instancesJson", "instanceCreateJson", "instanceRename", "instanceDelete", "uniffiFree")
 internal open class UniffiVTableCallbackInterfaceHostPluginHost(
     @JvmField internal var `engineAvailable`: UniffiCallbackInterfaceHostPluginHostMethod0? = null,
     @JvmField internal var `refreshJson`: UniffiCallbackInterfaceHostPluginHostMethod1? = null,
@@ -867,6 +879,10 @@ internal open class UniffiVTableCallbackInterfaceHostPluginHost(
     @JvmField internal var `uninstall`: UniffiCallbackInterfaceHostPluginHostMethod9? = null,
     @JvmField internal var `clearPluginData`: UniffiCallbackInterfaceHostPluginHostMethod10? = null,
     @JvmField internal var `uninstallPending`: UniffiCallbackInterfaceHostPluginHostMethod11? = null,
+    @JvmField internal var `instancesJson`: UniffiCallbackInterfaceHostPluginHostMethod12? = null,
+    @JvmField internal var `instanceCreateJson`: UniffiCallbackInterfaceHostPluginHostMethod13? = null,
+    @JvmField internal var `instanceRename`: UniffiCallbackInterfaceHostPluginHostMethod14? = null,
+    @JvmField internal var `instanceDelete`: UniffiCallbackInterfaceHostPluginHostMethod15? = null,
     @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
 ) : Structure() {
     class UniffiByValue(
@@ -882,8 +898,12 @@ internal open class UniffiVTableCallbackInterfaceHostPluginHost(
         `uninstall`: UniffiCallbackInterfaceHostPluginHostMethod9? = null,
         `clearPluginData`: UniffiCallbackInterfaceHostPluginHostMethod10? = null,
         `uninstallPending`: UniffiCallbackInterfaceHostPluginHostMethod11? = null,
+        `instancesJson`: UniffiCallbackInterfaceHostPluginHostMethod12? = null,
+        `instanceCreateJson`: UniffiCallbackInterfaceHostPluginHostMethod13? = null,
+        `instanceRename`: UniffiCallbackInterfaceHostPluginHostMethod14? = null,
+        `instanceDelete`: UniffiCallbackInterfaceHostPluginHostMethod15? = null,
         `uniffiFree`: UniffiCallbackInterfaceFree? = null,
-    ): UniffiVTableCallbackInterfaceHostPluginHost(`engineAvailable`,`refreshJson`,`pendingJson`,`brokenJson`,`install`,`confirmOverwrite`,`discardStaged`,`trust`,`revokeTrust`,`uninstall`,`clearPluginData`,`uninstallPending`,`uniffiFree`,), Structure.ByValue
+    ): UniffiVTableCallbackInterfaceHostPluginHost(`engineAvailable`,`refreshJson`,`pendingJson`,`brokenJson`,`install`,`confirmOverwrite`,`discardStaged`,`trust`,`revokeTrust`,`uninstall`,`clearPluginData`,`uninstallPending`,`instancesJson`,`instanceCreateJson`,`instanceRename`,`instanceDelete`,`uniffiFree`,), Structure.ByValue
 
    internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceHostPluginHost) {
         `engineAvailable` = other.`engineAvailable`
@@ -898,6 +918,10 @@ internal open class UniffiVTableCallbackInterfaceHostPluginHost(
         `uninstall` = other.`uninstall`
         `clearPluginData` = other.`clearPluginData`
         `uninstallPending` = other.`uninstallPending`
+        `instancesJson` = other.`instancesJson`
+        `instanceCreateJson` = other.`instanceCreateJson`
+        `instanceRename` = other.`instanceRename`
+        `instanceDelete` = other.`instanceDelete`
         `uniffiFree` = other.`uniffiFree`
     }
 
@@ -1228,6 +1252,14 @@ internal open class UniffiVTableCallbackInterfaceHostSyncTransport(
 
 
 
+
+
+
+
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -1302,6 +1334,14 @@ fun uniffi_lifeboard_core_checksum_method_hostpluginhost_uninstall(
 fun uniffi_lifeboard_core_checksum_method_hostpluginhost_clear_plugin_data(
 ): Short
 fun uniffi_lifeboard_core_checksum_method_hostpluginhost_uninstall_pending(
+): Short
+fun uniffi_lifeboard_core_checksum_method_hostpluginhost_instances_json(
+): Short
+fun uniffi_lifeboard_core_checksum_method_hostpluginhost_instance_create_json(
+): Short
+fun uniffi_lifeboard_core_checksum_method_hostpluginhost_instance_rename(
+): Short
+fun uniffi_lifeboard_core_checksum_method_hostpluginhost_instance_delete(
 ): Short
 fun uniffi_lifeboard_core_checksum_method_hostplugininvoker_health_json(
 ): Short
@@ -1472,7 +1512,7 @@ fun uniffi_lifeboard_core_fn_free_hostplugindetail(`ptr`: Pointer,uniffi_out_err
 ): Unit
 fun uniffi_lifeboard_core_fn_init_callback_vtable_hostplugindetail(`vtable`: UniffiVTableCallbackInterfaceHostPluginDetail,
 ): Unit
-fun uniffi_lifeboard_core_fn_method_hostplugindetail_raw_records_json(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,`from`: RustBuffer.ByValue,`to`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+fun uniffi_lifeboard_core_fn_method_hostplugindetail_raw_records_json(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`from`: RustBuffer.ByValue,`to`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_lifeboard_core_fn_clone_hostpluginhost(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): Pointer
@@ -1504,29 +1544,37 @@ fun uniffi_lifeboard_core_fn_method_hostpluginhost_clear_plugin_data(`ptr`: Poin
 ): Byte
 fun uniffi_lifeboard_core_fn_method_hostpluginhost_uninstall_pending(`ptr`: Pointer,`archiveName`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Byte
+fun uniffi_lifeboard_core_fn_method_hostpluginhost_instances_json(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_lifeboard_core_fn_method_hostpluginhost_instance_create_json(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,`label`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_lifeboard_core_fn_method_hostpluginhost_instance_rename(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`label`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Byte
+fun uniffi_lifeboard_core_fn_method_hostpluginhost_instance_delete(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Byte
 fun uniffi_lifeboard_core_fn_clone_hostplugininvoker(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): Pointer
 fun uniffi_lifeboard_core_fn_free_hostplugininvoker(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_lifeboard_core_fn_init_callback_vtable_hostplugininvoker(`vtable`: UniffiVTableCallbackInterfaceHostPluginInvoker,
 ): Unit
-fun uniffi_lifeboard_core_fn_method_hostplugininvoker_health_json(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+fun uniffi_lifeboard_core_fn_method_hostplugininvoker_health_json(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
-fun uniffi_lifeboard_core_fn_method_hostplugininvoker_auth_state_json(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+fun uniffi_lifeboard_core_fn_method_hostplugininvoker_auth_state_json(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
-fun uniffi_lifeboard_core_fn_method_hostplugininvoker_detail_ui_json(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+fun uniffi_lifeboard_core_fn_method_hostplugininvoker_detail_ui_json(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
-fun uniffi_lifeboard_core_fn_method_hostplugininvoker_header_ui_json(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+fun uniffi_lifeboard_core_fn_method_hostplugininvoker_header_ui_json(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
-fun uniffi_lifeboard_core_fn_method_hostplugininvoker_collect_now_json(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+fun uniffi_lifeboard_core_fn_method_hostplugininvoker_collect_now_json(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
-fun uniffi_lifeboard_core_fn_method_hostplugininvoker_login_json(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,`intent`: RustBuffer.ByValue,`valuesJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+fun uniffi_lifeboard_core_fn_method_hostplugininvoker_login_json(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`intent`: RustBuffer.ByValue,`valuesJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
-fun uniffi_lifeboard_core_fn_method_hostplugininvoker_logout(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+fun uniffi_lifeboard_core_fn_method_hostplugininvoker_logout(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
-fun uniffi_lifeboard_core_fn_method_hostplugininvoker_action_json(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,`actionId`: RustBuffer.ByValue,`value`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+fun uniffi_lifeboard_core_fn_method_hostplugininvoker_action_json(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`actionId`: RustBuffer.ByValue,`value`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
-fun uniffi_lifeboard_core_fn_method_hostplugininvoker_submit_session(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+fun uniffi_lifeboard_core_fn_method_hostplugininvoker_submit_session(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Byte
 fun uniffi_lifeboard_core_fn_clone_hostpluginweb(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): Pointer
@@ -1536,7 +1584,7 @@ fun uniffi_lifeboard_core_fn_init_callback_vtable_hostpluginweb(`vtable`: Uniffi
 ): Unit
 fun uniffi_lifeboard_core_fn_method_hostpluginweb_page_json(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
-fun uniffi_lifeboard_core_fn_method_hostpluginweb_fetch_json(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,`requestJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+fun uniffi_lifeboard_core_fn_method_hostpluginweb_fetch_json(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`requestJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_lifeboard_core_fn_clone_hostpluginwidgets(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): Pointer
@@ -1546,11 +1594,11 @@ fun uniffi_lifeboard_core_fn_init_callback_vtable_hostpluginwidgets(`vtable`: Un
 ): Unit
 fun uniffi_lifeboard_core_fn_method_hostpluginwidgets_list_widgets_json(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
-fun uniffi_lifeboard_core_fn_method_hostpluginwidgets_tree_json(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,`widgetId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+fun uniffi_lifeboard_core_fn_method_hostpluginwidgets_tree_json(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`widgetId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
-fun uniffi_lifeboard_core_fn_method_hostpluginwidgets_action_json(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,`actionId`: RustBuffer.ByValue,`value`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+fun uniffi_lifeboard_core_fn_method_hostpluginwidgets_action_json(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`actionId`: RustBuffer.ByValue,`value`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
-fun uniffi_lifeboard_core_fn_method_hostpluginwidgets_submit_session(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+fun uniffi_lifeboard_core_fn_method_hostpluginwidgets_submit_session(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Byte
 fun uniffi_lifeboard_core_fn_clone_hostplugins(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): Pointer
@@ -1759,7 +1807,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_lifeboard_core_checksum_method_hostfilepicker_pick_file() != 3987.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_lifeboard_core_checksum_method_hostplugindetail_raw_records_json() != 71.toShort()) {
+    if (lib.uniffi_lifeboard_core_checksum_method_hostplugindetail_raw_records_json() != 47196.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_lifeboard_core_checksum_method_hostpluginhost_engine_available() != 30723.toShort()) {
@@ -1798,49 +1846,61 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_lifeboard_core_checksum_method_hostpluginhost_uninstall_pending() != 32114.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_lifeboard_core_checksum_method_hostplugininvoker_health_json() != 60242.toShort()) {
+    if (lib.uniffi_lifeboard_core_checksum_method_hostpluginhost_instances_json() != 5246.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_lifeboard_core_checksum_method_hostplugininvoker_auth_state_json() != 20017.toShort()) {
+    if (lib.uniffi_lifeboard_core_checksum_method_hostpluginhost_instance_create_json() != 35678.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_lifeboard_core_checksum_method_hostplugininvoker_detail_ui_json() != 40967.toShort()) {
+    if (lib.uniffi_lifeboard_core_checksum_method_hostpluginhost_instance_rename() != 35647.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_lifeboard_core_checksum_method_hostplugininvoker_header_ui_json() != 16517.toShort()) {
+    if (lib.uniffi_lifeboard_core_checksum_method_hostpluginhost_instance_delete() != 48472.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_lifeboard_core_checksum_method_hostplugininvoker_collect_now_json() != 223.toShort()) {
+    if (lib.uniffi_lifeboard_core_checksum_method_hostplugininvoker_health_json() != 52109.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_lifeboard_core_checksum_method_hostplugininvoker_login_json() != 823.toShort()) {
+    if (lib.uniffi_lifeboard_core_checksum_method_hostplugininvoker_auth_state_json() != 19567.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_lifeboard_core_checksum_method_hostplugininvoker_logout() != 6413.toShort()) {
+    if (lib.uniffi_lifeboard_core_checksum_method_hostplugininvoker_detail_ui_json() != 32643.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_lifeboard_core_checksum_method_hostplugininvoker_action_json() != 60363.toShort()) {
+    if (lib.uniffi_lifeboard_core_checksum_method_hostplugininvoker_header_ui_json() != 38695.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_lifeboard_core_checksum_method_hostplugininvoker_submit_session() != 40021.toShort()) {
+    if (lib.uniffi_lifeboard_core_checksum_method_hostplugininvoker_collect_now_json() != 5761.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_lifeboard_core_checksum_method_hostplugininvoker_login_json() != 16452.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_lifeboard_core_checksum_method_hostplugininvoker_logout() != 45552.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_lifeboard_core_checksum_method_hostplugininvoker_action_json() != 24979.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_lifeboard_core_checksum_method_hostplugininvoker_submit_session() != 53716.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_lifeboard_core_checksum_method_hostpluginweb_page_json() != 53584.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_lifeboard_core_checksum_method_hostpluginweb_fetch_json() != 32143.toShort()) {
+    if (lib.uniffi_lifeboard_core_checksum_method_hostpluginweb_fetch_json() != 44032.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_lifeboard_core_checksum_method_hostpluginwidgets_list_widgets_json() != 42217.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_lifeboard_core_checksum_method_hostpluginwidgets_tree_json() != 42142.toShort()) {
+    if (lib.uniffi_lifeboard_core_checksum_method_hostpluginwidgets_tree_json() != 25545.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_lifeboard_core_checksum_method_hostpluginwidgets_action_json() != 39289.toShort()) {
+    if (lib.uniffi_lifeboard_core_checksum_method_hostpluginwidgets_action_json() != 3115.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_lifeboard_core_checksum_method_hostpluginwidgets_submit_session() != 57899.toShort()) {
+    if (lib.uniffi_lifeboard_core_checksum_method_hostpluginwidgets_submit_session() != 18060.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_lifeboard_core_checksum_method_hostsettings_contains() != 47353.toShort()) {
@@ -1858,7 +1918,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_lifeboard_core_checksum_method_hostsynctransport_get() != 15958.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_lifeboard_core_checksum_method_hostsynctransport_put() != 58391.toShort()) {
+    if (lib.uniffi_lifeboard_core_checksum_method_hostsynctransport_put() != 55995.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_lifeboard_core_checksum_constructor_corehandle_open() != 8951.toShort()) {
@@ -3660,7 +3720,7 @@ public object FfiConverterTypeHostFilePicker: FfiConverter<HostFilePicker, Point
  */
 public interface HostPluginDetail {
     
-    fun `rawRecordsJson`(`pluginId`: kotlin.String, `from`: kotlin.String?, `to`: kotlin.String): kotlin.String
+    fun `rawRecordsJson`(`pluginId`: kotlin.String, `instanceId`: kotlin.String, `from`: kotlin.String?, `to`: kotlin.String): kotlin.String
     
     companion object
 }
@@ -3750,12 +3810,12 @@ open class HostPluginDetailImpl: Disposable, AutoCloseable, HostPluginDetail
         }
     }
 
-    override fun `rawRecordsJson`(`pluginId`: kotlin.String, `from`: kotlin.String?, `to`: kotlin.String): kotlin.String {
+    override fun `rawRecordsJson`(`pluginId`: kotlin.String, `instanceId`: kotlin.String, `from`: kotlin.String?, `to`: kotlin.String): kotlin.String {
             return FfiConverterString.lift(
     callWithPointer {
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_method_hostplugindetail_raw_records_json(
-        it, FfiConverterString.lower(`pluginId`),FfiConverterOptionalString.lower(`from`),FfiConverterString.lower(`to`),_status)
+        it, FfiConverterString.lower(`pluginId`),FfiConverterString.lower(`instanceId`),FfiConverterOptionalString.lower(`from`),FfiConverterString.lower(`to`),_status)
 }
     }
     )
@@ -3774,11 +3834,12 @@ open class HostPluginDetailImpl: Disposable, AutoCloseable, HostPluginDetail
 // Put the implementation in an object so we don't pollute the top-level namespace
 internal object uniffiCallbackInterfaceHostPluginDetail {
     internal object `rawRecordsJson`: UniffiCallbackInterfaceHostPluginDetailMethod0 {
-        override fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`from`: RustBuffer.ByValue,`to`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
+        override fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`from`: RustBuffer.ByValue,`to`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
             val uniffiObj = FfiConverterTypeHostPluginDetail.handleMap.get(uniffiHandle)
             val makeCall = { ->
                 uniffiObj.`rawRecordsJson`(
                     FfiConverterString.lift(`pluginId`),
+                    FfiConverterString.lift(`instanceId`),
                     FfiConverterOptionalString.lift(`from`),
                     FfiConverterString.lift(`to`),
                 )
@@ -3968,6 +4029,20 @@ public interface HostPluginHost {
     fun `clearPluginData`(`pluginId`: kotlin.String): kotlin.Boolean
     
     fun `uninstallPending`(`archiveName`: kotlin.String): kotlin.Boolean
+    
+    /**
+     * 该插件当前活着的账号实例；JSON 数组，字段 `instanceId` / `label`。
+     */
+    fun `instancesJson`(`pluginId`: kotlin.String): kotlin.String
+    
+    /**
+     * 新建实例；返回单个实例 JSON，失败返回 `null`。
+     */
+    fun `instanceCreateJson`(`pluginId`: kotlin.String, `label`: kotlin.String): kotlin.String?
+    
+    fun `instanceRename`(`pluginId`: kotlin.String, `instanceId`: kotlin.String, `label`: kotlin.String): kotlin.Boolean
+    
+    fun `instanceDelete`(`pluginId`: kotlin.String, `instanceId`: kotlin.String): kotlin.Boolean
     
     companion object
 }
@@ -4207,6 +4282,60 @@ open class HostPluginHostImpl: Disposable, AutoCloseable, HostPluginHost
     
 
     
+    /**
+     * 该插件当前活着的账号实例；JSON 数组，字段 `instanceId` / `label`。
+     */override fun `instancesJson`(`pluginId`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_method_hostpluginhost_instances_json(
+        it, FfiConverterString.lower(`pluginId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * 新建实例；返回单个实例 JSON，失败返回 `null`。
+     */override fun `instanceCreateJson`(`pluginId`: kotlin.String, `label`: kotlin.String): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_method_hostpluginhost_instance_create_json(
+        it, FfiConverterString.lower(`pluginId`),FfiConverterString.lower(`label`),_status)
+}
+    }
+    )
+    }
+    
+
+    override fun `instanceRename`(`pluginId`: kotlin.String, `instanceId`: kotlin.String, `label`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_method_hostpluginhost_instance_rename(
+        it, FfiConverterString.lower(`pluginId`),FfiConverterString.lower(`instanceId`),FfiConverterString.lower(`label`),_status)
+}
+    }
+    )
+    }
+    
+
+    override fun `instanceDelete`(`pluginId`: kotlin.String, `instanceId`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_method_hostpluginhost_instance_delete(
+        it, FfiConverterString.lower(`pluginId`),FfiConverterString.lower(`instanceId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
 
     
     
@@ -4358,6 +4487,58 @@ internal object uniffiCallbackInterfaceHostPluginHost {
             uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
         }
     }
+    internal object `instancesJson`: UniffiCallbackInterfaceHostPluginHostMethod12 {
+        override fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeHostPluginHost.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`instancesJson`(
+                    FfiConverterString.lift(`pluginId`),
+                )
+            }
+            val writeReturn = { value: kotlin.String -> uniffiOutReturn.setValue(FfiConverterString.lower(value)) }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+    internal object `instanceCreateJson`: UniffiCallbackInterfaceHostPluginHostMethod13 {
+        override fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`label`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeHostPluginHost.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`instanceCreateJson`(
+                    FfiConverterString.lift(`pluginId`),
+                    FfiConverterString.lift(`label`),
+                )
+            }
+            val writeReturn = { value: kotlin.String? -> uniffiOutReturn.setValue(FfiConverterOptionalString.lower(value)) }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+    internal object `instanceRename`: UniffiCallbackInterfaceHostPluginHostMethod14 {
+        override fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`label`: RustBuffer.ByValue,`uniffiOutReturn`: ByteByReference,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeHostPluginHost.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`instanceRename`(
+                    FfiConverterString.lift(`pluginId`),
+                    FfiConverterString.lift(`instanceId`),
+                    FfiConverterString.lift(`label`),
+                )
+            }
+            val writeReturn = { value: kotlin.Boolean -> uniffiOutReturn.setValue(FfiConverterBoolean.lower(value)) }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+    internal object `instanceDelete`: UniffiCallbackInterfaceHostPluginHostMethod15 {
+        override fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`uniffiOutReturn`: ByteByReference,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeHostPluginHost.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`instanceDelete`(
+                    FfiConverterString.lift(`pluginId`),
+                    FfiConverterString.lift(`instanceId`),
+                )
+            }
+            val writeReturn = { value: kotlin.Boolean -> uniffiOutReturn.setValue(FfiConverterBoolean.lower(value)) }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
 
     internal object uniffiFree: UniffiCallbackInterfaceFree {
         override fun callback(handle: Long) {
@@ -4378,6 +4559,10 @@ internal object uniffiCallbackInterfaceHostPluginHost {
         `uninstall`,
         `clearPluginData`,
         `uninstallPending`,
+        `instancesJson`,
+        `instanceCreateJson`,
+        `instanceRename`,
+        `instanceDelete`,
         uniffiFree,
     )
 
@@ -4524,32 +4709,32 @@ public interface HostPluginInvoker {
     /**
      * `null` 表示这次问不出来。
      */
-    fun `healthJson`(`pluginId`: kotlin.String): kotlin.String?
+    fun `healthJson`(`pluginId`: kotlin.String, `instanceId`: kotlin.String): kotlin.String?
     
-    fun `authStateJson`(`pluginId`: kotlin.String): kotlin.String?
+    fun `authStateJson`(`pluginId`: kotlin.String, `instanceId`: kotlin.String): kotlin.String?
     
     /**
      * 节点树 JSON；`null` 表示插件没有自定义界面。
      */
-    fun `detailUiJson`(`pluginId`: kotlin.String): kotlin.String?
+    fun `detailUiJson`(`pluginId`: kotlin.String, `instanceId`: kotlin.String): kotlin.String?
     
     /**
      * 顶栏卡片数组 JSON；`null` 表示插件没有实现或调用失败。
      */
-    fun `headerUiJson`(`pluginId`: kotlin.String): kotlin.String?
+    fun `headerUiJson`(`pluginId`: kotlin.String, `instanceId`: kotlin.String): kotlin.String?
     
-    fun `collectNowJson`(`pluginId`: kotlin.String): kotlin.String
+    fun `collectNowJson`(`pluginId`: kotlin.String, `instanceId`: kotlin.String): kotlin.String
     
     /**
      * `values_json` 是字段名 → 值的 JSON 对象。
      */
-    fun `loginJson`(`pluginId`: kotlin.String, `intent`: kotlin.String, `valuesJson`: kotlin.String): kotlin.String
+    fun `loginJson`(`pluginId`: kotlin.String, `instanceId`: kotlin.String, `intent`: kotlin.String, `valuesJson`: kotlin.String): kotlin.String
     
-    fun `logout`(`pluginId`: kotlin.String)
+    fun `logout`(`pluginId`: kotlin.String, `instanceId`: kotlin.String)
     
-    fun `actionJson`(`pluginId`: kotlin.String, `actionId`: kotlin.String, `value`: kotlin.String?): kotlin.String
+    fun `actionJson`(`pluginId`: kotlin.String, `instanceId`: kotlin.String, `actionId`: kotlin.String, `value`: kotlin.String?): kotlin.String
     
-    fun `submitSession`(`pluginId`: kotlin.String, `key`: kotlin.String, `text`: kotlin.String): kotlin.Boolean
+    fun `submitSession`(`pluginId`: kotlin.String, `instanceId`: kotlin.String, `key`: kotlin.String, `text`: kotlin.String): kotlin.Boolean
     
     companion object
 }
@@ -4642,24 +4827,24 @@ open class HostPluginInvokerImpl: Disposable, AutoCloseable, HostPluginInvoker
     
     /**
      * `null` 表示这次问不出来。
-     */override fun `healthJson`(`pluginId`: kotlin.String): kotlin.String? {
+     */override fun `healthJson`(`pluginId`: kotlin.String, `instanceId`: kotlin.String): kotlin.String? {
             return FfiConverterOptionalString.lift(
     callWithPointer {
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_method_hostplugininvoker_health_json(
-        it, FfiConverterString.lower(`pluginId`),_status)
+        it, FfiConverterString.lower(`pluginId`),FfiConverterString.lower(`instanceId`),_status)
 }
     }
     )
     }
     
 
-    override fun `authStateJson`(`pluginId`: kotlin.String): kotlin.String? {
+    override fun `authStateJson`(`pluginId`: kotlin.String, `instanceId`: kotlin.String): kotlin.String? {
             return FfiConverterOptionalString.lift(
     callWithPointer {
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_method_hostplugininvoker_auth_state_json(
-        it, FfiConverterString.lower(`pluginId`),_status)
+        it, FfiConverterString.lower(`pluginId`),FfiConverterString.lower(`instanceId`),_status)
 }
     }
     )
@@ -4669,12 +4854,12 @@ open class HostPluginInvokerImpl: Disposable, AutoCloseable, HostPluginInvoker
     
     /**
      * 节点树 JSON；`null` 表示插件没有自定义界面。
-     */override fun `detailUiJson`(`pluginId`: kotlin.String): kotlin.String? {
+     */override fun `detailUiJson`(`pluginId`: kotlin.String, `instanceId`: kotlin.String): kotlin.String? {
             return FfiConverterOptionalString.lift(
     callWithPointer {
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_method_hostplugininvoker_detail_ui_json(
-        it, FfiConverterString.lower(`pluginId`),_status)
+        it, FfiConverterString.lower(`pluginId`),FfiConverterString.lower(`instanceId`),_status)
 }
     }
     )
@@ -4684,24 +4869,24 @@ open class HostPluginInvokerImpl: Disposable, AutoCloseable, HostPluginInvoker
     
     /**
      * 顶栏卡片数组 JSON；`null` 表示插件没有实现或调用失败。
-     */override fun `headerUiJson`(`pluginId`: kotlin.String): kotlin.String? {
+     */override fun `headerUiJson`(`pluginId`: kotlin.String, `instanceId`: kotlin.String): kotlin.String? {
             return FfiConverterOptionalString.lift(
     callWithPointer {
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_method_hostplugininvoker_header_ui_json(
-        it, FfiConverterString.lower(`pluginId`),_status)
+        it, FfiConverterString.lower(`pluginId`),FfiConverterString.lower(`instanceId`),_status)
 }
     }
     )
     }
     
 
-    override fun `collectNowJson`(`pluginId`: kotlin.String): kotlin.String {
+    override fun `collectNowJson`(`pluginId`: kotlin.String, `instanceId`: kotlin.String): kotlin.String {
             return FfiConverterString.lift(
     callWithPointer {
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_method_hostplugininvoker_collect_now_json(
-        it, FfiConverterString.lower(`pluginId`),_status)
+        it, FfiConverterString.lower(`pluginId`),FfiConverterString.lower(`instanceId`),_status)
 }
     }
     )
@@ -4711,47 +4896,47 @@ open class HostPluginInvokerImpl: Disposable, AutoCloseable, HostPluginInvoker
     
     /**
      * `values_json` 是字段名 → 值的 JSON 对象。
-     */override fun `loginJson`(`pluginId`: kotlin.String, `intent`: kotlin.String, `valuesJson`: kotlin.String): kotlin.String {
+     */override fun `loginJson`(`pluginId`: kotlin.String, `instanceId`: kotlin.String, `intent`: kotlin.String, `valuesJson`: kotlin.String): kotlin.String {
             return FfiConverterString.lift(
     callWithPointer {
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_method_hostplugininvoker_login_json(
-        it, FfiConverterString.lower(`pluginId`),FfiConverterString.lower(`intent`),FfiConverterString.lower(`valuesJson`),_status)
+        it, FfiConverterString.lower(`pluginId`),FfiConverterString.lower(`instanceId`),FfiConverterString.lower(`intent`),FfiConverterString.lower(`valuesJson`),_status)
 }
     }
     )
     }
     
 
-    override fun `logout`(`pluginId`: kotlin.String)
+    override fun `logout`(`pluginId`: kotlin.String, `instanceId`: kotlin.String)
         = 
     callWithPointer {
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_method_hostplugininvoker_logout(
-        it, FfiConverterString.lower(`pluginId`),_status)
+        it, FfiConverterString.lower(`pluginId`),FfiConverterString.lower(`instanceId`),_status)
 }
     }
     
     
 
-    override fun `actionJson`(`pluginId`: kotlin.String, `actionId`: kotlin.String, `value`: kotlin.String?): kotlin.String {
+    override fun `actionJson`(`pluginId`: kotlin.String, `instanceId`: kotlin.String, `actionId`: kotlin.String, `value`: kotlin.String?): kotlin.String {
             return FfiConverterString.lift(
     callWithPointer {
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_method_hostplugininvoker_action_json(
-        it, FfiConverterString.lower(`pluginId`),FfiConverterString.lower(`actionId`),FfiConverterOptionalString.lower(`value`),_status)
+        it, FfiConverterString.lower(`pluginId`),FfiConverterString.lower(`instanceId`),FfiConverterString.lower(`actionId`),FfiConverterOptionalString.lower(`value`),_status)
 }
     }
     )
     }
     
 
-    override fun `submitSession`(`pluginId`: kotlin.String, `key`: kotlin.String, `text`: kotlin.String): kotlin.Boolean {
+    override fun `submitSession`(`pluginId`: kotlin.String, `instanceId`: kotlin.String, `key`: kotlin.String, `text`: kotlin.String): kotlin.Boolean {
             return FfiConverterBoolean.lift(
     callWithPointer {
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_method_hostplugininvoker_submit_session(
-        it, FfiConverterString.lower(`pluginId`),FfiConverterString.lower(`key`),FfiConverterString.lower(`text`),_status)
+        it, FfiConverterString.lower(`pluginId`),FfiConverterString.lower(`instanceId`),FfiConverterString.lower(`key`),FfiConverterString.lower(`text`),_status)
 }
     }
     )
@@ -4770,11 +4955,12 @@ open class HostPluginInvokerImpl: Disposable, AutoCloseable, HostPluginInvoker
 // Put the implementation in an object so we don't pollute the top-level namespace
 internal object uniffiCallbackInterfaceHostPluginInvoker {
     internal object `healthJson`: UniffiCallbackInterfaceHostPluginInvokerMethod0 {
-        override fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
+        override fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
             val uniffiObj = FfiConverterTypeHostPluginInvoker.handleMap.get(uniffiHandle)
             val makeCall = { ->
                 uniffiObj.`healthJson`(
                     FfiConverterString.lift(`pluginId`),
+                    FfiConverterString.lift(`instanceId`),
                 )
             }
             val writeReturn = { value: kotlin.String? -> uniffiOutReturn.setValue(FfiConverterOptionalString.lower(value)) }
@@ -4782,11 +4968,12 @@ internal object uniffiCallbackInterfaceHostPluginInvoker {
         }
     }
     internal object `authStateJson`: UniffiCallbackInterfaceHostPluginInvokerMethod1 {
-        override fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
+        override fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
             val uniffiObj = FfiConverterTypeHostPluginInvoker.handleMap.get(uniffiHandle)
             val makeCall = { ->
                 uniffiObj.`authStateJson`(
                     FfiConverterString.lift(`pluginId`),
+                    FfiConverterString.lift(`instanceId`),
                 )
             }
             val writeReturn = { value: kotlin.String? -> uniffiOutReturn.setValue(FfiConverterOptionalString.lower(value)) }
@@ -4794,11 +4981,12 @@ internal object uniffiCallbackInterfaceHostPluginInvoker {
         }
     }
     internal object `detailUiJson`: UniffiCallbackInterfaceHostPluginInvokerMethod2 {
-        override fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
+        override fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
             val uniffiObj = FfiConverterTypeHostPluginInvoker.handleMap.get(uniffiHandle)
             val makeCall = { ->
                 uniffiObj.`detailUiJson`(
                     FfiConverterString.lift(`pluginId`),
+                    FfiConverterString.lift(`instanceId`),
                 )
             }
             val writeReturn = { value: kotlin.String? -> uniffiOutReturn.setValue(FfiConverterOptionalString.lower(value)) }
@@ -4806,11 +4994,12 @@ internal object uniffiCallbackInterfaceHostPluginInvoker {
         }
     }
     internal object `headerUiJson`: UniffiCallbackInterfaceHostPluginInvokerMethod3 {
-        override fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
+        override fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
             val uniffiObj = FfiConverterTypeHostPluginInvoker.handleMap.get(uniffiHandle)
             val makeCall = { ->
                 uniffiObj.`headerUiJson`(
                     FfiConverterString.lift(`pluginId`),
+                    FfiConverterString.lift(`instanceId`),
                 )
             }
             val writeReturn = { value: kotlin.String? -> uniffiOutReturn.setValue(FfiConverterOptionalString.lower(value)) }
@@ -4818,11 +5007,12 @@ internal object uniffiCallbackInterfaceHostPluginInvoker {
         }
     }
     internal object `collectNowJson`: UniffiCallbackInterfaceHostPluginInvokerMethod4 {
-        override fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
+        override fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
             val uniffiObj = FfiConverterTypeHostPluginInvoker.handleMap.get(uniffiHandle)
             val makeCall = { ->
                 uniffiObj.`collectNowJson`(
                     FfiConverterString.lift(`pluginId`),
+                    FfiConverterString.lift(`instanceId`),
                 )
             }
             val writeReturn = { value: kotlin.String -> uniffiOutReturn.setValue(FfiConverterString.lower(value)) }
@@ -4830,11 +5020,12 @@ internal object uniffiCallbackInterfaceHostPluginInvoker {
         }
     }
     internal object `loginJson`: UniffiCallbackInterfaceHostPluginInvokerMethod5 {
-        override fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`intent`: RustBuffer.ByValue,`valuesJson`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
+        override fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`intent`: RustBuffer.ByValue,`valuesJson`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
             val uniffiObj = FfiConverterTypeHostPluginInvoker.handleMap.get(uniffiHandle)
             val makeCall = { ->
                 uniffiObj.`loginJson`(
                     FfiConverterString.lift(`pluginId`),
+                    FfiConverterString.lift(`instanceId`),
                     FfiConverterString.lift(`intent`),
                     FfiConverterString.lift(`valuesJson`),
                 )
@@ -4844,11 +5035,12 @@ internal object uniffiCallbackInterfaceHostPluginInvoker {
         }
     }
     internal object `logout`: UniffiCallbackInterfaceHostPluginInvokerMethod6 {
-        override fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+        override fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
             val uniffiObj = FfiConverterTypeHostPluginInvoker.handleMap.get(uniffiHandle)
             val makeCall = { ->
                 uniffiObj.`logout`(
                     FfiConverterString.lift(`pluginId`),
+                    FfiConverterString.lift(`instanceId`),
                 )
             }
             val writeReturn = { _: Unit -> Unit }
@@ -4856,11 +5048,12 @@ internal object uniffiCallbackInterfaceHostPluginInvoker {
         }
     }
     internal object `actionJson`: UniffiCallbackInterfaceHostPluginInvokerMethod7 {
-        override fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`actionId`: RustBuffer.ByValue,`value`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
+        override fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`actionId`: RustBuffer.ByValue,`value`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
             val uniffiObj = FfiConverterTypeHostPluginInvoker.handleMap.get(uniffiHandle)
             val makeCall = { ->
                 uniffiObj.`actionJson`(
                     FfiConverterString.lift(`pluginId`),
+                    FfiConverterString.lift(`instanceId`),
                     FfiConverterString.lift(`actionId`),
                     FfiConverterOptionalString.lift(`value`),
                 )
@@ -4870,11 +5063,12 @@ internal object uniffiCallbackInterfaceHostPluginInvoker {
         }
     }
     internal object `submitSession`: UniffiCallbackInterfaceHostPluginInvokerMethod8 {
-        override fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,`uniffiOutReturn`: ByteByReference,uniffiCallStatus: UniffiRustCallStatus,) {
+        override fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,`uniffiOutReturn`: ByteByReference,uniffiCallStatus: UniffiRustCallStatus,) {
             val uniffiObj = FfiConverterTypeHostPluginInvoker.handleMap.get(uniffiHandle)
             val makeCall = { ->
                 uniffiObj.`submitSession`(
                     FfiConverterString.lift(`pluginId`),
+                    FfiConverterString.lift(`instanceId`),
                     FfiConverterString.lift(`key`),
                     FfiConverterString.lift(`text`),
                 )
@@ -5051,7 +5245,7 @@ public interface HostPluginWeb {
     /**
      * `request_json` 字段与 `PluginWebRequest` 一致。
      */
-    fun `fetchJson`(`pluginId`: kotlin.String, `requestJson`: kotlin.String): kotlin.String
+    fun `fetchJson`(`pluginId`: kotlin.String, `instanceId`: kotlin.String, `requestJson`: kotlin.String): kotlin.String
     
     companion object
 }
@@ -5159,12 +5353,12 @@ open class HostPluginWebImpl: Disposable, AutoCloseable, HostPluginWeb
     
     /**
      * `request_json` 字段与 `PluginWebRequest` 一致。
-     */override fun `fetchJson`(`pluginId`: kotlin.String, `requestJson`: kotlin.String): kotlin.String {
+     */override fun `fetchJson`(`pluginId`: kotlin.String, `instanceId`: kotlin.String, `requestJson`: kotlin.String): kotlin.String {
             return FfiConverterString.lift(
     callWithPointer {
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_method_hostpluginweb_fetch_json(
-        it, FfiConverterString.lower(`pluginId`),FfiConverterString.lower(`requestJson`),_status)
+        it, FfiConverterString.lower(`pluginId`),FfiConverterString.lower(`instanceId`),FfiConverterString.lower(`requestJson`),_status)
 }
     }
     )
@@ -5195,11 +5389,12 @@ internal object uniffiCallbackInterfaceHostPluginWeb {
         }
     }
     internal object `fetchJson`: UniffiCallbackInterfaceHostPluginWebMethod1 {
-        override fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`requestJson`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
+        override fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`requestJson`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
             val uniffiObj = FfiConverterTypeHostPluginWeb.handleMap.get(uniffiHandle)
             val makeCall = { ->
                 uniffiObj.`fetchJson`(
                     FfiConverterString.lift(`pluginId`),
+                    FfiConverterString.lift(`instanceId`),
                     FfiConverterString.lift(`requestJson`),
                 )
             }
@@ -5362,11 +5557,11 @@ public interface HostPluginWidgets {
     
     fun `listWidgetsJson`(): kotlin.String
     
-    fun `treeJson`(`pluginId`: kotlin.String, `widgetId`: kotlin.String): kotlin.String?
+    fun `treeJson`(`pluginId`: kotlin.String, `instanceId`: kotlin.String, `widgetId`: kotlin.String): kotlin.String?
     
-    fun `actionJson`(`pluginId`: kotlin.String, `actionId`: kotlin.String, `value`: kotlin.String?): kotlin.String
+    fun `actionJson`(`pluginId`: kotlin.String, `instanceId`: kotlin.String, `actionId`: kotlin.String, `value`: kotlin.String?): kotlin.String
     
-    fun `submitSession`(`pluginId`: kotlin.String, `key`: kotlin.String, `text`: kotlin.String): kotlin.Boolean
+    fun `submitSession`(`pluginId`: kotlin.String, `instanceId`: kotlin.String, `key`: kotlin.String, `text`: kotlin.String): kotlin.Boolean
     
     companion object
 }
@@ -5468,36 +5663,36 @@ open class HostPluginWidgetsImpl: Disposable, AutoCloseable, HostPluginWidgets
     }
     
 
-    override fun `treeJson`(`pluginId`: kotlin.String, `widgetId`: kotlin.String): kotlin.String? {
+    override fun `treeJson`(`pluginId`: kotlin.String, `instanceId`: kotlin.String, `widgetId`: kotlin.String): kotlin.String? {
             return FfiConverterOptionalString.lift(
     callWithPointer {
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_method_hostpluginwidgets_tree_json(
-        it, FfiConverterString.lower(`pluginId`),FfiConverterString.lower(`widgetId`),_status)
+        it, FfiConverterString.lower(`pluginId`),FfiConverterString.lower(`instanceId`),FfiConverterString.lower(`widgetId`),_status)
 }
     }
     )
     }
     
 
-    override fun `actionJson`(`pluginId`: kotlin.String, `actionId`: kotlin.String, `value`: kotlin.String?): kotlin.String {
+    override fun `actionJson`(`pluginId`: kotlin.String, `instanceId`: kotlin.String, `actionId`: kotlin.String, `value`: kotlin.String?): kotlin.String {
             return FfiConverterString.lift(
     callWithPointer {
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_method_hostpluginwidgets_action_json(
-        it, FfiConverterString.lower(`pluginId`),FfiConverterString.lower(`actionId`),FfiConverterOptionalString.lower(`value`),_status)
+        it, FfiConverterString.lower(`pluginId`),FfiConverterString.lower(`instanceId`),FfiConverterString.lower(`actionId`),FfiConverterOptionalString.lower(`value`),_status)
 }
     }
     )
     }
     
 
-    override fun `submitSession`(`pluginId`: kotlin.String, `key`: kotlin.String, `text`: kotlin.String): kotlin.Boolean {
+    override fun `submitSession`(`pluginId`: kotlin.String, `instanceId`: kotlin.String, `key`: kotlin.String, `text`: kotlin.String): kotlin.Boolean {
             return FfiConverterBoolean.lift(
     callWithPointer {
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_method_hostpluginwidgets_submit_session(
-        it, FfiConverterString.lower(`pluginId`),FfiConverterString.lower(`key`),FfiConverterString.lower(`text`),_status)
+        it, FfiConverterString.lower(`pluginId`),FfiConverterString.lower(`instanceId`),FfiConverterString.lower(`key`),FfiConverterString.lower(`text`),_status)
 }
     }
     )
@@ -5527,11 +5722,12 @@ internal object uniffiCallbackInterfaceHostPluginWidgets {
         }
     }
     internal object `treeJson`: UniffiCallbackInterfaceHostPluginWidgetsMethod1 {
-        override fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`widgetId`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
+        override fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`widgetId`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
             val uniffiObj = FfiConverterTypeHostPluginWidgets.handleMap.get(uniffiHandle)
             val makeCall = { ->
                 uniffiObj.`treeJson`(
                     FfiConverterString.lift(`pluginId`),
+                    FfiConverterString.lift(`instanceId`),
                     FfiConverterString.lift(`widgetId`),
                 )
             }
@@ -5540,11 +5736,12 @@ internal object uniffiCallbackInterfaceHostPluginWidgets {
         }
     }
     internal object `actionJson`: UniffiCallbackInterfaceHostPluginWidgetsMethod2 {
-        override fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`actionId`: RustBuffer.ByValue,`value`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
+        override fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`actionId`: RustBuffer.ByValue,`value`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
             val uniffiObj = FfiConverterTypeHostPluginWidgets.handleMap.get(uniffiHandle)
             val makeCall = { ->
                 uniffiObj.`actionJson`(
                     FfiConverterString.lift(`pluginId`),
+                    FfiConverterString.lift(`instanceId`),
                     FfiConverterString.lift(`actionId`),
                     FfiConverterOptionalString.lift(`value`),
                 )
@@ -5554,11 +5751,12 @@ internal object uniffiCallbackInterfaceHostPluginWidgets {
         }
     }
     internal object `submitSession`: UniffiCallbackInterfaceHostPluginWidgetsMethod3 {
-        override fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,`uniffiOutReturn`: ByteByReference,uniffiCallStatus: UniffiRustCallStatus,) {
+        override fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,`uniffiOutReturn`: ByteByReference,uniffiCallStatus: UniffiRustCallStatus,) {
             val uniffiObj = FfiConverterTypeHostPluginWidgets.handleMap.get(uniffiHandle)
             val makeCall = { ->
                 uniffiObj.`submitSession`(
                     FfiConverterString.lift(`pluginId`),
+                    FfiConverterString.lift(`instanceId`),
                     FfiConverterString.lift(`key`),
                     FfiConverterString.lift(`text`),
                 )
@@ -6320,7 +6518,7 @@ public interface HostSyncTransport {
     fun `get`(`url`: kotlin.String): kotlin.String
     
     /**
-     * 写入；`if_match` 有值时要求服务端做条件写。
+     * 写入：`if_match` 为裸星号时发送 If-None-Match: *，其余值原样用作 If-Match。
      */
     fun `put`(`url`: kotlin.String, `body`: kotlin.ByteArray, `ifMatch`: kotlin.String?): kotlin.String
     
@@ -6451,7 +6649,7 @@ open class HostSyncTransportImpl: Disposable, AutoCloseable, HostSyncTransport
 
     
     /**
-     * 写入；`if_match` 有值时要求服务端做条件写。
+     * 写入：`if_match` 为裸星号时发送 If-None-Match: *，其余值原样用作 If-Match。
      */override fun `put`(`url`: kotlin.String, `body`: kotlin.ByteArray, `ifMatch`: kotlin.String?): kotlin.String {
             return FfiConverterString.lift(
     callWithPointer {

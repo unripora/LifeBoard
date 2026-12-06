@@ -61,11 +61,14 @@ interface PendingScan {
  */
 export function PluginFrame({
   pluginId,
+  instanceId = '',
   title,
   fill = false,
   external,
 }: {
   pluginId: string
+  /** 当前账号实例；默认实例为空串 */
+  instanceId?: string
   title?: string
   /** 沉浸式覆盖层用：iframe 铺满容器，忽略页面的 resize 上报 */
   fill?: boolean
@@ -134,7 +137,7 @@ export function PluginFrame({
   // 页面地址一旦变化（换插件），旧页的待确认请求已无处回包：一并作废
   useEffect(
     () => () => settlePendingScan('插件页面已更新，扫码请求已取消'),
-    [pluginId],
+    [pluginId, instanceId],
   )
 
   const externalUrl = external?.trim() ? external.trim() : null
@@ -206,7 +209,12 @@ export function PluginFrame({
         }
         return
       }
-      const params = { ...(data.params as Record<string, unknown> | null), pluginId }
+      // pluginId / instanceId 一律由宿主覆盖：插件无法冒用别的账号
+      const params = {
+        ...(data.params as Record<string, unknown> | null),
+        pluginId,
+        instanceId,
+      }
       try {
         // 方法名已过白名单，参数形状由各自的桥方法校验
         const result = await bridge.call(method as BridgeMethod, params as never)
@@ -229,7 +237,7 @@ export function PluginFrame({
       } catch {
         // 代理不可用不阻塞页面
       }
-      post({ type: 'init', payload: { pluginId, title: title ?? '', proxy } })
+      post({ type: 'init', payload: { pluginId, instanceId, title: title ?? '', proxy } })
     }
 
     const onMessage = (event: MessageEvent) => {
@@ -277,7 +285,7 @@ export function PluginFrame({
       window.removeEventListener('message', onMessage)
       unsubscribe()
     }
-  }, [channel, pluginId, src, title, fill])
+  }, [channel, pluginId, instanceId, src, title, fill])
 
   return (
     <div className={`lb-frame${fill ? ' lb-frame-fill' : ''}`}>

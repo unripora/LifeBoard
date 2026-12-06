@@ -392,8 +392,8 @@ class WebShellActivity : ComponentActivity() {
                 rustCoreEnabled.complete(enabled)
             }
         }
-        // 插件通知（`plugin:<id>`）点击后直达详情页（M9）。与 Compose 壳注册
-        // 的是同一个契约方法；「打开哪个页面」仍由这个回调决定
+        // 插件通知（`plugin:<id>[#<instanceId>]`）点击后直达对应账号的详情页。
+        // 与 Compose 壳注册的是同一个契约方法；「打开哪个页面」仍由这个回调决定
         (deps.notifier as? AndroidNotifier)?.setOnNotificationClick { payload ->
             handleNotificationPayload(payload)
         }
@@ -576,14 +576,26 @@ class WebShellActivity : ComponentActivity() {
      * 插件通知直达插件详情；其它提醒保持原语义（系统已把界面拉到前台）。
      *
      * 与 Compose 壳的 `pendingPluginDetailId` 同一口径：只认 `plugin:` 前缀。
+     * payload 形如 `plugin:<id>`（默认账号）或 `plugin:<id>#<instanceId>`，
+     * 后者直接打开对应账号的实例视图。
      */
     private fun handleNotificationPayload(payload: String?) {
-        val pluginId = payload
+        val rest = payload
             ?.takeIf { it.startsWith(PLUGIN_PAYLOAD_PREFIX) }
             ?.removePrefix(PLUGIN_PAYLOAD_PREFIX)
             ?.takeIf { it.isNotBlank() }
             ?: return
-        navigateTo("/plugins/$pluginId")
+        val separator = rest.indexOf('#')
+        val pluginId = if (separator >= 0) rest.substring(0, separator) else rest
+        val instanceId = if (separator >= 0) rest.substring(separator + 1) else ""
+        if (pluginId.isBlank()) return
+        navigateTo(
+            if (instanceId.isBlank()) {
+                "/plugins/$pluginId"
+            } else {
+                "/plugins/$pluginId?instance=${Uri.encode(instanceId)}"
+            },
+        )
     }
 
     /** 页面就绪就直接推；否则记下来等 `onPageFinished` */

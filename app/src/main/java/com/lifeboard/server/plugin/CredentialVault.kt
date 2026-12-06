@@ -53,21 +53,46 @@ object CredentialVault {
         }
     }
 
-    suspend fun read(context: Context, pluginId: String, slot: String): String? =
-        withContext(Dispatchers.IO) { vault(context).read(pluginId, slot) }
+    suspend fun read(
+        context: Context,
+        pluginId: String,
+        slot: String,
+        instanceId: String = "",
+    ): String? = withContext(Dispatchers.IO) { vault(context).read(pluginId, slot, instanceId) }
 
-    suspend fun write(context: Context, pluginId: String, slot: String, value: String) =
-        withContext(Dispatchers.IO) { vault(context).write(pluginId, slot, value) }
+    suspend fun write(
+        context: Context,
+        pluginId: String,
+        slot: String,
+        value: String,
+        instanceId: String = "",
+    ) = withContext(Dispatchers.IO) { vault(context).write(pluginId, slot, value, instanceId) }
 
+    /** 清掉某插件的全部账号凭据 */
     suspend fun clearPlugin(context: Context, pluginId: String): Int =
         withContext(Dispatchers.IO) { vault(context).clearPlugin(pluginId) }
 
-    suspend fun clearSlot(context: Context, pluginId: String, slot: String) =
-        withContext(Dispatchers.IO) { vault(context).clearSlot(pluginId, slot) }
+    /** 只清某个账号实例的凭据，其他账号不受影响 */
+    suspend fun clearInstance(context: Context, pluginId: String, instanceId: String): Int =
+        withContext(Dispatchers.IO) { vault(context).clearInstance(pluginId, instanceId) }
 
-    suspend fun slots(context: Context, pluginId: String): List<String> =
-        withContext(Dispatchers.IO) { vault(context).slots(pluginId) }
+    suspend fun clearSlot(
+        context: Context,
+        pluginId: String,
+        slot: String,
+        instanceId: String = "",
+    ) = withContext(Dispatchers.IO) { vault(context).clearSlot(pluginId, slot, instanceId) }
 
-    suspend fun has(context: Context, pluginId: String, slot: String): Boolean =
-        withContext(Dispatchers.IO) { vault(context).has(pluginId, slot) }
+    suspend fun slots(
+        context: Context,
+        pluginId: String,
+        instanceId: String = "",
+    ): List<String> = withContext(Dispatchers.IO) { vault(context).slots(pluginId, instanceId) }
+
+    suspend fun has(
+        context: Context,
+        pluginId: String,
+        slot: String,
+        instanceId: String = "",
+    ): Boolean = withContext(Dispatchers.IO) { vault(context).has(pluginId, slot, instanceId) }
 }

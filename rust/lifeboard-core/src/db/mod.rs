@@ -8,8 +8,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-/// 与 Kotlin SQLDelight 对齐的 schema 版本（`20.sqm` 是 v20 → v21）。
-pub const SCHEMA_VERSION: i64 = 21;
+/// 与 Kotlin SQLDelight 对齐的 schema 版本（`21.sqm` 是 v21 → v22）。
+pub const SCHEMA_VERSION: i64 = 22;
 
 /// 进程内单写者登记表。
 ///
@@ -32,8 +32,8 @@ impl Db {
     /// 打开（或新建）数据库并把版本迁到 [`SCHEMA_VERSION`]。
     ///
     /// - `user_version = 0`：视为新库，按 `.sq` 结构建表；
-    /// - `1..=19`：依次执行同一套 `.sqm`；
-    /// - `> 20`：拒绝打开，避免旧核心写坏新库。
+    /// - `1..=20`：依次执行同一套 `.sqm`；
+    /// - `> 21`：拒绝打开，避免旧核心写坏新库。
     pub fn open(path: impl AsRef<Path>) -> Result<Db, String> {
         let path = path.as_ref().to_path_buf();
         // 先把父目录建出来，登记键才能拿到稳定的规范路径
@@ -118,8 +118,38 @@ fn open_connection(path: &Path) -> Result<Connection, String> {
          PRAGMA foreign_keys = ON;\nPRAGMA busy_timeout = 5000;",
     )
     .map_err(|e| format!("设置数据库 PRAGMA 失败：{e}"))?;
+    // 升级前先留一份现场：桌面壳走 Rust 核心，不像 Kotlin 驱动那样自带备份，
+    // 漏掉这一步会让「迁移失败可回滚」只停留在计划里。
+    let current = read_user_version(&conn)?;
+    if current > 0 && current < SCHEMA_VERSION {
+        backup_before_migration(path, current)?;
+    }
     migrate(&conn)?;
     Ok(conn)
+}
+
+/// 把数据库文件连同 `-wal` / `-shm` 复制到 `<库名>.pre-migration-v{版本}.bak`。
+///
+/// 已存在同名备份时不覆盖：第一次升级失败的现场比第二次重试更有诊断价值。
+fn backup_before_migration(path: &Path, from_version: i64) -> Result<(), String> {
+    let target = path.with_file_name(format!(
+        "{}.pre-migration-v{from_version}.bak",
+        path.file_name().and_then(|name| name.to_str()).unwrap_or("lifeboard.db")
+    ));
+    if target.exists() {
+        return Ok(());
+    }
+    fs::copy(path, &target)
+        .map_err(|e| format!("迁移前备份失败（{}）：{e}", target.display()))?;
+    for suffix in ["-wal", "-shm"] {
+        let side = PathBuf::from(format!("{}{suffix}", path.display()));
+        if side.exists() {
+            let side_target = PathBuf::from(format!("{}{suffix}", target.display()));
+            fs::copy(&side, &side_target)
+                .map_err(|e| format!("迁移前备份失败（{}）：{e}", side_target.display()))?;
+        }
+    }
+    Ok(())
 }
 
 fn migrate(conn: &Connection) -> Result<(), String> {
@@ -227,15 +257,26 @@ mod tests {
         cleanup(&path);
     }
 
-    /// 构造 v20 结构：当前 `.sq` 去掉 `20.sqm` 新增的两张表与 `updatedAt` 列。
+    /// 构造 v20 结构：当前 `.sq` 去掉 20.sqm 与 21.sqm 新增的表、列与索引。
     ///
     /// `metric_meta` 本来就有 `updatedAt`，因此按建表语句跟踪当前表名，只删
-    /// 20.sqm 涉及的七张表里的那一列。
+    /// 20.sqm 涉及的七张表里的那一列。21.sqm 重建主键的四张表还要把
+    /// `PRIMARY KEY` 里的 `instanceId` 去掉——SQLite 不能直接改主键，
+    /// 这里用文本还原出升级前的形状。
     fn v20_ddl() -> String {
         let ddl = schema::current_schema_ddl();
-        let without_sync = ddl
+
+        // 20.sqm 的同步表、21.sqm 的实例表，以及 21.sqm 重建过、列里带了
+        // instanceId 的索引，都不属于 v20；直接整条语句剔除。
+        let stripped = ddl
             .split(';')
-            .filter(|statement| !statement.contains("sync_uid") && !statement.contains("sync_tombstone"))
+            .filter(|statement| {
+                !statement.contains("sync_uid")
+                    && !statement.contains("sync_tombstone")
+                    && !statement.contains("plugin_instance")
+                    && !(statement.trim_start().starts_with("CREATE INDEX")
+                        && statement.contains("instanceId"))
+            })
             .collect::<Vec<_>>()
             .join(";");
 
@@ -250,7 +291,7 @@ mod tests {
         ];
         let mut out = String::new();
         let mut table = String::new();
-        for line in without_sync.lines() {
+        for line in stripped.lines() {
             let trimmed = line.trim_start();
             if let Some(rest) = trimmed.strip_prefix("CREATE TABLE `") {
                 table = rest.split('`').next().unwrap_or("").to_string();
@@ -258,15 +299,36 @@ mod tests {
             if touched.contains(&table.as_str()) && trimmed.starts_with("`updatedAt`") {
                 continue;
             }
+            if trimmed.starts_with("`instanceId`") {
+                continue;
+            }
             out.push_str(line);
             out.push('\n');
         }
-        // 删掉最后一列后可能留下 `,` 紧跟 `)` 的悬空逗号
-        out.replace(",\n)", "\n)").replace(",;", ";")
+        // 删掉最后一列后可能留下 `,` 紧跟 `)` 的悬空逗号；
+        // 重建主键的四张表还要把主键列里的 instanceId 去掉。
+        out.replace(",\n)", "\n)")
+            .replace(",;", ";")
+            .replace(
+                "PRIMARY KEY(`sourceType`, `instanceId`, `date`, `bucket`)",
+                "PRIMARY KEY(`sourceType`, `date`, `bucket`)",
+            )
+            .replace(
+                "PRIMARY KEY(`sourceType`, `instanceId`)",
+                "PRIMARY KEY(`sourceType`)",
+            )
+            .replace(
+                "PRIMARY KEY(`pluginId`, `instanceId`, `slot`)",
+                "PRIMARY KEY(`pluginId`, `slot`)",
+            )
+            .replace(
+                "PRIMARY KEY(`pluginId`, `instanceId`, `date`, `metricKey`)",
+                "PRIMARY KEY(`pluginId`, `date`, `metricKey`)",
+            )
     }
 
     #[test]
-    fn 旧库从20迁移到21() {
+    fn 旧库从20迁移到22() {
         let path = temp_path("upgrade");
         {
             let conn = Connection::open(&path).unwrap();
@@ -276,7 +338,12 @@ mod tests {
 
         let db = Db::open(&path).unwrap();
         assert_eq!(db.user_version().unwrap(), SCHEMA_VERSION);
-        let (has_sync, has_updated_at) = db
+        let backup = path.with_file_name(format!(
+            "{}.pre-migration-v20.bak",
+            path.file_name().unwrap().to_str().unwrap()
+        ));
+        assert!(backup.exists(), "迁移前必须自动备份");
+        let (has_sync, has_updated_at, has_instance_column, has_instance_table) = db
             .with_writer(|conn| {
                 let has_sync: i64 = conn
                     .query_row(
@@ -293,12 +360,30 @@ mod tests {
                         |row| row.get(0),
                     )
                     .map_err(|e| e.to_string())?;
-                Ok((has_sync, has_updated_at))
+                let has_instance_column: i64 = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM pragma_table_info('metric') WHERE name = 'instanceId'",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .map_err(|e| e.to_string())?;
+                let has_instance_table: i64 = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' \
+                         AND name = 'plugin_instance'",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .map_err(|e| e.to_string())?;
+                Ok((has_sync, has_updated_at, has_instance_column, has_instance_table))
             })
             .unwrap();
         assert_eq!(has_sync, 2);
         assert_eq!(has_updated_at, 1);
+        assert_eq!(has_instance_column, 1);
+        assert_eq!(has_instance_table, 1);
         drop(db);
+        let _ = fs::remove_file(&backup);
         cleanup(&path);
     }
 

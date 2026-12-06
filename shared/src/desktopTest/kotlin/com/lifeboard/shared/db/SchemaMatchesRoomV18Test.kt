@@ -20,9 +20,9 @@ import kotlin.test.assertTrue
  *
  * ## 比什么
  *
- * - 表：19 张（v18 基线 17 张 + migration 19 的 remote_profile / remote_session_cache）
+ * - 表：22 张（v18 基线 17 张 + 后续迁移新增 5 张）
  * - 列：名字、声明类型、NOT NULL、主键序号——顺序也要一致
- * - 索引：16 个，名字与唯一性
+ * - 索引：18 个，名字与唯一性
  * - 外键：1 个，指向 dashboard_tab.tabId 且 ON DELETE CASCADE
  *
  * 基线来自 Room v18 的列定义，并叠加当前 SQLDelight migrations 创建的表和索引；
@@ -52,12 +52,12 @@ class SchemaMatchesRoomV18Test {
                 "app_log", "app_usage", "capture_rule", "custom_source", "daily_record",
                 "dashboard_card", "dashboard_tab", "metric", "metric_meta",
                 "notification_log",
-                "plugin_credential", "plugin_metric_query", "plugin_raw_record",
+                "plugin_credential", "plugin_instance", "plugin_metric_query", "plugin_raw_record",
                 "raw_notification", "remote_profile", "remote_session_cache", "source_health", "streak",
                 "sync_tombstone", "sync_uid", "task",
             ),
             tables,
-            "表清单必须与 Room v18 基线及 SQLDelight migrations 18/19/20 一致",
+            "表清单必须与 Room v18 基线及 SQLDelight migrations 18/19/20/21 一致",
         )
     }
 
@@ -87,6 +87,7 @@ class SchemaMatchesRoomV18Test {
                 "index_metric_meta_pluginId",
                 "index_notification_log_createdAt",
                 "index_plugin_credential_pluginId",
+                "index_plugin_instance_pluginId",
                 "index_plugin_metric_query_pluginId_date",
                 "index_plugin_raw_record_pluginId_date",
                 "index_plugin_raw_record_pluginId_date_metricKey",
@@ -96,7 +97,7 @@ class SchemaMatchesRoomV18Test {
                 "index_sync_uid_kind_uid",
             ),
             actual,
-            "索引清单必须与 v18 schema 一致（含 metric_meta、remote_session_cache 与 sync_uid 索引，共 17 个）",
+            "索引清单必须与 v18 schema 一致（含 metric_meta、remote_session_cache、sync_uid 与 plugin_instance 索引，共 18 个）",
         )
     }
 
@@ -150,6 +151,7 @@ class SchemaMatchesRoomV18Test {
                 "dashboard_card.configJson",
                 "dashboard_card.metricKey",
                 "dashboard_card.sourceKey",
+                "plugin_instance.deletedAt",
                 "remote_profile.lastHostDeviceId",
                 "remote_profile.lastSessionId",
                 "remote_profile.lastWorkspaceId",
@@ -217,14 +219,15 @@ private val EXPECTED_SCHEMA_COLUMNS: Map<String, List<String>> = mapOf(
         "weekdayMask|TEXT|NN", "anchorDay|INTEGER|NN", "anchorMonth|INTEGER|NN",
         "ruleId|INTEGER|NN", "timeSource|TEXT|NN", "doneRemindLevel|INTEGER|NN",
         "doneToastEnabled|INTEGER|NN", "windowOffsetMinutes|INTEGER|NN", "updatedAt|INTEGER|NN",
+        "instanceId|TEXT|NN",
     ),
     "daily_record" to listOf(
         "taskId|INTEGER|NN PK1", "date|TEXT|NN PK2", "value|REAL|NN",
         "completed|INTEGER|NN", "score|REAL|NN", "origin|TEXT|NN", "updatedAt|INTEGER|NN",
     ),
     "metric" to listOf(
-        "sourceType|TEXT|NN PK1", "date|TEXT|NN PK2", "bucket|TEXT|NN PK3", "value|REAL|NN",
-        "updatedAt|INTEGER|NN",
+        "sourceType|TEXT|NN PK1", "date|TEXT|NN PK3", "bucket|TEXT|NN PK4", "value|REAL|NN",
+        "updatedAt|INTEGER|NN", "instanceId|TEXT|NN PK2",
     ),
     "streak" to listOf(
         "taskId|INTEGER|NN PK1", "currentStreak|INTEGER|NN", "bestStreak|INTEGER|NN", "lastDate|TEXT|--",
@@ -234,7 +237,8 @@ private val EXPECTED_SCHEMA_COLUMNS: Map<String, List<String>> = mapOf(
         "triggeredAt|INTEGER|NN", "delivered|INTEGER|NN", "note|TEXT|NN", "createdAt|INTEGER|NN",
     ),
     "source_health" to listOf(
-        "sourceType|TEXT|NN PK1", "healthy|INTEGER|NN", "lastSuccessAt|INTEGER|NN", "message|TEXT|NN",
+        "sourceType|TEXT|NN PK1", "healthy|INTEGER|NN", "lastSuccessAt|INTEGER|NN",
+        "message|TEXT|NN", "instanceId|TEXT|NN PK2",
     ),
     "raw_notification" to listOf(
         "id|INTEGER|NN PK1", "packageName|TEXT|NN", "title|TEXT|NN", "text|TEXT|NN",
@@ -247,6 +251,7 @@ private val EXPECTED_SCHEMA_COLUMNS: Map<String, List<String>> = mapOf(
         "enabled|INTEGER|NN", "createdAt|INTEGER|NN", "windows|TEXT|NN", "startDate|TEXT|NN",
         "endDate|TEXT|NN", "repeatType|TEXT|NN", "weekdayMask|TEXT|NN",
         "anchorDay|INTEGER|NN", "anchorMonth|INTEGER|NN", "updatedAt|INTEGER|NN",
+        "instanceId|TEXT|NN",
     ),
     "custom_source" to listOf(
         "id|INTEGER|NN PK1", "displayName|TEXT|NN", "bucket|TEXT|NN", "createdAt|INTEGER|NN",
@@ -256,7 +261,8 @@ private val EXPECTED_SCHEMA_COLUMNS: Map<String, List<String>> = mapOf(
         "date|TEXT|NN PK1", "packageName|TEXT|NN PK2", "minutes|REAL|NN", "label|TEXT|NN",
     ),
     "plugin_credential" to listOf(
-        "pluginId|TEXT|NN PK1", "slot|TEXT|NN PK2", "cipherText|TEXT|NN", "updatedAt|INTEGER|NN",
+        "pluginId|TEXT|NN PK1", "slot|TEXT|NN PK3", "cipherText|TEXT|NN",
+        "updatedAt|INTEGER|NN", "instanceId|TEXT|NN PK2",
     ),
     "dashboard_tab" to listOf(
         "tabId|TEXT|NN PK1", "name|TEXT|NN", "order|INTEGER|NN", "isBuiltin|INTEGER|NN",
@@ -265,7 +271,7 @@ private val EXPECTED_SCHEMA_COLUMNS: Map<String, List<String>> = mapOf(
     "dashboard_card" to listOf(
         "cardId|TEXT|NN PK1", "type|TEXT|NN", "sourceKey|TEXT|--", "metricKey|TEXT|--",
         "order|INTEGER|NN", "tabId|TEXT|NN", "configJson|TEXT|--", "enabled|INTEGER|NN",
-        "updatedAt|INTEGER|NN",
+        "updatedAt|INTEGER|NN", "instanceId|TEXT|NN",
     ),
     "sync_uid" to listOf(
         "kind|TEXT|NN PK1", "localId|INTEGER|NN PK2", "uid|TEXT|NN",
@@ -280,9 +286,15 @@ private val EXPECTED_SCHEMA_COLUMNS: Map<String, List<String>> = mapOf(
     "plugin_raw_record" to listOf(
         "id|INTEGER|NN PK1", "pluginId|TEXT|NN", "date|TEXT|NN", "metricKey|TEXT|NN",
         "timestamp|INTEGER|NN", "value|REAL|NN", "detail|TEXT|NN", "seq|INTEGER|NN",
+        "instanceId|TEXT|NN",
     ),
     "plugin_metric_query" to listOf(
-        "pluginId|TEXT|NN PK1", "date|TEXT|NN PK2", "metricKey|TEXT|NN PK3",
+        "pluginId|TEXT|NN PK1", "date|TEXT|NN PK3", "metricKey|TEXT|NN PK4",
+        "instanceId|TEXT|NN PK2",
+    ),
+    "plugin_instance" to listOf(
+        "instanceId|TEXT|NN PK2", "pluginId|TEXT|NN PK1", "label|TEXT|NN",
+        "createdAt|INTEGER|NN", "updatedAt|INTEGER|NN", "deletedAt|INTEGER|--",
     ),
     // 18.sqm 新增。全部 NOT NULL：元数据缺任何一项都没法正确展示，
     // 允许为空只会把问题推迟到读取侧，变成又一处「查不到就猜」

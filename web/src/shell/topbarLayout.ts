@@ -19,9 +19,15 @@ export interface TopbarItem {
   hidden: boolean
 }
 
-/** 插件卡片的稳定 id，与后端返回的 pluginId + cardId 对应 */
-export function pluginItemId(pluginId: string, cardId: string): string {
-  return `plugin:${pluginId}:${cardId}`
+/**
+ * 插件卡片的稳定 id，与后端返回的 pluginId + cardId + instanceId 对应。
+ *
+ * 默认实例仍用旧格式，升级前保存的布局因此不会失效；
+ * 新账号追加 `@<instanceId>`，同一插件的不同账号各自独立排序。
+ */
+export function pluginItemId(pluginId: string, cardId: string, instanceId = ''): string {
+  const base = `plugin:${pluginId}:${cardId}`
+  return instanceId ? `${base}@${instanceId}` : base
 }
 
 export function defaultTopbarLayout(): TopbarItem[] {

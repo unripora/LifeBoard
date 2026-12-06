@@ -1,0 +1,150 @@
+-- v21 -> v22：插件多账号实例。
+--
+-- 目标：让同一个插件包的多个账号各自持有凭据、指标、健康度与原始记录，
+-- 同时保证升级前的数据全部归入「默认实例」（instanceId = ''）。
+--
+-- ## 为什么 4 张表重建主键
+--
+-- SQLite 不支持 ALTER TABLE 改主键，只能建新表 → 复制 → 删旧表 → 改名。
+-- 涉及：
+--   metric               (sourceType, date, bucket)              -> 加 instanceId
+--   source_health        (sourceType)                            -> 加 instanceId
+--   plugin_credential    (pluginId, slot)                        -> 加 instanceId
+--   plugin_metric_query  (pluginId, date, metricKey)             -> 加 instanceId
+--
+-- ## 为什么另外 4 张只加列
+--
+-- plugin_raw_record / dashboard_card / task / capture_rule 的主键不依赖实例，
+-- 加一列即可。列一律放在最后并带 `DEFAULT ''`：
+--   - 老快照（v2 格式）与尚未改造的写入语句不写这一列时，直接落默认实例
+--   - 列序与 .sq 保持一致，避免 SELECT * 的按下标映射错位
+--
+-- ## 为什么新表要显式 DEFAULT ''
+--
+-- 同步落地用的是动态 INSERT（快照里有哪些列就写哪些列），
+-- 老快照不含 instanceId，没有默认值会直接违反 NOT NULL。
+--
+-- metric_meta 不动：它的主键是 sourceType（`PLUGIN_id:metric`），
+-- 展示名/单位/量纲在多账号之间本来就相同，按账号拆开反而重复。
+-- 主键必须是 (pluginId, instanceId)：默认实例的 instanceId 固定为空串，
+-- 每个插件都有一条，只按 instanceId 做键会让第二个插件插不进去。
+CREATE TABLE `plugin_instance` (
+    `instanceId` TEXT NOT NULL,
+    `pluginId` TEXT NOT NULL,
+    `label` TEXT NOT NULL,
+    `createdAt` INTEGER NOT NULL,
+    `updatedAt` INTEGER NOT NULL,
+    `deletedAt` INTEGER,
+    PRIMARY KEY(`pluginId`, `instanceId`)
+);
+
+CREATE INDEX IF NOT EXISTS `index_plugin_instance_pluginId` ON `plugin_instance` (`pluginId`);
+
+-- ---- 重建 metric ----
+
+CREATE TABLE `metric_new` (
+    `sourceType` TEXT NOT NULL,
+    `date` TEXT NOT NULL,
+    `bucket` TEXT NOT NULL,
+    `value` REAL NOT NULL,
+    `updatedAt` INTEGER NOT NULL,
+    `instanceId` TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY(`sourceType`, `instanceId`, `date`, `bucket`)
+);
+
+INSERT INTO `metric_new` (`sourceType`, `date`, `bucket`, `value`, `updatedAt`, `instanceId`)
+SELECT `sourceType`, `date`, `bucket`, `value`, `updatedAt`, '' FROM `metric`;
+
+DROP TABLE `metric`;
+
+ALTER TABLE `metric_new` RENAME TO `metric`;
+
+CREATE INDEX IF NOT EXISTS `index_metric_date` ON `metric` (`date`);
+
+-- ---- 重建 source_health ----
+
+CREATE TABLE `source_health_new` (
+    `sourceType` TEXT NOT NULL,
+    `healthy` INTEGER NOT NULL,
+    `lastSuccessAt` INTEGER NOT NULL,
+    `message` TEXT NOT NULL,
+    `instanceId` TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY(`sourceType`, `instanceId`)
+);
+
+INSERT INTO `source_health_new` (`sourceType`, `healthy`, `lastSuccessAt`, `message`, `instanceId`)
+SELECT `sourceType`, `healthy`, `lastSuccessAt`, `message`, '' FROM `source_health`;
+
+DROP TABLE `source_health`;
+
+ALTER TABLE `source_health_new` RENAME TO `source_health`;
+
+-- ---- 重建 plugin_credential ----
+
+CREATE TABLE `plugin_credential_new` (
+    `pluginId` TEXT NOT NULL,
+    `slot` TEXT NOT NULL,
+    `cipherText` TEXT NOT NULL,
+    `updatedAt` INTEGER NOT NULL,
+    `instanceId` TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY(`pluginId`, `instanceId`, `slot`)
+);
+
+INSERT INTO `plugin_credential_new` (`pluginId`, `slot`, `cipherText`, `updatedAt`, `instanceId`)
+SELECT `pluginId`, `slot`, `cipherText`, `updatedAt`, '' FROM `plugin_credential`;
+
+DROP TABLE `plugin_credential`;
+
+ALTER TABLE `plugin_credential_new` RENAME TO `plugin_credential`;
+
+CREATE INDEX IF NOT EXISTS `index_plugin_credential_pluginId` ON `plugin_credential` (`pluginId`);
+
+-- ---- 重建 plugin_metric_query ----
+
+CREATE TABLE `plugin_metric_query_new` (
+    `pluginId` TEXT NOT NULL,
+    `date` TEXT NOT NULL,
+    `metricKey` TEXT NOT NULL,
+    `instanceId` TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY(`pluginId`, `instanceId`, `date`, `metricKey`)
+);
+
+INSERT INTO `plugin_metric_query_new` (`pluginId`, `date`, `metricKey`, `instanceId`)
+SELECT `pluginId`, `date`, `metricKey`, '' FROM `plugin_metric_query`;
+
+DROP TABLE `plugin_metric_query`;
+
+ALTER TABLE `plugin_metric_query_new` RENAME TO `plugin_metric_query`;
+
+CREATE INDEX IF NOT EXISTS `index_plugin_metric_query_pluginId_date`
+    ON `plugin_metric_query` (`pluginId`, `instanceId`, `date`);
+
+-- ---- 只加列的 4 张表 ----
+
+ALTER TABLE `plugin_raw_record` ADD COLUMN `instanceId` TEXT NOT NULL DEFAULT '';
+ALTER TABLE `dashboard_card`   ADD COLUMN `instanceId` TEXT NOT NULL DEFAULT '';
+ALTER TABLE `task`             ADD COLUMN `instanceId` TEXT NOT NULL DEFAULT '';
+ALTER TABLE `capture_rule`     ADD COLUMN `instanceId` TEXT NOT NULL DEFAULT '';
+
+-- 原始记录的读路径按 (pluginId, instanceId, date...) 过滤，索引同步补上实例列
+DROP INDEX IF EXISTS `index_plugin_raw_record_pluginId_date`;
+CREATE INDEX IF NOT EXISTS `index_plugin_raw_record_pluginId_date`
+    ON `plugin_raw_record` (`pluginId`, `instanceId`, `date`);
+
+DROP INDEX IF EXISTS `index_plugin_raw_record_pluginId_date_metricKey`;
+CREATE INDEX IF NOT EXISTS `index_plugin_raw_record_pluginId_date_metricKey`
+    ON `plugin_raw_record` (`pluginId`, `instanceId`, `date`, `metricKey`);
+
+-- ---- 回填默认实例 ----
+--
+-- 升级前已登录过的插件必然有凭据。为每个这样的插件建一条默认实例，
+-- 让界面能立即列出「默认账号」，而不是打开插件页看到空列表。
+-- 只依赖凭据表：没凭据的插件运行时由 ensure 兜底，历史原始记录不丢。
+INSERT OR IGNORE INTO `plugin_instance`
+    (`instanceId`, `pluginId`, `label`, `createdAt`, `updatedAt`, `deletedAt`)
+SELECT '', `pluginId`, '默认账号',
+       CAST(strftime('%s','now') AS INTEGER) * 1000,
+       CAST(strftime('%s','now') AS INTEGER) * 1000,
+       NULL
+FROM `plugin_credential`
+GROUP BY `pluginId`;

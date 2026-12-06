@@ -1,6 +1,11 @@
 import { create } from 'zustand'
 import { bridge } from '../bridge'
-import type { PluginNodeDto, PluginRawDto, PluginRowDto } from '../bridge/types'
+import type {
+  PluginInstanceDto,
+  PluginNodeDto,
+  PluginRawDto,
+  PluginRowDto,
+} from '../bridge/types'
 import { usePlugins } from './plugins'
 import { usePluginWeb } from './pluginWeb'
 
@@ -48,6 +53,9 @@ function rangeToDates(
 
 interface PluginDetailStore {
   pluginId: string | null
+  /** 当前查看的账号实例；默认账号为空串 */
+  instanceId: string
+  instances: PluginInstanceDto[]
   info: PluginRowDto | null
   root: PluginNodeDto | null
   raw: PluginRawDto | null
@@ -63,10 +71,14 @@ interface PluginDetailStore {
   customFrom: string
   customTo: string
 
-  load: (pluginId: string) => Promise<void>
+  load: (pluginId: string, instanceId?: string) => Promise<void>
   /** 静默重拉详情节点（不闪 loading）：有绑定节点时页面按轮询调用 */
   refresh: (pluginId: string) => Promise<void>
   selectRange: (range: RawRangeKey, from?: string, to?: string) => Promise<void>
+  /** 新建账号实例并返回新实例 id；失败返回 null */
+  createInstance: (pluginId: string, label?: string) => Promise<string | null>
+  renameInstance: (pluginId: string, instanceId: string, label: string) => Promise<boolean>
+  deleteInstance: (pluginId: string, instanceId: string) => Promise<boolean>
   /**
    * 以下操作都显式传入页面路由里的 pluginId：与 store 当前插件不一致时直接放弃，
    * 杜绝旧插件晚到响应改写 store 后把操作作用到错误插件上。
@@ -87,9 +99,16 @@ export const usePluginDetail = create<PluginDetailStore>((set, get) => {
   let detailRequestSeq = 0
   let rawRequestSeq = 0
 
-  /** 操作目标必须仍是发起操作时展示的插件视图。 */
-  const isCurrent = (pluginId: string, generation = viewGeneration) =>
-    !!pluginId && get().pluginId === pluginId && generation === viewGeneration
+  /** 操作目标必须仍是发起操作时展示的插件与账号实例。 */
+  const isCurrent = (
+    pluginId: string,
+    instanceId = get().instanceId,
+    generation = viewGeneration,
+  ) =>
+    !!pluginId &&
+    get().pluginId === pluginId &&
+    get().instanceId === instanceId &&
+    generation === viewGeneration
 
   /**
    * 拉详情信息与节点树。
@@ -99,20 +118,22 @@ export const usePluginDetail = create<PluginDetailStore>((set, get) => {
    *   保留上一份数据、只记录错误，轮询照常继续，下次成功即恢复。
    */
   async function loadDetail(pluginId: string) {
+    const instanceId = get().instanceId
     const generation = viewGeneration
     const requestSeq = ++detailRequestSeq
     try {
-      const detail = await bridge.call('plugin.detail', { pluginId })
-      if (!isCurrent(pluginId, generation) || requestSeq !== detailRequestSeq) return
+      const detail = await bridge.call('plugin.detail', { pluginId, instanceId })
+      if (!isCurrent(pluginId, instanceId, generation) || requestSeq !== detailRequestSeq) return
       set({
         info: detail.info,
         root: detail.root,
+        instances: detail.instances ?? [],
         loading: false,
         missing: detail.info === null,
         error: null,
       })
     } catch (error) {
-      if (!isCurrent(pluginId, generation) || requestSeq !== detailRequestSeq) return
+      if (!isCurrent(pluginId, instanceId, generation) || requestSeq !== detailRequestSeq) return
       const text = `读取插件信息失败：${errorText(error)}`
       set((state) => ({
         loading: false,
@@ -124,24 +145,26 @@ export const usePluginDetail = create<PluginDetailStore>((set, get) => {
   }
 
   async function loadRaw() {
-    const { pluginId, range, customFrom, customTo } = get()
+    const { pluginId, instanceId, range, customFrom, customTo } = get()
     if (!pluginId) return
     const generation = viewGeneration
     const requestSeq = ++rawRequestSeq
     const { from, to } = rangeToDates(range, customFrom, customTo)
     set({ rawLoading: true })
     try {
-      const raw = await bridge.call('plugin.detail.raw', { pluginId, from, to })
-      if (!isCurrent(pluginId, generation) || requestSeq !== rawRequestSeq) return
+      const raw = await bridge.call('plugin.detail.raw', { pluginId, instanceId, from, to })
+      if (!isCurrent(pluginId, instanceId, generation) || requestSeq !== rawRequestSeq) return
       set({ raw, rawLoading: false })
     } catch (error) {
-      if (!isCurrent(pluginId, generation) || requestSeq !== rawRequestSeq) return
+      if (!isCurrent(pluginId, instanceId, generation) || requestSeq !== rawRequestSeq) return
       set({ raw: null, rawLoading: false, message: `读取原始数据失败：${errorText(error)}` })
     }
   }
 
   return {
     pluginId: null,
+    instanceId: '',
+    instances: [],
     info: null,
     root: null,
     raw: null,
@@ -155,9 +178,9 @@ export const usePluginDetail = create<PluginDetailStore>((set, get) => {
     customFrom: daysAgo(6),
     customTo: ymd(new Date()),
 
-    async load(pluginId) {
-      // 切换插件时让旧页面的请求与操作全部失效，避免新页继承旧 busy/loading。
-      if (get().pluginId !== pluginId) {
+    async load(pluginId, instanceId = '') {
+      // 切换插件或账号时让旧页面的请求与操作全部失效，避免新页继承旧 busy/loading。
+      if (get().pluginId !== pluginId || get().instanceId !== instanceId) {
         viewGeneration += 1
         detailRequestSeq += 1
         rawRequestSeq += 1
@@ -170,10 +193,10 @@ export const usePluginDetail = create<PluginDetailStore>((set, get) => {
           rawLoading: false,
         })
       }
-      set({ loading: true, pluginId, missing: false, error: null })
+      set({ loading: true, pluginId, instanceId, missing: false, error: null })
       const generation = viewGeneration
       await loadDetail(pluginId)
-      if (!isCurrent(pluginId, generation)) return
+      if (!isCurrent(pluginId, instanceId, generation)) return
       await loadRaw()
     },
 
@@ -192,50 +215,105 @@ export const usePluginDetail = create<PluginDetailStore>((set, get) => {
       await loadRaw()
     },
 
+    async createInstance(pluginId, label) {
+      try {
+        const created = await bridge.call('plugin.instance.create', { pluginId, label })
+        await loadDetail(pluginId)
+        return created.instanceId
+      } catch (error) {
+        set({ message: `添加账号失败：${errorText(error)}` })
+        return null
+      }
+    },
+
+    async renameInstance(pluginId, instanceId, label) {
+      if (!label.trim()) return false
+      try {
+        const ok = await bridge.call('plugin.instance.rename', {
+          pluginId,
+          instanceId,
+          label: label.trim(),
+        })
+        if (!ok) throw new Error('宿主未更新实例名')
+        await loadDetail(pluginId)
+        return true
+      } catch (error) {
+        set({ message: `重命名失败：${errorText(error)}` })
+        return false
+      }
+    },
+
+    async deleteInstance(pluginId, instanceId) {
+      try {
+        const ok = await bridge.call('plugin.instance.delete', { pluginId, instanceId })
+        if (!ok) throw new Error('宿主未删除实例')
+        if (get().instanceId === instanceId) {
+          // 切回默认账号，历史数据仍在
+          set({ instanceId: '', raw: null })
+        }
+        await loadDetail(pluginId)
+        await loadRaw()
+        return true
+      } catch (error) {
+        set({ message: `删除账号失败：${errorText(error)}` })
+        return false
+      }
+    },
+
     async runAction(pluginId, actionId, value) {
       const generation = viewGeneration
-      if (!isCurrent(pluginId, generation)) return
+      if (!isCurrent(pluginId, get().instanceId, generation)) return
       set({ busy: true })
       try {
-        const result = await bridge.call('plugin.action', { pluginId, actionId, value })
-        if (!isCurrent(pluginId, generation)) return
+        const result = await bridge.call('plugin.action', {
+          pluginId,
+          actionId,
+          value,
+          instanceId: get().instanceId,
+        })
+        if (!isCurrent(pluginId, get().instanceId, generation)) return
         set({ busy: false, message: result.message ?? (result.ok ? null : '操作失败') })
         // 插件动作可能改动它自己的展示内容：成功后重拉信息与节点树
         if (result.ok) await loadDetail(pluginId)
       } catch (error) {
-        if (!isCurrent(pluginId, generation)) return
+        if (!isCurrent(pluginId, get().instanceId, generation)) return
         set({ busy: false, message: `操作失败：${errorText(error)}` })
       }
     },
 
     async runSessionSubmit(pluginId, key, text) {
       const generation = viewGeneration
-      if (!isCurrent(pluginId, generation) || !text.trim()) return
+      if (!isCurrent(pluginId, get().instanceId, generation) || !text.trim()) return
       set({ busy: true })
       try {
-        const result = await bridge.call('plugin.session.submit', { pluginId, key, text })
-        if (!isCurrent(pluginId, generation)) return
+        const result = await bridge.call('plugin.session.submit', {
+          pluginId,
+          key,
+          text,
+          instanceId: get().instanceId,
+        })
+        if (!isCurrent(pluginId, get().instanceId, generation)) return
         set({ busy: false, message: result.message ?? (result.ok ? null : '发送失败') })
         if (result.ok) await loadDetail(pluginId)
       } catch (error) {
-        if (!isCurrent(pluginId, generation)) return
+        if (!isCurrent(pluginId, get().instanceId, generation)) return
         set({ busy: false, message: `发送失败：${errorText(error)}` })
       }
     },
 
     async revoke(pluginId) {
       const generation = viewGeneration
-      if (!isCurrent(pluginId, generation)) return
+      if (!isCurrent(pluginId, get().instanceId, generation)) return
       try {
         const ok = await bridge.call('plugin.enabled', { pluginId, enabled: false })
         if (!ok) throw new Error('宿主未能停止插件')
         usePluginWeb.getState().invalidate(pluginId)
         void usePlugins.getState().load()
-        if (!isCurrent(pluginId, generation)) return
+        if (!isCurrent(pluginId, get().instanceId, generation)) return
         set({ message: '已停止使用，插件不再调度' })
         await loadDetail(pluginId)
       } catch (error) {
-        if (isCurrent(pluginId, generation)) {
+        if (isCurrent(pluginId, get().instanceId, generation)) {
           set({ message: `停止使用失败：${errorText(error)}` })
         }
       }
@@ -243,18 +321,18 @@ export const usePluginDetail = create<PluginDetailStore>((set, get) => {
 
     async clearData(pluginId) {
       const generation = viewGeneration
-      if (!isCurrent(pluginId, generation)) return
+      if (!isCurrent(pluginId, get().instanceId, generation)) return
       try {
         const ok = await bridge.call('plugin.clearData', { pluginId })
         if (!ok) throw new Error('宿主未能清除插件数据')
         void usePlugins.getState().load()
-        if (!isCurrent(pluginId, generation)) return
+        if (!isCurrent(pluginId, get().instanceId, generation)) return
         set({ message: '已清除插件数据' })
         await loadDetail(pluginId)
-        if (!isCurrent(pluginId, generation)) return
+        if (!isCurrent(pluginId, get().instanceId, generation)) return
         await loadRaw()
       } catch (error) {
-        if (isCurrent(pluginId, generation)) {
+        if (isCurrent(pluginId, get().instanceId, generation)) {
           set({ message: `清除数据失败：${errorText(error)}` })
         }
       }
@@ -262,16 +340,16 @@ export const usePluginDetail = create<PluginDetailStore>((set, get) => {
 
     async uninstall(pluginId, clearData) {
       const generation = viewGeneration
-      if (!isCurrent(pluginId, generation)) return false
+      if (!isCurrent(pluginId, get().instanceId, generation)) return false
       try {
         const ok = await bridge.call('plugin.uninstall', { pluginId, clearData })
         if (!ok) throw new Error('宿主未能卸载插件')
         usePluginWeb.getState().invalidate(pluginId)
         void usePlugins.getState().load()
         // 旧插件的卸载完成后不能触发新详情页的跳转。
-        return isCurrent(pluginId, generation)
+        return isCurrent(pluginId, get().instanceId, generation)
       } catch (error) {
-        if (isCurrent(pluginId, generation)) {
+        if (isCurrent(pluginId, get().instanceId, generation)) {
           set({ message: `卸载失败：${errorText(error)}` })
         }
         return false

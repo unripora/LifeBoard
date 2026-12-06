@@ -89,6 +89,7 @@ function mockCard(id: string, type: string, order: number, extra: Partial<PanelC
     order,
     sourceKey: null,
     metricKey: null,
+    instanceId: null,
     configJson: null,
     enabled: true,
     ...extra,
@@ -349,23 +350,58 @@ const mockOverview: PanelOverviewDto = {
 const mockMetricSources: MetricSourceDto[] = [
   {
     sourceKey: 'BUILTIN_MANUAL',
+    instanceId: '',
     displayName: '手动打卡',
     groupName: '原生',
-    metrics: [{ sourceKey: 'BUILTIN_MANUAL', metricKey: null, label: '完成情况', unit: '' }],
+    metrics: [
+      {
+        sourceKey: 'BUILTIN_MANUAL',
+        metricKey: null,
+        label: '完成情况',
+        unit: '',
+        instanceId: '',
+        instanceLabel: '',
+      },
+    ],
   },
   {
     sourceKey: 'BUILTIN_SCREEN_TIME',
+    instanceId: '',
     displayName: '屏幕使用',
     groupName: '原生',
-    metrics: [{ sourceKey: 'BUILTIN_SCREEN_TIME', metricKey: null, label: '时长', unit: '分钟' }],
+    metrics: [
+      {
+        sourceKey: 'BUILTIN_SCREEN_TIME',
+        metricKey: null,
+        label: '时长',
+        unit: '分钟',
+        instanceId: '',
+        instanceLabel: '',
+      },
+    ],
   },
   {
     sourceKey: 'PLUGIN_mihealth:steps',
+    instanceId: '',
     displayName: '小米健康',
     groupName: '小米健康',
     metrics: [
-      { sourceKey: 'PLUGIN_mihealth:steps', metricKey: 'steps', label: '步数', unit: '步' },
-      { sourceKey: 'PLUGIN_mihealth:sleep', metricKey: 'sleep', label: '睡眠', unit: '分钟' },
+      {
+        sourceKey: 'PLUGIN_mihealth:steps',
+        metricKey: 'steps',
+        label: '步数',
+        unit: '步',
+        instanceId: '',
+        instanceLabel: '',
+      },
+      {
+        sourceKey: 'PLUGIN_mihealth:sleep',
+        metricKey: 'sleep',
+        label: '睡眠',
+        unit: '分钟',
+        instanceId: '',
+        instanceLabel: '',
+      },
     ],
   },
 ]
@@ -530,8 +566,24 @@ const mockChartSources: ChartSourceDto[] = [
 
 /** 浏览器调试用的插件卡片清单（E 阶段 mock） */
 const mockWidgets: PluginWidgetDto[] = [
-  { pluginId: 'demo', pluginName: '示例插件', widgetId: 'overview', title: '今日概览', size: 'SMALL' },
-  { pluginId: 'demo', pluginName: '示例插件', widgetId: 'chat', title: '示例对话', size: 'LARGE' },
+  {
+    pluginId: 'demo',
+    pluginName: '示例插件',
+    widgetId: 'overview',
+    title: '今日概览',
+    size: 'SMALL',
+    instanceId: '',
+    instanceLabel: '',
+  },
+  {
+    pluginId: 'demo',
+    pluginName: '示例插件',
+    widgetId: 'chat',
+    title: '示例对话',
+    size: 'LARGE',
+    instanceId: '',
+    instanceLabel: '',
+  },
 ]
 
 /** 浏览器调试用的插件顶栏卡片 */
@@ -540,6 +592,8 @@ const mockHeaderCards: PluginHeaderCardDto[] = [
     pluginId: 'demo',
     pluginName: '示例插件',
     cardId: 'book-count',
+    instanceId: '',
+    instanceLabel: '',
     title: '藏书数量',
     icon: 'book',
     value: '128',
@@ -554,6 +608,8 @@ const mockHeaderCards: PluginHeaderCardDto[] = [
     pluginId: 'demo',
     pluginName: '示例插件',
     cardId: 'weather',
+    instanceId: '',
+    instanceLabel: '',
     title: '今日天气',
     icon: 'weather',
     value: '26°',
@@ -568,6 +624,8 @@ const mockHeaderCards: PluginHeaderCardDto[] = [
     pluginId: 'demo',
     pluginName: '示例插件',
     cardId: 'immersive',
+    instanceId: '',
+    instanceLabel: '',
     title: '沉浸式',
     icon: 'plugin',
     value: '进入',
@@ -878,6 +936,8 @@ const mockLoginFields = [
 function mockLoginUi(pluginId: string, state: string, extra: Partial<LoginUiDto> = {}): LoginUiDto {  const displayName = mockPluginRows.find((row) => row.pluginId === pluginId)?.displayName ?? pluginId
   return {
     pluginId,
+    instanceId: '',
+    accountName: null,
     displayName,
     state,
     prompt: '',
@@ -2081,14 +2141,26 @@ const mockBridge: NativeBridge = {
         })
       }
       case 'plugin.detail': {
-        const { pluginId } = params as { pluginId: string }
+        const { pluginId, instanceId = '' } = params as {
+          pluginId: string
+          instanceId?: string
+        }
         const row = mockPluginRows.find((item) => item.pluginId === pluginId)
         const result: PluginDetailDto = {
           info: row ? { ...row } : null,
           root: row?.trusted ? mockPluginRoot() : null,
+          instances: [{ instanceId: '', label: '默认账号' }],
+          instanceId,
         }
         return result
       }
+      case 'plugin.instance.list':
+        return { instances: [{ instanceId: '', label: '默认账号' }] }
+      case 'plugin.instance.create':
+        return { instanceId: `inst_mock${Date.now().toString(16)}`, label: '账号 2' }
+      case 'plugin.instance.rename':
+      case 'plugin.instance.delete':
+        return true
       case 'plugin.detail.raw': {
         const result: PluginRawDto = {
           groups: mockRawGroups,

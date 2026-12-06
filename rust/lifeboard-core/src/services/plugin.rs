@@ -9,7 +9,8 @@
 
 use crate::platform::plugin::{
     AuthState, FilePicker, PendingPlugin, PluginDetailStore, PluginHealth, PluginHost,
-    PluginInstallResult, PluginInvoker, PluginSessions, PluginSummary,
+    PluginInstallResult, PluginInstanceInfo, PluginInvoker, PluginScope, PluginSessions,
+    PluginSummary,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -149,7 +150,10 @@ impl PluginService {
         let installed = host.refresh();
         let pending = host.pending();
         let broken = host.broken();
-        let rows: Vec<Value> = installed.iter().map(|item| self.row_json(item)).collect();
+        let rows: Vec<Value> = installed
+            .iter()
+            .map(|item| self.row_json(item, &PluginScope::plugin(&item.plugin_id)))
+            .collect();
         {
             let mut state = self.lock();
             state.installed = installed;
@@ -262,29 +266,99 @@ impl PluginService {
             .unwrap_or(false)
     }
 
-    /// `plugin.sync`：只有真正的失败才 `ok=false`。
-    pub fn sync(&self, plugin_id: &str) -> Value {
-        super::plugin_auth::sync(self.invoker(), plugin_id)
+    /// 该插件的全部存活实例作用域；默认实例固定存在。
+    fn scopes(&self, plugin_id: &str) -> Vec<PluginScope> {
+        let mut instances = self
+            .host()
+            .map(|host| host.instances(plugin_id))
+            .unwrap_or_default();
+        if instances.is_empty() {
+            instances.push(PluginInstanceInfo::default());
+        }
+        if !instances.iter().any(|item| item.instance_id.is_empty()) {
+            instances.insert(0, PluginInstanceInfo::default());
+        }
+        instances
+            .into_iter()
+            .map(|item| PluginScope::new(plugin_id, item.instance_id))
+            .collect()
+    }
+
+    /// `plugin.sync`：不指定实例时逐个采集该插件的全部账号。
+    ///
+    /// 单个实例失败不阻断其它实例：数据照常落库，整体结果汇总失败原因。
+    pub fn sync(&self, plugin_id: &str, instance_id: &str) -> Value {
+        let scopes = if instance_id.is_empty() {
+            self.scopes(plugin_id)
+        } else {
+            vec![PluginScope::new(plugin_id, instance_id)]
+        };
+        if scopes.len() <= 1 {
+            let scope = scopes
+                .first()
+                .cloned()
+                .unwrap_or_else(|| PluginScope::plugin(plugin_id));
+            return super::plugin_auth::sync(self.invoker(), &scope);
+        }
+        let Some(invoker) = self.invoker() else {
+            return json!({ "ok": false, "message": "插件能力未装配" });
+        };
+        let mut written = 0i64;
+        let mut failures: Vec<String> = Vec::new();
+        let mut no_data = 0usize;
+        let mut not_logged_in = 0usize;
+        for scope in &scopes {
+            match invoker.collect_now(scope) {
+                crate::platform::plugin::CollectOutcome::Success { written: count } => {
+                    written += count
+                }
+                crate::platform::plugin::CollectOutcome::NoData => no_data += 1,
+                crate::platform::plugin::CollectOutcome::NotLoggedIn => not_logged_in += 1,
+                crate::platform::plugin::CollectOutcome::Failed { reason } => failures.push(reason),
+            }
+        }
+        let mut message = format!("已同步 {} 个账号，写入 {written} 项", scopes.len());
+        if no_data > 0 {
+            message.push_str(&format!("，{no_data} 个没有数据"));
+        }
+        if not_logged_in > 0 {
+            message.push_str(&format!("，{not_logged_in} 个未登录"));
+        }
+        if !failures.is_empty() {
+            message.push_str(&format!("，{} 个失败：{}", failures.len(), failures.join("；")));
+        }
+        json!({
+            "ok": failures.is_empty() && not_logged_in == 0,
+            "message": message,
+        })
     }
 
     /// `plugin.auth`：多轮登录状态机的一次调用。
-    pub fn auth(&self, plugin_id: &str, intent: &str, values: &BTreeMap<String, String>) -> Value {
+    pub fn auth(
+        &self,
+        plugin_id: &str,
+        instance_id: &str,
+        intent: &str,
+        values: &BTreeMap<String, String>,
+    ) -> Value {
         let display_name = self
             .find_installed(plugin_id)
             .map(|item| item.display_name)
             .unwrap_or_else(|| plugin_id.to_string());
-        super::plugin_auth::auth(self.invoker(), plugin_id, &display_name, intent, values)
+        let scope = PluginScope::new(plugin_id, instance_id);
+        super::plugin_auth::auth(self.invoker(), &scope, &display_name, intent, values)
     }
 
     /// `plugin.detail`：未信任的插件不调用 `detailUi`。
-    pub fn detail(&self, plugin_id: &str) -> Value {
+    pub fn detail(&self, plugin_id: &str, instance_id: &str) -> Value {
         let summary = self.find_installed(plugin_id);
         let Some(summary) = summary else {
             return json!({ "info": Value::Null, "root": Value::Null });
         };
+        let scope = PluginScope::new(plugin_id, instance_id);
         let raw = if summary.trusted {
             self.invoker()
-                .and_then(|invoker| invoker.detail_ui(plugin_id))
+                .and_then(|invoker| invoker.detail_ui(&scope))
                 .unwrap_or(Value::Null)
         } else {
             Value::Null
@@ -294,22 +368,46 @@ impl PluginService {
         // 消息随后经 `ctx.session.emit` 推回，前端轮询再取到。
         if let Some(sessions) = self.sessions.as_deref() {
             if let Some(key) = super::plugin_node::first_session_key(&raw) {
-                sessions.ensure(plugin_id, &key);
+                sessions.ensure(&scope, &key);
             }
         }
         let root = super::plugin_node::normalize_with(raw, &|reference| {
             let sessions = self.sessions.as_deref()?;
-            session_binding_value(plugin_id, sessions, reference)
+            session_binding_value(&scope, sessions, reference)
         });
-        json!({ "info": self.row_json(&summary), "root": root })
+        let instances = self
+            .host()
+            .map(|host| host.instances(plugin_id))
+            .unwrap_or_else(|| vec![crate::platform::plugin::PluginInstanceInfo::default()])
+            .into_iter()
+            .map(|item| {
+                json!({
+                    "instanceId": item.instance_id,
+                    "label": item.label,
+                })
+            })
+            .collect::<Vec<_>>();
+        json!({
+            "info": self.row_json(&summary, &scope),
+            "root": root,
+            "instances": instances,
+            "instanceId": instance_id,
+        })
     }
 
     /// `plugin.detail.raw`：只读宿主已存数据，不触发采集。
-    pub fn detail_raw(&self, plugin_id: &str, from: Option<&str>, to: &str) -> Value {
+    pub fn detail_raw(
+        &self,
+        plugin_id: &str,
+        instance_id: &str,
+        from: Option<&str>,
+        to: &str,
+    ) -> Value {
         let Some(store) = self.detail_store() else {
             return json!({ "groups": [], "availableFrom": Value::Null, "availableTo": Value::Null });
         };
-        let page = store.raw_records(plugin_id, from, to);
+        let scope = PluginScope::new(plugin_id, instance_id);
+        let page = store.raw_records(&scope, from, to);
         let groups: Vec<Value> = page
             .groups
             .into_iter()
@@ -369,10 +467,10 @@ impl PluginService {
             .find(|item| item.plugin_id == plugin_id)
     }
 
-    /// 列表行：健康度与登录态只对已信任插件求值。
-    fn row_json(&self, summary: &PluginSummary) -> Value {
+    /// 列表行：健康度与登录态只对已信任插件求值（列表按默认实例展示）。
+    fn row_json(&self, summary: &PluginSummary, scope: &PluginScope) -> Value {
         let health = if summary.trusted {
-            self.invoker().and_then(|invoker| invoker.health(&summary.plugin_id))
+            self.invoker().and_then(|invoker| invoker.health(scope))
         } else {
             None
         };
@@ -385,7 +483,7 @@ impl PluginService {
 
         let asked = summary.needs_login && summary.trusted && self.invoker().is_some();
         let auth: Option<AuthState> = if asked {
-            self.invoker().and_then(|invoker| invoker.auth_state(&summary.plugin_id))
+            self.invoker().and_then(|invoker| invoker.auth_state(scope))
         } else {
             None
         };
@@ -421,12 +519,12 @@ impl PluginService {
 
 /// 把一条 `session:<key>:<field>` 绑定求值成静态值；没有快照时返回 `None`。
 fn session_binding_value(
-    plugin_id: &str,
+    scope: &PluginScope,
     sessions: &dyn PluginSessions,
     reference: &str,
 ) -> Option<Value> {
     let (key, field) = super::plugin_node::parse_session_ref(reference)?;
-    let snapshot = sessions.snapshot(plugin_id, &key)?;
+    let snapshot = sessions.snapshot(scope, &key)?;
     match field.as_str() {
         "messages" => Some(Value::Array(
             snapshot
@@ -492,11 +590,11 @@ mod tests {
         assert_eq!(page["engineUnavailable"], false);
         assert!(page["installed"].as_array().unwrap().is_empty());
 
-        let detail = service.detail("com.demo");
+        let detail = service.detail("com.demo", "");
         assert_eq!(detail["info"], Value::Null);
         assert_eq!(detail["root"], Value::Null);
 
-        let raw = service.detail_raw("com.demo", None, "2026-11-30");
+        let raw = service.detail_raw("com.demo", "", None, "2026-11-30");
         assert!(raw["groups"].as_array().unwrap().is_empty());
         assert_eq!(raw["availableFrom"], Value::Null);
     }
@@ -514,14 +612,153 @@ mod tests {
         assert!(!service.uninstall("com.demo", true));
         assert!(!service.clear_data("com.demo"));
 
-        let sync = service.sync("com.demo");
+        let sync = service.sync("com.demo", "");
         assert_eq!(sync["ok"], false);
         assert_eq!(sync["message"], "插件能力未装配");
 
-        let auth = service.auth("com.demo", "OPEN", &BTreeMap::new());
+        let auth = service.auth("com.demo", "", "OPEN", &BTreeMap::new());
         assert_eq!(auth["state"], "FAILED");
         assert_eq!(auth["pluginId"], "com.demo");
         assert_eq!(auth["displayName"], "com.demo");
         assert_eq!(auth["error"], "插件能力未装配");
+    }
+
+    #[derive(Default)]
+    struct RecordingInvoker {
+        seen: Mutex<Vec<String>>,
+    }
+
+    impl RecordingInvoker {
+        fn seen(&self) -> Vec<String> {
+            self.seen.lock().unwrap().clone()
+        }
+    }
+
+    impl PluginInvoker for RecordingInvoker {
+        fn health(&self, _: &PluginScope) -> Option<PluginHealth> {
+            None
+        }
+        fn auth_state(&self, _: &PluginScope) -> Option<AuthState> {
+            None
+        }
+        fn detail_ui(&self, _: &PluginScope) -> Option<Value> {
+            None
+        }
+        fn collect_now(&self, scope: &PluginScope) -> crate::platform::plugin::CollectOutcome {
+            self.seen.lock().unwrap().push(scope.instance_id.clone());
+            crate::platform::plugin::CollectOutcome::Success { written: 1 }
+        }
+        fn login(
+            &self,
+            _: &PluginScope,
+            _: &str,
+            _: &BTreeMap<String, String>,
+        ) -> crate::platform::plugin::LoginResult {
+            crate::platform::plugin::LoginResult::Success
+        }
+        fn logout(&self, _: &PluginScope) {}
+        fn action(
+            &self,
+            _: &PluginScope,
+            _: &str,
+            _: Option<&str>,
+        ) -> crate::platform::plugin::ActionResult {
+            crate::platform::plugin::ActionResult::Done
+        }
+        fn submit_session(&self, _: &PluginScope, _: &str, _: &str) -> bool {
+            false
+        }
+    }
+
+    struct InstanceHost;
+    impl PluginHost for InstanceHost {
+        fn engine_available(&self) -> bool {
+            true
+        }
+        fn refresh(&self) -> Vec<PluginSummary> {
+            vec![PluginSummary {
+                plugin_id: "p1".into(),
+                display_name: "插件一".into(),
+                trusted: true,
+                ..Default::default()
+            }]
+        }
+        fn pending(&self) -> Vec<PendingPlugin> {
+            vec![]
+        }
+        fn broken(&self) -> Vec<PendingPlugin> {
+            vec![]
+        }
+        fn install(&self, _: &str) -> PluginInstallResult {
+            PluginInstallResult::Failed {
+                reason: "no".into(),
+            }
+        }
+        fn confirm_overwrite(&self, _: &str) -> bool {
+            false
+        }
+        fn discard_staged(&self) {}
+        fn trust(&self, _: &str, _: &[String]) -> bool {
+            false
+        }
+        fn revoke_trust(&self, _: &str) -> bool {
+            false
+        }
+        fn uninstall(&self, _: &str, _: bool) -> bool {
+            false
+        }
+        fn clear_plugin_data(&self, _: &str) -> bool {
+            false
+        }
+        fn uninstall_pending(&self, _: &str) -> bool {
+            false
+        }
+        fn instances(&self, _: &str) -> Vec<PluginInstanceInfo> {
+            vec![
+                PluginInstanceInfo {
+                    instance_id: "inst_a".into(),
+                    label: "甲".into(),
+                },
+                PluginInstanceInfo {
+                    instance_id: "inst_b".into(),
+                    label: "乙".into(),
+                },
+            ]
+        }
+    }
+
+    #[test]
+    fn 同步按实例逐个采集并汇总() {
+        let invoker = Arc::new(RecordingInvoker::default());
+        let service = PluginService::new(
+            Some(Arc::new(InstanceHost)),
+            Some(invoker.clone()),
+            None,
+            None,
+            Arc::new(Mutex::new(PluginPageState::default())),
+        );
+        let out = service.sync("p1", "");
+        assert_eq!(out["ok"], true);
+        assert!(out["message"]
+            .as_str()
+            .unwrap()
+            .contains("已同步 3 个账号，写入 3 项"));
+        // 默认实例兜底在前，随后是数据库里的两个实例
+        assert_eq!(invoker.seen(), vec!["", "inst_a", "inst_b"]);
+    }
+
+    #[test]
+    fn 指定实例时只采集该实例() {
+        let invoker = Arc::new(RecordingInvoker::default());
+        let service = PluginService::new(
+            Some(Arc::new(InstanceHost)),
+            Some(invoker.clone()),
+            None,
+            None,
+            Arc::new(Mutex::new(PluginPageState::default())),
+        );
+        let out = service.sync("p1", "inst_b");
+        assert_eq!(out["ok"], true);
+        assert_eq!(invoker.seen(), vec!["inst_b"]);
     }
 }

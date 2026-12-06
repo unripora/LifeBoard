@@ -1141,6 +1141,7 @@ class JsPluginLoader(
         ) { rt ->
             val contextBridge = JsPluginContextBridge(
                 contextProvider = { contextRef.require() },
+                instanceIdProvider = { contextRef.optional()?.instanceId.orEmpty() },
                 pluginIdProvider = { manifest.id },
                 notifierProvider = notifierProvider,
                 barcodeProvider = barcodeProvider,
@@ -1367,6 +1368,9 @@ class JsPluginLoader(
         fun set(context: PluginContext) {
             current = context
         }
+
+        /** 未绑定上下文时返回 null；通知这类只读场景用它，不强制要求上下文 */
+        fun optional(): PluginContext? = current
 
         fun require(): PluginContext =
             current ?: throw IllegalStateException(

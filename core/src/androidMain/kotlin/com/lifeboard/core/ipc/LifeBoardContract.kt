@@ -49,6 +49,12 @@ object LifeBoardContract {
 
     const val COL_BUCKET = "bucket"
 
+    /**
+     * 账号实例。插件多账号时用它区分同一 `sourceType` 的不同账号，
+     * 空串表示默认账号。非插件源一律为空串。
+     */
+    const val COL_INSTANCE_ID = "instanceId"
+
     const val COL_CURRENT_STREAK = "currentStreak"
     const val COL_BEST_STREAK = "bestStreak"
     const val COL_LAST_DATE = "lastDate"

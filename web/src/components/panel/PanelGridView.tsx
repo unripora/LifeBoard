@@ -431,12 +431,12 @@ export function PanelGrid({
         {rebinding && (
           <RebindMetricDialog
             disabled={occupiedBindings(cards, rebinding.cardId)}
-            onPick={(sourceKey, metricKey) => {
+            onPick={(sourceKey, metricKey, instanceId) => {
               const card = rebinding
               run(async () => {
                 const ok = await usePanels
                   .getState()
-                  .rebindCardMetric(tab.tabId, card.cardId, sourceKey, metricKey)
+                  .rebindCardMetric(tab.tabId, card.cardId, sourceKey, metricKey, instanceId)
                 if (ok) setRebindingId(null)
                 return ok
               }, '换源失败：这个指标可能已被本页签的另一张卡使用')
@@ -449,13 +449,13 @@ export function PanelGrid({
   )
 }
 
-/** 本页签其他指标卡已占用的绑定（换源时禁用） */
+/** 本页签其他指标卡已占用的绑定（换源时禁用）；账号实例不同不算占用 */
 function occupiedBindings(cards: PanelCardDto[], currentCardId: string): Set<string> {
   const taken = new Set<string>()
   for (const card of cards) {
     if (card.type !== 'METRIC' || card.cardId === currentCardId) continue
     if (!card.sourceKey) continue
-    taken.add(`${card.sourceKey}:${card.metricKey ?? ''}`)
+    taken.add(`${card.sourceKey}:${card.instanceId ?? ''}:${card.metricKey ?? ''}`)
   }
   return taken
 }

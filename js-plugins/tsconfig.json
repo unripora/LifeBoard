@@ -36,7 +36,8 @@
     "types/**/*.d.ts",
     "types/__typecheck__/**/*.ts",
     "mihealth/**/*.ts",
-    "dsh/**/*.ts"
+    "dsh/**/*.ts",
+    "nte/**/*.ts"
   ],
-  "exclude": ["mihealth/main.js", "dsh/main.js", "node_modules", "_debug"]
+  "exclude": ["mihealth/main.js", "dsh/main.js", "nte/main.js", "node_modules", "_debug"]
 }

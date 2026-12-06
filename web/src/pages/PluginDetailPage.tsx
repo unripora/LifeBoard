@@ -1,13 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { PageTitle } from '../components/Card'
+import { PluginLoginDialog } from '../components/PluginLoginDialog'
 import { DragHandle, SortableList } from '../components/SortableList'
 import { PluginNetworkBlock } from '../components/settings/PluginNetworkBlock'
 import { PluginSections } from '../plugin-node/PluginSections'
 import { PluginFrame } from '../plugin-iframe/PluginFrame'
 import { bridge } from '../bridge'
 import type { PluginNodeDto } from '../bridge/types'
+import { disambiguateInstanceLabels } from '../instanceLabels'
 import { usePluginDetail, type RawRangeKey } from '../store/pluginDetail'
+import { usePlugins } from '../store/plugins'
 import { usePluginWeb } from '../store/pluginWeb'
 import { readSurfaceAuth, writeSurfaceAuth, useSurface } from '../store/surface'
 
@@ -73,11 +76,16 @@ function normalizeOrder(saved: string[]): BlockId[] {
 export function PluginDetailPage() {
   const { pluginId = '' } = useParams<{ pluginId: string }>()
   const navigate = useNavigate()
+  // 账号实例放在查询串里：刷新、通知跳转、从外部打开都能直达同一个账号
+  const [searchParams, setSearchParams] = useSearchParams()
+  const instanceParam = searchParams.get('instance') ?? ''
   const currentPluginId = useRef(pluginId)
   currentPluginId.current = pluginId
   const orderSaveSeq = useRef(0)
 
   const storePluginId = usePluginDetail((s) => s.pluginId)
+  const storeInstanceId = usePluginDetail((s) => s.instanceId)
+  const instances = usePluginDetail((s) => s.instances)
   const info = usePluginDetail((s) => s.info)
   const root = usePluginDetail((s) => s.root)
   const raw = usePluginDetail((s) => s.raw)
@@ -108,10 +116,19 @@ export function PluginDetailPage() {
   const revoke = usePluginDetail((s) => s.revoke)
   const clearData = usePluginDetail((s) => s.clearData)
   const uninstall = usePluginDetail((s) => s.uninstall)
+  const createInstance = usePluginDetail((s) => s.createInstance)
+  const renameInstance = usePluginDetail((s) => s.renameInstance)
+  const deleteInstance = usePluginDetail((s) => s.deleteInstance)
   const consumeMessage = usePluginDetail((s) => s.consumeMessage)
+  const startLogin = usePlugins((s) => s.startLogin)
+  const loginUi = usePlugins((s) => s.login)
 
   const [confirmUninstall, setConfirmUninstall] = useState(false)
   const [confirmClear, setConfirmClear] = useState(false)
+  const [confirmDeleteInstance, setConfirmDeleteInstance] = useState(false)
+  const [renameOpen, setRenameOpen] = useState(false)
+  const [renameValue, setRenameValue] = useState('')
+  const [instanceBusy, setInstanceBusy] = useState(false)
   const [orderOpen, setOrderOpen] = useState(false)
   const [orderMode, setOrderMode] = useState<'default' | 'custom'>('default')
   const [order, setOrder] = useState<BlockId[]>([...BLOCKS])
@@ -142,8 +159,15 @@ export function PluginDetailPage() {
   }, [pluginId])
 
   useEffect(() => {
-    if (pluginId) void load(pluginId)
-  }, [pluginId, load])
+    if (pluginId) void load(pluginId, instanceParam)
+  }, [pluginId, instanceParam, load])
+
+  // 登录弹窗收起时静默重拉一次：登录成功后健康度、节点树与登录态都会变
+  const loginWasOpen = useRef(false)
+  useEffect(() => {
+    if (loginWasOpen.current && !loginUi) void refresh(pluginId)
+    loginWasOpen.current = !!loginUi
+  }, [loginUi, pluginId, refresh])
 
   // 会话内容是宿主推过来的快照：页面有绑定节点时静默轮询，
   // 否则用户会停在「已连接但永远没有消息」的状态
@@ -215,8 +239,64 @@ export function PluginDetailPage() {
     void saveOrder('custom', next)
   }
 
-  // store 还停在上一个插件（切换后 effect 尚未跑）时也按加载中处理，避免串显旧插件
-  if (loading || storePluginId !== pluginId) {
+  /** 切账号只改查询串；详情数据由下面的 load effect 跟着重拉 */
+  function switchInstance(next: string) {
+    const params = new URLSearchParams()
+    if (next) params.set('instance', next)
+    setSearchParams(params)
+  }
+
+  /** 添加账号：建实例后直接进入该实例的登录流程 */
+  async function addAccount() {
+    if (!info || instanceBusy) return
+    setInstanceBusy(true)
+    try {
+      const created = await createInstance(pluginId)
+      if (!created) return
+      switchInstance(created)
+      await startLogin(info, created)
+    } finally {
+      setInstanceBusy(false)
+    }
+  }
+
+  async function saveRename() {
+    const label = renameValue.trim()
+    if (!label || instanceBusy) return
+    setInstanceBusy(true)
+    try {
+      if (await renameInstance(pluginId, storeInstanceId, label)) setRenameOpen(false)
+    } finally {
+      setInstanceBusy(false)
+    }
+  }
+
+  /** 删除非默认账号：只停用该账号的采集，历史数据保留 */
+  async function removeInstance() {
+    if (!storeInstanceId || instanceBusy) return
+    setInstanceBusy(true)
+    try {
+      const ok = await deleteInstance(pluginId, storeInstanceId)
+      setConfirmDeleteInstance(false)
+      if (ok && currentPluginId.current === pluginId) switchInstance('')
+    } finally {
+      setInstanceBusy(false)
+    }
+  }
+
+  // 宿主不支持实例时兜底成单个默认账号，界面不至于空掉
+  const instanceOptions = instances.length
+    ? instances
+    : [{ instanceId: '', label: '默认账号' }]
+  const rawLabels = instanceOptions.map((item) => item.label || '默认账号')
+  const instanceLabels = disambiguateInstanceLabels(rawLabels)
+  const currentIndex = instanceOptions.findIndex((item) => item.instanceId === storeInstanceId)
+  /** 展示用（重名带序号）；改名输入框仍用原始名，避免把序号写进库 */
+  const currentLabel = currentIndex >= 0 ? instanceLabels[currentIndex] : ''
+  const currentRawLabel = currentIndex >= 0 ? rawLabels[currentIndex] : ''
+
+  // store 还停在上一个插件/账号（切换后 effect 尚未跑）时也按加载中处理，避免串显
+  if (loading || storePluginId !== pluginId || storeInstanceId !== instanceParam) {
     return <div className="lb-hint">正在读取插件详情…</div>
   }
 
@@ -226,7 +306,7 @@ export function PluginDetailPage() {
       <div>
         <PageTitle>插件详情</PageTitle>
         <div className="lb-form-error">{detailError}</div>
-        <button className="lb-btn" onClick={() => void load(pluginId)}>
+        <button className="lb-btn" onClick={() => void load(pluginId, instanceParam)}>
           重试
         </button>{' '}
         <Link className="lb-btn" to="/plugins">
@@ -254,7 +334,10 @@ export function PluginDetailPage() {
         <Link className="lb-btn lb-btn-ghost" to="/plugins">
           ← 返回
         </Link>
-        <PageTitle>{info.displayName}</PageTitle>
+        <PageTitle>
+          {info.displayName}
+          {currentLabel ? `·${currentLabel}` : ''}
+        </PageTitle>
         <button
           className="lb-btn lb-btn-ghost"
           onClick={() => setOrderOpen((open) => !open)}
@@ -262,6 +345,67 @@ export function PluginDetailPage() {
         >
           ⚙ 顺序
         </button>
+      </div>
+
+      <div className="lb-block">
+        <div className="lb-block-title">账号</div>
+        <div className="lb-hint">
+          每个账号独立登录、独立采集与展示，数据不会跨账号合并。
+        </div>
+        <div className="lb-range-chips" style={{ marginTop: 8 }}>
+          {instanceOptions.map((item, index) => (
+            <button
+              key={item.instanceId || 'default'}
+              className={`lb-chip${storeInstanceId === item.instanceId ? ' lb-chip-active' : ''}`}
+              onClick={() => switchInstance(item.instanceId)}
+            >
+              {instanceLabels[index]}
+            </button>
+          ))}
+          <button className="lb-chip" disabled={instanceBusy} onClick={() => void addAccount()}>
+            ＋ 添加账号
+          </button>
+        </div>
+        <div className="lb-detail-actions" style={{ marginTop: 8 }}>
+          <button
+            className="lb-btn lb-btn-ghost"
+            disabled={instanceBusy}
+            onClick={() => {
+              setRenameValue(currentRawLabel)
+              setRenameOpen(true)
+            }}
+          >
+            改名
+          </button>
+          {storeInstanceId && (
+            <button
+              className="lb-btn lb-btn-danger"
+              disabled={instanceBusy}
+              onClick={() => setConfirmDeleteInstance(true)}
+            >
+              删除账号
+            </button>
+          )}
+        </div>
+        {renameOpen && (
+          <div className="lb-range-custom" style={{ marginTop: 8 }}>
+            <label>
+              <span>账号名</span>
+              <input
+                type="text"
+                value={renameValue}
+                disabled={instanceBusy}
+                onChange={(event) => setRenameValue(event.target.value)}
+              />
+            </label>
+            <button className="lb-btn lb-btn-primary" disabled={instanceBusy} onClick={() => void saveRename()}>
+              保存
+            </button>
+            <button className="lb-btn" disabled={instanceBusy} onClick={() => setRenameOpen(false)}>
+              取消
+            </button>
+          </div>
+        )}
       </div>
 
       {message && (
@@ -451,7 +595,11 @@ export function PluginDetailPage() {
                       </button>
                     </div>
                   ) : (
-                    <PluginFrame pluginId={pluginId} title={page?.entry ?? undefined} />
+                    <PluginFrame
+                      pluginId={pluginId}
+                      instanceId={storeInstanceId}
+                      title={page?.entry ?? undefined}
+                    />
                   )
                 ) : root ? (
                   <PluginSections
@@ -583,6 +731,38 @@ export function PluginDetailPage() {
           </div>
         </div>
       )}
+
+      {confirmDeleteInstance && (
+        <div
+          className="lb-modal"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setConfirmDeleteInstance(false)}
+        >
+          <div className="lb-modal-card" onClick={(event) => event.stopPropagation()}>
+            <div className="lb-modal-head">
+              <strong>删除账号「{currentLabel || '默认账号'}」</strong>
+            </div>
+            <div className="lb-hint">
+              删除后这个账号停止采集与展示，但已采集的历史数据会保留；之后重新添加账号并登录即可继续使用。此操作不可撤销。
+            </div>
+            <div className="lb-modal-actions">
+              <button className="lb-btn" onClick={() => setConfirmDeleteInstance(false)}>
+                取消
+              </button>
+              <button
+                className="lb-btn lb-btn-danger"
+                disabled={instanceBusy}
+                onClick={() => void removeInstance()}
+              >
+                删除账号
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <PluginLoginDialog />
     </div>
   )
 }

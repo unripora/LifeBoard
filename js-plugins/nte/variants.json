@@ -1,0 +1,8 @@
+[
+    {
+        "id": "com.lifeboard.plugin.nte.b",
+        "dir": "nte-b",
+        "name": "异环日常 B",
+        "note": "账号 B（与「异环日常」同一份代码，凭据与指标各自独立）"
+    }
+]

@@ -5,7 +5,11 @@ CREATE TABLE `metric` (
     `bucket` TEXT NOT NULL,
     `value` REAL NOT NULL,
     `updatedAt` INTEGER NOT NULL,
-    PRIMARY KEY(`sourceType`, `date`, `bucket`)
+    -- 插件账号实例。内置源、自建源与「默认账号」统一为空串。
+    -- 放在最后一列并带默认值，是为了让老快照与未改造的写入路径直接落默认实例；
+    -- 迁移重建表时也必须保持这个列序，否则 SELECT * 的按下标映射会错位。
+    `instanceId` TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY(`sourceType`, `instanceId`, `date`, `bucket`)
 );
 
 CREATE INDEX IF NOT EXISTS `index_metric_date` ON `metric` (`date`);
@@ -38,7 +42,8 @@ CREATE TABLE `source_health` (
     `healthy` INTEGER NOT NULL,
     `lastSuccessAt` INTEGER NOT NULL,
     `message` TEXT NOT NULL,
-    PRIMARY KEY(`sourceType`)
+    `instanceId` TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY(`sourceType`, `instanceId`)
 );
 
 -- 分应用屏幕使用时长。
@@ -60,16 +65,18 @@ selectMetricsByDate:
 SELECT * FROM `metric` WHERE `date` = ?;
 
 selectMetric:
-SELECT * FROM `metric` WHERE `sourceType` = ? AND `date` = ? AND `bucket` = ?;
+SELECT * FROM `metric`
+WHERE `sourceType` = ? AND `instanceId` = ? AND `date` = ? AND `bucket` = ?;
 
 selectMetricsInRange:
 SELECT * FROM `metric` WHERE `date` BETWEEN ? AND ? ORDER BY `date` ASC;
 
 -- 一次取整窗数据，而不是逐天调用：30 天 × 3 条序列 = 90 次往返，这里只要 3 次。
--- 缺失的日期不会出现在结果里，补不补零由图表层决定
+-- 缺失的日期不会出现在结果里，补不补零由图表层决定。
+-- 必须带 instanceId：同一插件两个账号的 sourceKey 相同，不带实例会把两条序列混成一条
 selectSourceRange:
 SELECT * FROM `metric`
-WHERE `sourceType` = ? AND `bucket` = ? AND `date` BETWEEN ? AND ?
+WHERE `sourceType` = ? AND `instanceId` = ? AND `bucket` = ? AND `date` BETWEEN ? AND ?
 ORDER BY `date` ASC;
 
 -- 往前找「最近一次」的值。必须在 SQL 里做：逐天把日期字符串减一天，跨月会出错。
@@ -77,11 +84,11 @@ ORDER BY `date` ASC;
 -- 读「睡眠」卡不该拿到只有步数的日期
 latestDateWithBucket:
 SELECT MAX(`date`) AS latestDate FROM `metric`
-WHERE `sourceType` = ? AND `bucket` = ? AND `date` BETWEEN ? AND ?;
+WHERE `sourceType` = ? AND `instanceId` = ? AND `bucket` = ? AND `date` BETWEEN ? AND ?;
 
 insertMetric:
-INSERT OR REPLACE INTO `metric`(`sourceType`, `date`, `bucket`, `value`, `updatedAt`)
-VALUES (?, ?, ?, ?, CAST(strftime('%s','now') AS INTEGER) * 1000);
+INSERT OR REPLACE INTO `metric`(`sourceType`, `date`, `bucket`, `value`, `updatedAt`, `instanceId`)
+VALUES (?, ?, ?, ?, CAST(strftime('%s','now') AS INTEGER) * 1000, ?);
 
 -- 事件型指标的累加写入（`ctx.report`）。
 --
@@ -92,20 +99,26 @@ VALUES (?, ?, ?, ?, CAST(strftime('%s','now') AS INTEGER) * 1000);
 -- 为什么不在 Kotlin 里「读出来加完再写回」：插件在会话后台线程里随时可能上报，
 -- 读改写之间会被另一次写入插进来，结果是丢更新（计数偏小且无法察觉）。
 insertMetricIfAbsent:
-INSERT OR IGNORE INTO `metric`(`sourceType`, `date`, `bucket`, `value`, `updatedAt`)
-VALUES (?, ?, ?, 0, CAST(strftime('%s','now') AS INTEGER) * 1000);
+INSERT OR IGNORE INTO `metric`(`sourceType`, `date`, `bucket`, `value`, `updatedAt`, `instanceId`)
+VALUES (?, ?, ?, 0, CAST(strftime('%s','now') AS INTEGER) * 1000, ?);
 
 incrementMetricValue:
 UPDATE `metric`
 SET `value` = `value` + ?, `updatedAt` = CAST(strftime('%s','now') AS INTEGER) * 1000
-WHERE `sourceType` = ? AND `date` = ? AND `bucket` = ?;
+WHERE `sourceType` = ? AND `instanceId` = ? AND `date` = ? AND `bucket` = ?;
 
 deleteMetricsBySource:
-DELETE FROM `metric` WHERE `sourceType` = ?;
+DELETE FROM `metric` WHERE `sourceType` = ? AND `instanceId` = ?;
 
 -- `LIKE` treats `_` and `%` in plugin IDs as wildcards. Compare a fixed-length substring instead.
+-- 不限定实例：卸载插件时要把该插件所有账号的指标一起清掉
 deleteMetricsByPlugin:
 DELETE FROM `metric` WHERE substr(`sourceType`, 1, :prefixLength) = :prefix;
+
+-- 只清一个账号实例的指标（删除某账号，或该账号被停用）
+deleteMetricsByPluginInstance:
+DELETE FROM `metric`
+WHERE substr(`sourceType`, 1, :prefixLength) = :prefix AND `instanceId` = :instanceId;
 
 -- ---- 插件指标元数据 ----
 
@@ -140,14 +153,20 @@ selectAllSourceHealth:
 SELECT * FROM `source_health`;
 
 insertSourceHealth:
-INSERT OR REPLACE INTO `source_health`(`sourceType`, `healthy`, `lastSuccessAt`, `message`)
-VALUES (?, ?, ?, ?);
+INSERT OR REPLACE INTO `source_health`(`sourceType`, `healthy`, `lastSuccessAt`, `message`, `instanceId`)
+VALUES (?, ?, ?, ?, ?);
 
 deleteSourceHealthBySource:
-DELETE FROM `source_health` WHERE `sourceType` = ?;
+DELETE FROM `source_health` WHERE `sourceType` = ? AND `instanceId` = ?;
 
+-- 不限定实例：卸载插件时所有账号的健康度一起清
 deleteSourceHealthByPlugin:
 DELETE FROM `source_health` WHERE substr(`sourceType`, 1, :prefixLength) = :prefix;
+
+-- 只清一个账号实例的健康度
+deleteSourceHealthByPluginInstance:
+DELETE FROM `source_health`
+WHERE substr(`sourceType`, 1, :prefixLength) = :prefix AND `instanceId` = :instanceId;
 
 -- ---- 分应用用量 ----
 

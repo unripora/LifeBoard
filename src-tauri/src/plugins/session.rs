@@ -12,7 +12,9 @@
 //! 阻塞桥调用会让详情页又变成十几秒。
 
 use super::PluginRegistry;
-use lifeboard_core::platform::plugin::{PluginSessions, SessionMessage, SessionSnapshot};
+use lifeboard_core::platform::plugin::{
+    PluginScope, PluginSessions, SessionMessage, SessionSnapshot,
+};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, Weak};
@@ -29,21 +31,21 @@ struct SessionState {
     turn: u64,
 }
 
-/// 会话中心：每插件一条活动会话，按 key 保留历史展示状态。
+/// 会话中心：每插件实例一条活动会话，按 key 保留历史展示状态。
 pub struct SessionHub {
     registry: Weak<PluginRegistry>,
-    /// key = `plugin_id|session_key`
+    /// key = `plugin_id#instance_id|session_key`
     states: Mutex<HashMap<String, SessionState>>,
-    /// plugin_id → 当前活动 session_key
+    /// `plugin_id#instance_id` → 当前活动 session_key
     active: Mutex<HashMap<String, String>>,
-    /// 启动中的 `plugin_id|session_key`，避免并发重复起会话
+    /// 启动中的 `plugin_id#instance_id|session_key`，避免并发重复起会话
     starting: Mutex<HashSet<String>>,
     /// 自身的弱引用：后台线程完成后要回写 `starting`
     me: Mutex<Weak<SessionHub>>,
 }
 
-fn state_key(plugin_id: &str, key: &str) -> String {
-    format!("{plugin_id}|{key}")
+fn state_key(scope: &PluginScope, key: &str) -> String {
+    format!("{}|{key}", scope.key())
 }
 
 impl SessionHub {
@@ -61,13 +63,14 @@ impl SessionHub {
         hub
     }
 
-    /// 插件通过 `ctx.session.emit` 推来的一帧。
-    pub fn emit(&self, plugin_id: &str, payload: &str) {
+    /// 插件实例通过 `ctx.session.emit` 推来的一帧。
+    pub fn emit(&self, scope: &PluginScope, payload: &str) {
+        let active_key = scope.key();
         let Some(key) = self
             .active
             .lock()
             .ok()
-            .and_then(|active| active.get(plugin_id).cloned())
+            .and_then(|active| active.get(&active_key).cloned())
         else {
             return;
         };
@@ -78,20 +81,20 @@ impl SessionHub {
             Ok(states) => states,
             Err(error) => error.into_inner(),
         };
-        let state = states.entry(state_key(plugin_id, &key)).or_default();
+        let state = states.entry(state_key(scope, &key)).or_default();
         apply_event(state, &value);
     }
 
-    fn spawn_start(&self, plugin_id: &str, key: &str) {
+    fn spawn_start(&self, scope: &PluginScope, key: &str) {
         let Some(registry) = self.registry.upgrade() else {
             return;
         };
         let me = self.me.lock().map(|slot| slot.clone()).unwrap_or_default();
-        let plugin = plugin_id.to_string();
+        let scope = scope.clone();
         let session_key = key.to_string();
-        let marker = state_key(plugin_id, key);
+        let marker = state_key(&scope, key);
         std::thread::spawn(move || {
-            if let Ok(worker) = registry.worker_for(&plugin) {
+            if let Ok(worker) = registry.worker_for(&scope) {
                 // 切会话时先关旧订阅；插件对重复 stop 是幂等的
                 let _ = worker.call("sessionStop", "[]");
                 let args = serde_json::json!([{ "sessionKey": session_key }]).to_string();
@@ -107,16 +110,17 @@ impl SessionHub {
 }
 
 impl PluginSessions for SessionHub {
-    fn ensure(&self, plugin_id: &str, key: &str) {
+    fn ensure(&self, scope: &PluginScope, key: &str) {
+        let active_key = scope.key();
         let already = self
             .active
             .lock()
-            .map(|active| active.get(plugin_id).map(|item| item == key).unwrap_or(false))
+            .map(|active| active.get(&active_key).map(|item| item == key).unwrap_or(false))
             .unwrap_or(false);
         if already {
             return;
         }
-        let marker = state_key(plugin_id, key);
+        let marker = state_key(scope, key);
         {
             let Ok(mut starting) = self.starting.lock() else {
                 return;
@@ -126,25 +130,25 @@ impl PluginSessions for SessionHub {
             }
         }
         if let Ok(mut active) = self.active.lock() {
-            active.insert(plugin_id.to_string(), key.to_string());
+            active.insert(active_key, key.to_string());
         }
         {
             let mut states = match self.states.lock() {
                 Ok(states) => states,
                 Err(error) => error.into_inner(),
             };
-            let state = states.entry(state_key(plugin_id, key)).or_default();
+            let state = states.entry(state_key(scope, key)).or_default();
             state.input_enabled = false;
             if state.status.is_empty() {
                 state.status = "正在连接…".to_string();
             }
         }
-        self.spawn_start(plugin_id, key);
+        self.spawn_start(scope, key);
     }
 
-    fn snapshot(&self, plugin_id: &str, key: &str) -> Option<SessionSnapshot> {
+    fn snapshot(&self, scope: &PluginScope, key: &str) -> Option<SessionSnapshot> {
         let states = self.states.lock().ok()?;
-        let state = states.get(&state_key(plugin_id, key))?;
+        let state = states.get(&state_key(scope, key))?;
         Some(SessionSnapshot {
             status: state.status.clone(),
             input_enabled: state.input_enabled,
@@ -152,19 +156,29 @@ impl PluginSessions for SessionHub {
         })
     }
 
-    fn stop(&self, plugin_id: &str) {
+    fn stop(&self, scope: &PluginScope) {
         if let Ok(mut active) = self.active.lock() {
-            active.remove(plugin_id);
+            active.remove(&scope.key());
         }
         let Some(registry) = self.registry.upgrade() else {
             return;
         };
-        let plugin = plugin_id.to_string();
+        let scope = scope.clone();
         std::thread::spawn(move || {
-            if let Ok(worker) = registry.worker_for(&plugin) {
+            if let Ok(worker) = registry.worker_for(&scope) {
                 let _ = worker.call("sessionStop", "[]");
             }
         });
+    }
+
+    fn stop_plugin(&self, plugin_id: &str) {
+        let prefix = format!("{plugin_id}#");
+        if let Ok(mut active) = self.active.lock() {
+            active.retain(|key, _| !key.starts_with(&prefix));
+        }
+        if let Some(registry) = self.registry.upgrade() {
+            registry.drop_worker(plugin_id);
+        }
     }
 }
 

@@ -6,6 +6,7 @@
 use crate::platform::files;
 use crate::plugins::web::{allowlist_redirect_policy, describe_error, read_body_capped};
 use crate::plugins::PluginRegistry;
+use lifeboard_core::platform::plugin::PluginScope;
 use lifeboard_core::proxy::{FetchRequest, FetchResult, ProxyBackend, ProxyService, ProxyStore};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -59,11 +60,13 @@ impl ProxyBackend for ReqwestProxyBackend {
             .unwrap_or(DEFAULT_TIMEOUT_MS)
             .clamp(1_000, 120_000);
         // 每一跳重定向都用核心给出的生效白名单（覆盖值优先）重新校验；
-        // Cookie 与网页入口共用注册表里按插件隔离的会话
+        // Cookie 与网页入口共用注册表里的会话。网页入口目前是插件级，
+        // 代理流量统一走默认实例；多实例页面在 M4 接线后再按实例路由。
+        let scope = PluginScope::plugin(plugin_id);
         let client = match reqwest::blocking::Client::builder()
             .timeout(std::time::Duration::from_millis(timeout))
             .redirect(allowlist_redirect_policy(request.allowlist.clone()))
-            .cookie_provider(self.registry.cookies().jar(plugin_id))
+            .cookie_provider(self.registry.cookies().jar(&scope))
             .build()
         {
             Ok(client) => client,

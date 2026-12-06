@@ -5,6 +5,7 @@ import com.lifeboard.plugin.api.SourceRef
 import com.lifeboard.server.platform.AndroidSettingsStore
 import com.lifeboard.server.plugin.LoadedPlugin
 import com.lifeboard.server.plugin.PluginDataSource
+import com.lifeboard.server.plugin.PluginInstances
 import com.lifeboard.server.source.SourceProviderRegistry
 import com.lifeboard.shared.plugin.fs.AndroidPluginFileSystem
 import com.lifeboard.shared.plugin.js.BrokenJsPlugin
@@ -189,19 +190,31 @@ internal object JsPluginLoader {
     }
 
     private fun registerProviders() {
-        val providers = loaded.values.flatten().filter { it.trusted }.flatMap { plugin ->
-            // LoadedPlugin.metrics 按 metricKey 索引，同一插件的重复声明只登记一个采集源。
-            plugin.metrics.values.map { spec ->
-                SourceProviderRegistry.Provider(
-                    SourceRef.Plugin(
-                        pluginId = plugin.pluginId,
-                        metricKey = spec.metricKey,
-                        displayName = "${plugin.plugin.displayName}·${spec.displayName}",
-                        bucket = spec.bucket,
-                    ),
-                ) { context -> PluginDataSource(plugin, spec, context) }
+        val providers = loaded.entries.flatMap { (app, plugins) ->
+            plugins.filter { it.trusted }.flatMap { plugin ->
+                // 每个账号实例各登记一份采集源：身份是 (sourceKey, instanceId)，
+                // 不能再按 sourceKey 去重，否则第二个账号会被静默丢掉
+                PluginInstances.listBlocking(app, plugin.pluginId).flatMap { instance ->
+                    val label = if (instance.instanceId.isEmpty()) "" else instance.label
+                    // LoadedPlugin.metrics 按 metricKey 索引，重复声明只登记一个采集源。
+                    plugin.metrics.values.map { spec ->
+                        SourceProviderRegistry.Provider(
+                            SourceRef.Plugin(
+                                pluginId = plugin.pluginId,
+                                metricKey = spec.metricKey,
+                                displayName = if (label.isBlank()) {
+                                    "${plugin.plugin.displayName}·${spec.displayName}"
+                                } else {
+                                    "${plugin.plugin.displayName}·$label·${spec.displayName}"
+                                },
+                                bucket = spec.bucket,
+                                instanceId = instance.instanceId,
+                            ),
+                        ) { context -> PluginDataSource(plugin, spec, context, instance.instanceId, label) }
+                    }
+                }
             }
-        }.distinctBy { it.source.key }
+        }.distinctBy { it.identity }
         SourceProviderRegistry.setPluginProviders(providers)
     }
 }

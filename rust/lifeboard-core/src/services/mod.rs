@@ -15,6 +15,7 @@ pub mod metric;
 pub mod plugin;
 pub mod plugin_auth;
 pub mod plugin_header;
+pub mod plugin_instances;
 pub mod plugin_node;
 pub mod plugin_runtime;
 pub mod remind;

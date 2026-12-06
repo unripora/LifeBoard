@@ -10,6 +10,7 @@ import app.cash.sqldelight.db.SqlCursor
 import app.cash.sqldelight.db.SqlDriver
 import app.cash.sqldelight.db.SqlPreparedStatement
 import app.cash.sqldelight.driver.android.AndroidSqliteDriver
+import java.io.File
 
 /**
  * Android 侧驱动实现。
@@ -36,7 +37,7 @@ actual class DatabaseDriverFactory(private val context: Context) {
             schema = LifeBoardDb.Schema,
             context = context,
             name = path,
-            callback = SchemaCallback,
+            callback = SchemaCallback(context, path),
         )
     }
 }
@@ -56,8 +57,10 @@ actual class DatabaseDriverFactory(private val context: Context) {
  * 版本号由框架维护（`AndroidSqliteDriver` 会写 `PRAGMA user_version`），
  * 不需要像桌面端那样手动读写。
  */
-private object SchemaCallback :
-    SupportSQLiteOpenHelper.Callback(LifeBoardDb.Schema.version.toInt()) {
+private class SchemaCallback(
+    private val context: Context,
+    private val name: String,
+) : SupportSQLiteOpenHelper.Callback(LifeBoardDb.Schema.version.toInt()) {
 
     /** 空库：按当前 schema 全量建表 */
     override fun onCreate(db: SupportSQLiteDatabase) {
@@ -66,6 +69,7 @@ private object SchemaCallback :
 
     /** 老库：按版本差跑迁移链 */
     override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        backupBeforeMigration(context, name, oldVersion.toLong())
         LifeBoardDb.Schema.migrate(db.toSqlDriver(), oldVersion.toLong(), newVersion.toLong()).value
     }
 
@@ -79,6 +83,26 @@ private object SchemaCallback :
      */
     override fun onOpen(db: SupportSQLiteDatabase) {
         db.execSQL("PRAGMA foreign_keys = ON")
+    }
+}
+
+/**
+ * 迁移前把数据库文件复制一份。
+ *
+ * 迁移包含「建新表 → 复制 → 删旧表 → 改名」，失败或进程被杀时可能停在半截。
+ * 备份与数据库同目录，文件名带升级前版本号。
+ * 只在备份不存在时创建：重试迁移时保留最早的干净副本，而不是覆盖成半迁移状态。
+ * WAL/SHM 一并复制，否则可能丢掉尚未 checkpoint 的写入。
+ */
+private fun backupBeforeMigration(context: Context, name: String, fromVersion: Long) {
+    val db = context.getDatabasePath(name)
+    if (!db.exists()) return
+    val target = File(db.parentFile, "${db.name}.pre-migration-v$fromVersion.bak")
+    if (target.exists()) return
+    db.copyTo(target, overwrite = false)
+    for (suffix in listOf("-wal", "-shm")) {
+        val sidecar = File("${db.path}$suffix")
+        if (sidecar.exists()) sidecar.copyTo(File("${target.path}$suffix"), overwrite = true)
     }
 }
 

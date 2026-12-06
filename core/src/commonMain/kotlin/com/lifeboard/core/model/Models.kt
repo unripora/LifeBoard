@@ -134,6 +134,8 @@ data class MetricRecord(
     val source: SourceRef,
     val date: String,
     val value: Double,
+    /** 账号实例：插件多账号时区分同一 sourceKey 的不同账号，空串为默认账号 */
+    val instanceId: String = "",
 ) {
     /** 写入 `metric.bucket` 列的量纲名 */
     val bucket: MetricBucket get() = source.bucket
@@ -163,4 +165,6 @@ data class SourceHealth(
     val healthy: Boolean,
     val lastSuccessAt: Long = 0L,
     val message: String = "",
+    /** 账号实例：同一 pluginId 的不同账号健康状态互不影响，空串为默认账号 */
+    val instanceId: String = "",
 )

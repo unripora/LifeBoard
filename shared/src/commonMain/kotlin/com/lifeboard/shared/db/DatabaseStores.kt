@@ -6,6 +6,7 @@ import com.lifeboard.plugin.api.SourceRef
 import com.lifeboard.shared.repository.DashboardStore
 import com.lifeboard.shared.repository.LogStore
 import com.lifeboard.shared.repository.MetricStore
+import com.lifeboard.shared.repository.PluginInstanceStore
 import com.lifeboard.shared.repository.PluginStore
 import com.lifeboard.shared.repository.RuleStore
 import com.lifeboard.shared.repository.SourceKeys
@@ -13,6 +14,7 @@ import com.lifeboard.shared.repository.TaskStore
 import com.lifeboard.shared.repository.sqldelight.SqldelightDashboardStore
 import com.lifeboard.shared.repository.sqldelight.SqldelightLogStore
 import com.lifeboard.shared.repository.sqldelight.SqldelightMetricStore
+import com.lifeboard.shared.repository.sqldelight.SqldelightPluginInstanceStore
 import com.lifeboard.shared.repository.sqldelight.SqldelightPluginStore
 import com.lifeboard.shared.repository.sqldelight.SqldelightRuleStore
 import com.lifeboard.shared.repository.sqldelight.SqldelightTaskStore
@@ -63,6 +65,9 @@ class DatabaseStores(
     val logStore: LogStore by lazy { SqldelightLogStore(db) }
 
     val pluginStore: PluginStore by lazy { SqldelightPluginStore(db) }
+
+    /** 插件账号实例。默认实例 `instanceId=''`，升级前的数据都归它 */
+    val pluginInstanceStore: PluginInstanceStore by lazy { SqldelightPluginInstanceStore(db) }
 
     /**
      * 自建源解析端口。

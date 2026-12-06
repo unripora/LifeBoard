@@ -12,17 +12,18 @@ import type { ActionResultDto, PluginNodeDto, PluginWidgetDto } from '../bridge/
 interface WidgetsStore {
   list: PluginWidgetDto[] | null
   listError: string | null
-  /** key = `${pluginId}/${widgetId}`；null 表示插件缺失或已移除该卡片 */
+  /** key = `${pluginId}/${widgetId}[@instanceId]`；null 表示插件缺失或已移除该卡片 */
   trees: Record<string, PluginNodeDto | null>
   loading: Record<string, boolean>
   errors: Record<string, string | null>
   loadList: () => Promise<void>
-  loadTree: (pluginId: string, widgetId: string) => Promise<void>
+  loadTree: (pluginId: string, widgetId: string, instanceId?: string) => Promise<void>
   action: (
     pluginId: string,
     widgetId: string,
     actionId: string,
     value?: string,
+    instanceId?: string,
   ) => Promise<ActionResultDto>
   /** 把输入投给插件的会话源（chat composer，M6）；成功后重拉该卡片 */
   submitSession: (
@@ -30,13 +31,20 @@ interface WidgetsStore {
     widgetId: string,
     key: string,
     text: string,
+    instanceId?: string,
   ) => Promise<ActionResultDto>
   /** 对含绑定节点的树做近实时轮询；页面隐藏时跳过 */
-  startPolling: (pluginId: string, widgetId: string) => void
-  stopPolling: (pluginId: string, widgetId: string) => void
+  startPolling: (pluginId: string, widgetId: string, instanceId?: string) => void
+  stopPolling: (pluginId: string, widgetId: string, instanceId?: string) => void
 }
 
-const keyOf = (pluginId: string, widgetId: string) => `${pluginId}/${widgetId}`
+/** 卡片树的缓存键：默认账号沿用旧格式，兼容升级前的缓存 */
+export const widgetCacheKey = (pluginId: string, widgetId: string, instanceId = '') => {
+  const base = `${pluginId}/${widgetId}`
+  return instanceId ? `${base}@${instanceId}` : base
+}
+
+const keyOf = widgetCacheKey
 
 /** 轮询定时器：key → timer。只对含绑定节点的树生效，页面隐藏时跳过 */
 const pollTimers = new Map<string, ReturnType<typeof setInterval>>()
@@ -71,11 +79,15 @@ export const useWidgets = create<WidgetsStore>((set, get) => ({
     }
   },
 
-  async loadTree(pluginId, widgetId) {
-    const key = keyOf(pluginId, widgetId)
+  async loadTree(pluginId, widgetId, instanceId = '') {
+    const key = keyOf(pluginId, widgetId, instanceId)
     set((state) => ({ loading: { ...state.loading, [key]: true } }))
     try {
-      const result = await bridge.call('panel.widget.tree', { pluginId, widgetId })
+      const result = await bridge.call('panel.widget.tree', {
+        pluginId,
+        widgetId,
+        instanceId,
+      })
       set((state) => ({
         trees: { ...state.trees, [key]: result.root },
         loading: { ...state.loading, [key]: false },
@@ -93,34 +105,39 @@ export const useWidgets = create<WidgetsStore>((set, get) => ({
     }
   },
 
-  async action(pluginId, widgetId, actionId, value) {
-    const result = await bridge.call('plugin.action', { pluginId, actionId, value })
+  async action(pluginId, widgetId, actionId, value, instanceId = '') {
+    const result = await bridge.call('plugin.action', { pluginId, actionId, value, instanceId })
     // 插件要求刷新时树可能整体替换：统一重拉，不区分 ActionResult 分支
-    if (result.ok) await get().loadTree(pluginId, widgetId)
+    if (result.ok) await get().loadTree(pluginId, widgetId, instanceId)
     return result
   },
 
-  async submitSession(pluginId, widgetId, key, text) {
-    const result = await bridge.call('plugin.session.submit', { pluginId, key, text })
+  async submitSession(pluginId, widgetId, key, text, instanceId = '') {
+    const result = await bridge.call('plugin.session.submit', {
+      pluginId,
+      key,
+      text,
+      instanceId,
+    })
     // 用户消息与对方回复都通过绑定源回灌，重拉后可见
-    if (result.ok) await get().loadTree(pluginId, widgetId)
+    if (result.ok) await get().loadTree(pluginId, widgetId, instanceId)
     return result
   },
 
-  startPolling(pluginId, widgetId) {
-    const key = keyOf(pluginId, widgetId)
+  startPolling(pluginId, widgetId, instanceId = '') {
+    const key = keyOf(pluginId, widgetId, instanceId)
     if (pollTimers.has(key)) return
     const timer = setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
       // 首次请求就失败时还没有树，也必须重试，不能永远等不到绑定节点。
       if (!get().errors[key] && !hasBoundNodes(get().trees[key])) return
-      void get().loadTree(pluginId, widgetId)
+      void get().loadTree(pluginId, widgetId, instanceId)
     }, 4000)
     pollTimers.set(key, timer)
   },
 
-  stopPolling(pluginId, widgetId) {
-    const key = keyOf(pluginId, widgetId)
+  stopPolling(pluginId, widgetId, instanceId = '') {
+    const key = keyOf(pluginId, widgetId, instanceId)
     const timer = pollTimers.get(key)
     if (timer) clearInterval(timer)
     pollTimers.delete(key)

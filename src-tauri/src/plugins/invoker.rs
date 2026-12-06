@@ -7,7 +7,7 @@ use super::PluginRegistry;
 use chrono::Local;
 use lifeboard_core::platform::plugin::{
     ActionResult, AuthState, CollectOutcome, LoginField, LoginResult, PluginDetailStore,
-    PluginHealth, PluginInvoker, PluginRawGroup, PluginRawPage, RawRecord,
+    PluginHealth, PluginInvoker, PluginRawGroup, PluginRawPage, PluginScope, RawRecord,
 };
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -33,20 +33,21 @@ impl DesktopInvoker {
     }
 
     /// 采集/登录/动作之后健康度可能变化，主动清掉缓存。
-    fn invalidate_health(&self, plugin_id: &str) {
+    fn invalidate_health(&self, scope: &PluginScope) {
         if let Ok(mut cache) = self.health_cache.lock() {
-            cache.remove(plugin_id);
+            cache.remove(&scope.key());
         }
     }
 
-    fn call(&self, plugin_id: &str, function: &str, args: Value) -> Result<Value, String> {
-        let worker = self.registry.worker_for(plugin_id)?;
+    fn call(&self, scope: &PluginScope, function: &str, args: Value) -> Result<Value, String> {
+        let worker = self.registry.worker_for(scope)?;
         let started = std::time::Instant::now();
         let output = worker.call(function, &args.to_string())?;
         let elapsed = started.elapsed();
         if elapsed.as_millis() >= 200 {
             crate::log_line(&format!(
-                "plugin-call: {plugin_id}.{function} {} ms",
+                "plugin-call: {}.{function} {} ms",
+                scope.key(),
                 elapsed.as_millis()
             ));
         }
@@ -59,15 +60,16 @@ impl DesktopInvoker {
 }
 
 impl PluginInvoker for DesktopInvoker {
-    fn health(&self, plugin_id: &str) -> Option<PluginHealth> {
+    fn health(&self, scope: &PluginScope) -> Option<PluginHealth> {
+        let cache_key = scope.key();
         if let Ok(cache) = self.health_cache.lock() {
-            if let Some((at, value)) = cache.get(plugin_id) {
+            if let Some((at, value)) = cache.get(&cache_key) {
                 if at.elapsed() < HEALTH_CACHE_TTL {
                     return Some(value.clone());
                 }
             }
         }
-        let value = if let Ok(value) = self.call(plugin_id, "health", json!([])) {
+        let value = if let Ok(value) = self.call(scope, "health", json!([])) {
             let object = value.as_object();
             let status = object
                 .and_then(|map| map.get("status"))
@@ -84,16 +86,16 @@ impl PluginInvoker for DesktopInvoker {
                 _ => PluginHealth::Degraded { message },
             }
         } else {
-            self.stored_health(plugin_id)?
+            self.stored_health(scope)?
         };
         if let Ok(mut cache) = self.health_cache.lock() {
-            cache.insert(plugin_id.to_string(), (Instant::now(), value.clone()));
+            cache.insert(cache_key, (Instant::now(), value.clone()));
         }
         Some(value)
     }
 
-    fn auth_state(&self, plugin_id: &str) -> Option<AuthState> {
-        let value = self.call(plugin_id, "authState", json!([])).ok()?;
+    fn auth_state(&self, scope: &PluginScope) -> Option<AuthState> {
+        let value = self.call(scope, "authState", json!([])).ok()?;
         let object = value.as_object()?;
         let state = object.get("state").and_then(Value::as_str).unwrap_or("");
         Some(match state {
@@ -113,26 +115,26 @@ impl PluginInvoker for DesktopInvoker {
         })
     }
 
-    fn detail_ui(&self, plugin_id: &str) -> Option<Value> {
-        self.call(plugin_id, "detailUi", json!([]))
+    fn detail_ui(&self, scope: &PluginScope) -> Option<Value> {
+        self.call(scope, "detailUi", json!([]))
             .ok()
             .filter(|value| !value.is_null())
     }
 
-    fn header_ui(&self, plugin_id: &str) -> Option<Value> {
+    fn header_ui(&self, scope: &PluginScope) -> Option<Value> {
         // 未实现 headerUi 的插件会调用失败；这里按「没有卡片」处理，不向上报错
-        self.call(plugin_id, "headerUi", json!([]))
+        self.call(scope, "headerUi", json!([]))
             .ok()
             .filter(|value| value.is_array())
     }
 
-    fn collect_now(&self, plugin_id: &str) -> CollectOutcome {
+    fn collect_now(&self, scope: &PluginScope) -> CollectOutcome {
         let date = Local::now().date_naive().to_string();
-        self.collect_for_date(plugin_id, &date)
+        self.collect_for_date(scope, &date)
     }
 
-    fn collect_date(&self, plugin_id: &str, date: &str) -> CollectOutcome {
-        self.collect_for_date(plugin_id, date)
+    fn collect_date(&self, scope: &PluginScope, date: &str) -> CollectOutcome {
+        self.collect_for_date(scope, date)
     }
 
     fn supports_collect_date(&self) -> bool {
@@ -141,11 +143,11 @@ impl PluginInvoker for DesktopInvoker {
 
     fn login(
         &self,
-        plugin_id: &str,
+        scope: &PluginScope,
         intent: &str,
         values: &std::collections::BTreeMap<String, String>,
     ) -> LoginResult {
-        self.invalidate_health(plugin_id);
+        self.invalidate_health(scope);
         let inputs: Map<String, Value> = values
             .iter()
             .map(|(key, value)| (key.clone(), Value::String(value.clone())))
@@ -155,7 +157,7 @@ impl PluginInvoker for DesktopInvoker {
             Value::Object(inputs),
             json!({ "intent": intent.to_ascii_lowercase() })
         ]);
-        let value = match self.call(plugin_id, "login", args) {
+        let value = match self.call(scope, "login", args) {
             Ok(value) => value,
             Err(message) => return LoginResult::Failure { message },
         };
@@ -219,15 +221,15 @@ impl PluginInvoker for DesktopInvoker {
         }
     }
 
-    fn logout(&self, plugin_id: &str) {
-        self.invalidate_health(plugin_id);
-        let _ = self.call(plugin_id, "logout", json!([]));
+    fn logout(&self, scope: &PluginScope) {
+        self.invalidate_health(scope);
+        let _ = self.call(scope, "logout", json!([]));
     }
 
-    fn action(&self, plugin_id: &str, action_id: &str, value: Option<&str>) -> ActionResult {
-        self.invalidate_health(plugin_id);
+    fn action(&self, scope: &PluginScope, action_id: &str, value: Option<&str>) -> ActionResult {
+        self.invalidate_health(scope);
         let args = json!([action_id, value]);
-        match self.call(plugin_id, "onAction", args) {
+        match self.call(scope, "onAction", args) {
             Ok(output) => {
                 // 插件契约（plugin-contract.d.ts）的返回是
                 // `{"type":"showMessage","text":..}` / `{"type":"refreshUi","nodes":..}`。
@@ -257,20 +259,21 @@ impl PluginInvoker for DesktopInvoker {
         }
     }
 
-    fn submit_session(&self, plugin_id: &str, _key: &str, text: &str) -> bool {
+    fn submit_session(&self, scope: &PluginScope, _key: &str, text: &str) -> bool {
         // 插件契约 `sessionEvent(event)` 读的是 `event.payload`（Kotlin 同形）。
         // 早期这里发的是 `text` 字段，插件拿不到正文、当成空输入直接返回，
         // 表现就是「点了发送没反应」。
         let args = json!([{ "type": "submit", "payload": text }]);
-        self.call(plugin_id, "sessionEvent", args).is_ok()
+        self.call(scope, "sessionEvent", args).is_ok()
     }
 }
 
 impl PluginDetailStore for DesktopInvoker {
-    fn raw_records(&self, plugin_id: &str, from: Option<&str>, to: &str) -> PluginRawPage {
-        let entry = self.registry.find(plugin_id);
+    fn raw_records(&self, scope: &PluginScope, from: Option<&str>, to: &str) -> PluginRawPage {
+        let entry = self.registry.find(&scope.plugin_id);
         let metrics = entry.as_ref().map(|item| item.metrics.clone()).unwrap_or_default();
-        let plugin_id_owned = plugin_id.to_string();
+        let plugin_id_owned = scope.plugin_id.clone();
+        let instance_id_owned = scope.instance_id.clone();
         let from = from.map(str::to_string);
         let to = to.to_string();
 
@@ -279,11 +282,12 @@ impl PluginDetailStore for DesktopInvoker {
             {
                 let mut stmt = conn
                     .prepare(
-                        "SELECT MIN(date), MAX(date) FROM plugin_raw_record WHERE pluginId = ?",
+                        "SELECT MIN(date), MAX(date) FROM plugin_raw_record \
+                         WHERE pluginId = ? AND instanceId = ?",
                     )
                     .map_err(|error| error.to_string())?;
                 let mut rows = stmt
-                    .query([plugin_id_owned.as_str()])
+                    .query((plugin_id_owned.as_str(), instance_id_owned.as_str()))
                     .map_err(|error| error.to_string())?;
                 if let Some(row) = rows.next().map_err(|error| error.to_string())? {
                     let min: Option<String> = row.get(0).map_err(|e| e.to_string())?;
@@ -300,12 +304,17 @@ impl PluginDetailStore for DesktopInvoker {
             let mut stmt = conn
                 .prepare(
                     "SELECT metricKey, timestamp, value, detail FROM plugin_raw_record \
-                     WHERE pluginId = ? AND date >= ? AND date <= ? \
+                     WHERE pluginId = ? AND instanceId = ? AND date >= ? AND date <= ? \
                      ORDER BY metricKey ASC, timestamp ASC, seq ASC",
                 )
                 .map_err(|error| error.to_string())?;
             let mut rows = stmt
-                .query((plugin_id_owned.as_str(), lower.as_str(), to.as_str()))
+                .query((
+                    plugin_id_owned.as_str(),
+                    instance_id_owned.as_str(),
+                    lower.as_str(),
+                    to.as_str(),
+                ))
                 .map_err(|error| error.to_string())?;
             let mut groups: Vec<PluginRawGroup> = Vec::new();
             while let Some(row) = rows.next().map_err(|error| error.to_string())? {
@@ -348,17 +357,23 @@ impl PluginDetailStore for DesktopInvoker {
 }
 
 impl DesktopInvoker {
-    fn stored_health(&self, plugin_id: &str) -> Option<PluginHealth> {
-        let entry = self.registry.find(plugin_id)?;
+    fn stored_health(&self, scope: &PluginScope) -> Option<PluginHealth> {
+        let entry = self.registry.find(&scope.plugin_id)?;
         let first = entry.metrics.first()?;
-        let source = format!("PLUGIN_{plugin_id}:{}", first.metric_key);
+        let source = format!("PLUGIN_{}:{}", scope.plugin_id, first.metric_key);
+        let instance_id = scope.instance_id.clone();
         self.registry
             .db()
             .with_writer(|conn| {
                 let mut stmt = conn
-                    .prepare("SELECT healthy, message FROM source_health WHERE sourceType = ?")
+                    .prepare(
+                        "SELECT healthy, message FROM source_health \
+                         WHERE sourceType = ? AND instanceId = ?",
+                    )
                     .map_err(|error| error.to_string())?;
-                let mut rows = stmt.query([source.as_str()]).map_err(|error| error.to_string())?;
+                let mut rows = stmt
+                    .query((source.as_str(), instance_id.as_str()))
+                    .map_err(|error| error.to_string())?;
                 match rows.next().map_err(|error| error.to_string())? {
                     Some(row) => {
                         let healthy: i64 = row.get(0).map_err(|e| e.to_string())?;
@@ -387,42 +402,43 @@ impl DesktopInvoker {
     ///
     /// 常规同步与历史回补共用这里。日期必须一路带到写库：
     /// 早先写库固定用「今天」，回补历史时指标会全部落到今天。
-    fn collect_for_date(&self, plugin_id: &str, date: &str) -> CollectOutcome {
-        self.invalidate_health(plugin_id);
-        if let Ok(worker) = self.registry.worker_for(plugin_id) {
+    fn collect_for_date(&self, scope: &PluginScope, date: &str) -> CollectOutcome {
+        self.invalidate_health(scope);
+        if let Ok(worker) = self.registry.worker_for(scope) {
             worker.set_collect_date(date);
         }
-        let value = match self.call(plugin_id, "fetch", json!([date])) {
+        let value = match self.call(scope, "fetch", json!([date])) {
             Ok(value) => value,
             Err(reason) => return CollectOutcome::Failed { reason },
         };
         match FetchResult::parse(&value) {
             FetchResult::Success(metrics) => {
-                let written = self.write_metrics(plugin_id, date, &metrics);
-                self.record_health(plugin_id, true, "");
+                let written = self.write_metrics(scope, date, &metrics);
+                self.record_health(scope, true, "");
                 CollectOutcome::Success { written }
             }
             FetchResult::Empty => {
-                self.record_health(plugin_id, true, "");
+                self.record_health(scope, true, "");
                 CollectOutcome::NoData
             }
             FetchResult::NotLoggedIn => CollectOutcome::NotLoggedIn,
             FetchResult::Temporary(reason) => {
-                self.record_health(plugin_id, false, &reason);
+                self.record_health(scope, false, &reason);
                 CollectOutcome::Failed { reason }
             }
             FetchResult::Failure(reason) => {
-                self.record_health(plugin_id, false, &reason);
+                self.record_health(scope, false, &reason);
                 CollectOutcome::Failed { reason }
             }
         }
     }
 
     /// 写指标与元数据，返回实际写入的指标数。
-    fn write_metrics(&self, plugin_id: &str, date: &str, metrics: &BTreeMap<String, f64>) -> i64 {
-        let specs = self.metric_specs(plugin_id);
+    fn write_metrics(&self, scope: &PluginScope, date: &str, metrics: &BTreeMap<String, f64>) -> i64 {
+        let specs = self.metric_specs(&scope.plugin_id);
         let now = Self::now_millis();
-        let plugin_id = plugin_id.to_string();
+        let plugin_id = scope.plugin_id.clone();
+        let instance_id = scope.instance_id.clone();
         let _ = self.registry.db().with_writer(|conn| {
             for (key, value) in metrics {
                 let Some(spec) = specs.iter().find(|spec| &spec.metric_key == key) else {
@@ -431,13 +447,14 @@ impl DesktopInvoker {
                 };
                 let source = format!("PLUGIN_{plugin_id}:{key}");
                 let _ = conn.execute(
-                    "INSERT OR REPLACE INTO metric(sourceType, date, bucket, value, updatedAt) \
-                     VALUES (?, ?, ?, ?, CAST(strftime('%s','now') AS INTEGER) * 1000)",
+                    "INSERT OR REPLACE INTO metric(sourceType, date, bucket, value, updatedAt, instanceId) \
+                     VALUES (?, ?, ?, ?, CAST(strftime('%s','now') AS INTEGER) * 1000, ?)",
                     (
                         source.as_str(),
                         date,
                         spec.bucket.as_str(),
                         *value,
+                        instance_id.as_str(),
                     ),
                 );
                 let _ = conn.execute(
@@ -462,18 +479,25 @@ impl DesktopInvoker {
             .count() as i64
     }
 
-    fn record_health(&self, plugin_id: &str, healthy: bool, message: &str) {
-        let specs = self.metric_specs(plugin_id);
+    fn record_health(&self, scope: &PluginScope, healthy: bool, message: &str) {
+        let specs = self.metric_specs(&scope.plugin_id);
         let now = Self::now_millis();
-        let plugin_id = plugin_id.to_string();
+        let plugin_id = scope.plugin_id.clone();
+        let instance_id = scope.instance_id.clone();
         let message = message.to_string();
         let _ = self.registry.db().with_writer(|conn| {
             for spec in &specs {
                 let source = format!("PLUGIN_{plugin_id}:{}", spec.metric_key);
                 let _ = conn.execute(
-                    "INSERT OR REPLACE INTO source_health(sourceType, healthy, lastSuccessAt, message) \
-                     VALUES (?, ?, ?, ?)",
-                    (source.as_str(), if healthy { 1 } else { 0 }, now, message.as_str()),
+                    "INSERT OR REPLACE INTO source_health(sourceType, healthy, lastSuccessAt, message, instanceId) \
+                     VALUES (?, ?, ?, ?, ?)",
+                    (
+                        source.as_str(),
+                        if healthy { 1 } else { 0 },
+                        now,
+                        message.as_str(),
+                        instance_id.as_str(),
+                    ),
                 );
             }
             Ok(())

@@ -54,6 +54,7 @@ class PluginProxyServerTest {
         override suspend fun fetch(
             pluginId: String,
             request: PluginWebFetchRequest,
+            instanceId: String,
         ): PluginWebFetchResult {
             fetchCalls += 1
             lastRequest = request

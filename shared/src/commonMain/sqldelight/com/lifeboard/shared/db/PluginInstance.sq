@@ -1,0 +1,55 @@
+-- 插件账号实例。
+--
+-- 同一个插件包可以被用户登录多个账号（例如两个异环账号），每个账号的凭据、
+-- 采集数据与卡片各自独立。实例是宿主分配的稳定标识：
+--   - 默认实例固定为 ''，保证升级前的数据与未改造的写入路径零迁移
+--   - 新实例为 `inst_` + 12 位十六进制随机串，由宿主生成
+--
+-- `label` 只用于界面展示（登录后回填账号名，也可手动改），**不参与任何键**，
+-- 因此改名不会影响历史数据。
+--
+-- 删除用软删（`deletedAt` 非空）：历史指标要保留，用户删除实例后趋势仍可查；
+-- 凭据与原始数据是否清理由业务层决定。
+-- 主键必须是 (pluginId, instanceId)：默认实例的 instanceId 固定为空串，
+-- 每个插件都有一条，只按 instanceId 做键会让第二个插件插不进去。
+CREATE TABLE `plugin_instance` (
+    `instanceId` TEXT NOT NULL,
+    `pluginId` TEXT NOT NULL,
+    `label` TEXT NOT NULL,
+    `createdAt` INTEGER NOT NULL,
+    `updatedAt` INTEGER NOT NULL,
+    `deletedAt` INTEGER,
+    PRIMARY KEY(`pluginId`, `instanceId`)
+);
+
+CREATE INDEX IF NOT EXISTS `index_plugin_instance_pluginId` ON `plugin_instance` (`pluginId`);
+
+-- ============ 查询 ============
+
+-- 界面列表只关心活着的实例；软删的行保留给历史数据关联
+selectInstances:
+SELECT * FROM `plugin_instance`
+WHERE `pluginId` = ? AND `deletedAt` IS NULL
+ORDER BY `createdAt` ASC, `instanceId` ASC;
+
+selectInstance:
+SELECT * FROM `plugin_instance` WHERE `pluginId` = ? AND `instanceId` = ?;
+
+insertInstance:
+INSERT OR REPLACE INTO `plugin_instance`
+    (`instanceId`, `pluginId`, `label`, `createdAt`, `updatedAt`, `deletedAt`)
+VALUES (?, ?, ?, ?, ?, ?);
+
+-- 默认实例「懒创建」：已存在（哪怕已软删）就不动，避免用户删掉默认账号后被重新拉起
+insertInstanceIfAbsent:
+INSERT OR IGNORE INTO `plugin_instance`
+    (`instanceId`, `pluginId`, `label`, `createdAt`, `updatedAt`, `deletedAt`)
+VALUES (?, ?, ?, ?, ?, NULL);
+
+renameInstance:
+UPDATE `plugin_instance` SET `label` = ?, `updatedAt` = ?
+WHERE `pluginId` = ? AND `instanceId` = ?;
+
+softDeleteInstance:
+UPDATE `plugin_instance` SET `deletedAt` = ?, `updatedAt` = ?
+WHERE `pluginId` = ? AND `instanceId` = ?;

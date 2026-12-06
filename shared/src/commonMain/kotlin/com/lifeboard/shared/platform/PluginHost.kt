@@ -39,6 +39,21 @@ data class PluginSummary(
     val signatureHashes: List<String>,
     /** 有凭据槽位即视为需要登录；空表示插件不需要账号 */
     val needsLogin: Boolean,
+    /** 该插件的账号实例。默认实例的 instanceId 为空串 */
+    val instances: List<PluginInstance> = emptyList(),
+)
+
+/**
+ * 一个插件账号实例（界面展示用）。
+ *
+ * [instanceId] 是宿主分配的稳定标识，默认实例固定为空串；
+ * [label] 可改（登录后回填账号名），不参与任何键。
+ */
+@Serializable
+data class PluginInstance(
+    val instanceId: String,
+    val pluginId: String,
+    val label: String,
 )
 
 /** 尚未信任 / 加载失败的包 */
@@ -150,6 +165,22 @@ interface PluginHost {
 
     /** 清除某插件的全部凭据，让它回到未登录 */
     suspend fun clearCredentials(pluginId: String): Int
+
+    /**
+     * 该插件当前活着的账号实例；默认实例 `instanceId` 为空串。
+     *
+     * 未实现多账号的宿主返回空列表即可（调用方会兜底成默认实例）。
+     */
+    suspend fun instances(pluginId: String): List<PluginInstance> = emptyList()
+
+    /** 新建账号实例；宿主不支持时返回 null */
+    suspend fun createInstance(pluginId: String, label: String): PluginInstance? = null
+
+    /** 实例改名（只影响展示） */
+    suspend fun renameInstance(pluginId: String, instanceId: String, label: String): Boolean = false
+
+    /** 软删实例：停止采集，历史指标保留；默认实例不可删除 */
+    suspend fun deleteInstance(pluginId: String, instanceId: String): Boolean = false
 }
 
 /**
@@ -192,5 +223,10 @@ interface PluginDetailStore {
      *
      * @param from 为 null 表示这个插件没有任何数据，调用方应展示空态
      */
-    suspend fun rawRecords(pluginId: String, from: String?, to: String): PluginRawPage
+    suspend fun rawRecords(
+        pluginId: String,
+        from: String?,
+        to: String,
+        instanceId: String = "",
+    ): PluginRawPage
 }

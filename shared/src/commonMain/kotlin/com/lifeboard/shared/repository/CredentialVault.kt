@@ -39,36 +39,42 @@ class CredentialVault(
      * 换了 Windows 登录账户）后旧密文永远解不开，继续当作有效凭据只会让插件
      * 拿着垃圾数据去请求。
      */
-    suspend fun read(pluginId: String, slot: String): String? {
-        val cipherText = store.getCredential(pluginId, slot) ?: return null
+    suspend fun read(pluginId: String, slot: String, instanceId: String = ""): String? {
+        val cipherText = store.getCredential(pluginId, slot, instanceId) ?: return null
         return codec.decrypt(cipherText)
     }
 
-    /** 写入（覆盖）某插件某槽位，落库为密文 */
-    suspend fun write(pluginId: String, slot: String, value: String) {
+    /** 写入（覆盖）某插件某实例某槽位，落库为密文 */
+    suspend fun write(pluginId: String, slot: String, value: String, instanceId: String = "") {
         store.saveCredential(
             PluginCredentialRecord(
                 pluginId = pluginId,
                 slot = slot,
                 cipherText = codec.encrypt(value),
+                instanceId = instanceId,
             ),
         )
     }
 
     /**
-     * 清除某插件名下全部凭据，返回删掉的槽位数量。
+     * 清除某插件名下**全部账号**的凭据，返回删掉的槽位数量。
      *
      * 直接取 DELETE 的影响行数，省掉先查一次 slots 只为数个数。
      */
     suspend fun clearPlugin(pluginId: String): Int = store.deleteCredentialsByPlugin(pluginId)
 
+    /** 只清某个账号实例的凭据，不影响同插件的其他账号 */
+    suspend fun clearInstance(pluginId: String, instanceId: String): Int =
+        store.deleteCredentialsByInstance(pluginId, instanceId)
+
     /** 删除单个槽位 */
-    suspend fun clearSlot(pluginId: String, slot: String) {
-        store.deleteCredentialSlot(pluginId, slot)
+    suspend fun clearSlot(pluginId: String, slot: String, instanceId: String = "") {
+        store.deleteCredentialSlot(pluginId, slot, instanceId)
     }
 
-    /** 某插件名下现有的槽位名，供 UI 告知「清除会影响哪些项」 */
-    suspend fun slots(pluginId: String): List<String> = store.getCredentialSlots(pluginId)
+    /** 某插件某实例现有的槽位名，供 UI 告知「清除会影响哪些项」 */
+    suspend fun slots(pluginId: String, instanceId: String = ""): List<String> =
+        store.getCredentialSlots(pluginId, instanceId)
 
     /**
      * 是否已存过该槽位。
@@ -77,6 +83,6 @@ class CredentialVault(
      * 因为「有但解不开」与「从来没有」在界面上要给出不同的提示
      * （前者应引导用户重新登录，后者只是还没配）。
      */
-    suspend fun has(pluginId: String, slot: String): Boolean =
-        store.getCredential(pluginId, slot) != null
+    suspend fun has(pluginId: String, slot: String, instanceId: String = ""): Boolean =
+        store.getCredential(pluginId, slot, instanceId) != null
 }

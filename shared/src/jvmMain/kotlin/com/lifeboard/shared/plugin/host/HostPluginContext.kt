@@ -33,16 +33,22 @@ import java.time.ZoneId
 class HostPluginContext(
     override val pluginId: String,
     private val filesDirPathProvider: () -> String,
-    credentialStoreFactory: (String) -> CredentialStore,
+    credentialStoreFactory: (String, String) -> CredentialStore,
     private val metricStore: MetricStore,
     private val rawRecordSink: RawRecordSink,
+    /**
+     * 账号实例。同一个插件登录多个账号时用它隔离凭据、指标与原始条目；
+     * 空串表示默认账号（升级前的数据全部归它）。
+     */
+    override val instanceId: String = "",
 ) : PluginContext {
 
     init {
         require(isSafePluginId(pluginId)) { "非法 pluginId：$pluginId" }
+        require(isSafeInstanceId(instanceId)) { "非法 instanceId：$instanceId" }
     }
 
-    override val credentials: CredentialStore = credentialStoreFactory(pluginId)
+    override val credentials: CredentialStore = credentialStoreFactory(pluginId, instanceId)
 
     /**
      * 目录在首次访问时才创建。
@@ -70,7 +76,8 @@ class HostPluginContext(
 
         return metricStore
             .getMetricsInRange(from, to)
-            .filter { it.source.key == source }
+            // 同一 sourceKey 的不同账号各读各的：实例是独立列，必须一起比较
+            .filter { it.source.key == source && it.instanceId == instanceId }
             .map { MetricSample(it.date, it.value) }
     }
 
@@ -97,6 +104,7 @@ class HostPluginContext(
         metricStore
             .getMetricsInRange(from, to)
             .forEach { row ->
+                if (row.instanceId != instanceId) return@forEach
                 val key = keyBySource[row.source.key] ?: return@forEach
                 buckets.getOrPut(key) { mutableListOf() } += MetricSample(row.date, row.value)
             }
@@ -133,7 +141,7 @@ class HostPluginContext(
     ) {
         if (metricKey.isBlank() || records.isEmpty()) return
         val effective = date.ifBlank { collectDate }
-        rawRecordSink.stage(pluginId, metricKey, records, effective)
+        rawRecordSink.stage(pluginId, instanceId, metricKey, records, effective)
     }
 
     /**
@@ -146,7 +154,7 @@ class HostPluginContext(
         if (metricKey.isBlank()) return
         val effective = date.ifBlank { collectDate }
         if (effective.isBlank()) return
-        rawRecordSink.markQueried(pluginId, metricKey, effective)
+        rawRecordSink.markQueried(pluginId, instanceId, metricKey, effective)
     }
 
     /**
@@ -176,7 +184,13 @@ class HostPluginContext(
             return
         }
         val date = at.ifBlank { LocalDate.now(ZoneId.systemDefault()).toString() }
-        metricStore.incrementMetric(sourceKey = source, date = date, bucket = meta.bucket, delta = value)
+        metricStore.incrementMetric(
+            sourceKey = source,
+            date = date,
+            bucket = meta.bucket,
+            delta = value,
+            instanceId = instanceId,
+        )
     }
 
     /**
@@ -222,6 +236,20 @@ class HostPluginContext(
                 pluginId != "." &&
                 pluginId != ".." &&
                 pluginId.none { it == '/' || it == '\\' || it == ':' || it == '\u0000' }
+
+        /**
+         * instanceId 允许空串（默认账号），其余只允许安全字符。
+         *
+         * 它会参与目录拼接与凭据键：拒绝 `.`/`..`、路径分隔符与冒号，
+         * 同时限制长度，避免异常值把库或目录撑坏。
+         */
+        fun isSafeInstanceId(instanceId: String): Boolean =
+            instanceId.length <= 64 &&
+                instanceId != "." &&
+                instanceId != ".." &&
+                instanceId.none {
+                    it == '/' || it == '\\' || it == ':' || it == '\u0000'
+                }
     }
 }
 
@@ -233,8 +261,14 @@ class HostPluginContext(
  */
 interface RawRecordSink {
     /** 写入条目。[date] 已保证非空 */
-    suspend fun stage(pluginId: String, metricKey: String, records: List<RawRecord>, date: String)
+    suspend fun stage(
+        pluginId: String,
+        instanceId: String,
+        metricKey: String,
+        records: List<RawRecord>,
+        date: String,
+    )
 
     /** 记录「查过但没有数据」，供 UI 展示「暂无」 */
-    suspend fun markQueried(pluginId: String, metricKey: String, date: String)
+    suspend fun markQueried(pluginId: String, instanceId: String, metricKey: String, date: String)
 }

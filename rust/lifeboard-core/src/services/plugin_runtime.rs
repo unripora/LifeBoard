@@ -5,7 +5,7 @@
 //! 未装配后端时按 Kotlin 分支给出同样的安全默认，不抛异常。
 
 use crate::platform::plugin::{
-    ActionResult, PluginWeb, PluginWebRequest, PluginWebResult, PluginWidgets,
+    ActionResult, PluginScope, PluginWeb, PluginWebRequest, PluginWebResult, PluginWidgets,
 };
 use serde_json::{json, Value};
 
@@ -39,7 +39,11 @@ pub fn web_page(web: Option<&dyn PluginWeb>, plugin_id: &str) -> Value {
 }
 
 /// `http.fetch`：非 2xx 仍是 `ok=true`，只有网络层失败才 `ok=false`。
-pub fn http_fetch(web: Option<&dyn PluginWeb>, plugin_id: &str, request: &PluginWebRequest) -> Value {
+pub fn http_fetch(
+    web: Option<&dyn PluginWeb>,
+    scope: &PluginScope,
+    request: &PluginWebRequest,
+) -> Value {
     let Some(web) = web else {
         return fetch_json(PluginWebResult {
             ok: false,
@@ -50,7 +54,7 @@ pub fn http_fetch(web: Option<&dyn PluginWeb>, plugin_id: &str, request: &Plugin
             error: Some("插件网页能力未装配".to_string()),
         });
     };
-    fetch_json(web.fetch(plugin_id, request))
+    fetch_json(web.fetch(scope, request))
 }
 
 fn fetch_json(result: PluginWebResult) -> Value {
@@ -65,11 +69,16 @@ fn fetch_json(result: PluginWebResult) -> Value {
 }
 
 /// `plugin.action`：动作失败折成 `{ok:false}`，不抛异常。
-pub fn action(widgets: Option<&dyn PluginWidgets>, plugin_id: &str, action_id: &str, value: Option<&str>) -> Value {
+pub fn action(
+    widgets: Option<&dyn PluginWidgets>,
+    scope: &PluginScope,
+    action_id: &str,
+    value: Option<&str>,
+) -> Value {
     let Some(widgets) = widgets else {
         return json!({ "ok": false, "message": "插件能力未装配" });
     };
-    action_json(widgets.action(plugin_id, action_id, value))
+    action_json(widgets.action(scope, action_id, value))
 }
 
 fn action_json(result: ActionResult) -> Value {
@@ -82,14 +91,14 @@ fn action_json(result: ActionResult) -> Value {
 /// `plugin.session.submit`：未连接或源不支持写入时返回 `false`，提示而不是静默丢消息。
 pub fn session_submit(
     widgets: Option<&dyn PluginWidgets>,
-    plugin_id: &str,
+    scope: &PluginScope,
     key: &str,
     text: &str,
 ) -> Value {
     let Some(widgets) = widgets else {
         return json!({ "ok": false, "message": "插件能力未装配" });
     };
-    if widgets.submit_session(plugin_id, key, text) {
+    if widgets.submit_session(scope, key, text) {
         json!({ "ok": true, "message": Value::Null })
     } else {
         json!({ "ok": false, "message": "会话未连接或暂不支持发送" })
@@ -108,6 +117,8 @@ pub fn widget_list(widgets: Option<&dyn PluginWidgets>) -> Value {
             .map(|entry| {
                 json!({
                     "pluginId": entry.plugin_id,
+                    "instanceId": entry.instance_id,
+                    "instanceLabel": entry.instance_label,
                     "pluginName": entry.plugin_name,
                     "widgetId": entry.widget_id,
                     "title": entry.title,
@@ -124,11 +135,11 @@ pub fn widget_list(widgets: Option<&dyn PluginWidgets>) -> Value {
 /// 前端据此显示降级文案，而不是把 null 当成请求失败。
 pub fn widget_tree(
     widgets: Option<&dyn PluginWidgets>,
-    plugin_id: &str,
+    scope: &PluginScope,
     widget_id: &str,
 ) -> Value {
     let root = widgets
-        .and_then(|widgets| widgets.tree(plugin_id, widget_id))
+        .and_then(|widgets| widgets.tree(scope, widget_id))
         .map(crate::services::plugin_node::normalize)
         .unwrap_or(Value::Null);
     json!({ "root": root })
@@ -151,11 +162,12 @@ mod tests {
 
     #[test]
     fn 未装配网页后端时降级而不报错() {
+        let scope = PluginScope::plugin("com.demo");
         let page = web_page(None, "com.demo");
         assert_eq!(page["available"], false);
         assert_eq!(page["message"], "插件网页能力未装配");
 
-        let fetched = http_fetch(None, "com.demo", &request());
+        let fetched = http_fetch(None, &scope, &request());
         assert_eq!(fetched["ok"], false);
         assert_eq!(fetched["status"], 0);
         assert_eq!(fetched["error"], "插件网页能力未装配");
@@ -163,14 +175,18 @@ mod tests {
 
     #[test]
     fn 未装配卡片后端时列表为空动作失败() {
+        let scope = PluginScope::plugin("com.demo");
         assert_eq!(widget_list(None), json!([]));
-        assert_eq!(widget_tree(None, "com.demo", "w1"), json!({ "root": Value::Null }));
+        assert_eq!(
+            widget_tree(None, &scope, "w1"),
+            json!({ "root": Value::Null })
+        );
 
-        let action = action(None, "com.demo", "refresh", None);
+        let action = action(None, &scope, "refresh", None);
         assert_eq!(action["ok"], false);
         assert_eq!(action["message"], "插件能力未装配");
 
-        let submitted = session_submit(None, "com.demo", "chat", "你好");
+        let submitted = session_submit(None, &scope, "chat", "你好");
         assert_eq!(submitted["ok"], false);
         assert_eq!(submitted["message"], "插件能力未装配");
     }

@@ -47,6 +47,24 @@ data class PluginCredentialRecord(
     val slot: String,
     val cipherText: String,
     val updatedAt: Long = 0L,
+    /** 账号实例：同一插件不同账号各存各的，默认账号为空串 */
+    val instanceId: String = "",
+)
+
+/**
+ * 一个插件账号实例（落库形态）。
+ *
+ * [instanceId] 由宿主分配：默认实例固定为空串，新实例为 `inst_` + 12 位十六进制。
+ * [label] 只用于展示，不参与任何键，改名不影响历史数据。
+ * 删除是软删（[deletedAt] 非空）：指标保留，趋势仍可查。
+ */
+data class PluginInstanceRecord(
+    val instanceId: String,
+    val pluginId: String,
+    val label: String,
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L,
+    val deletedAt: Long? = null,
 )
 
 /**
@@ -65,6 +83,8 @@ data class PluginRawRecord(
     val detail: String = "",
     /** 同一指标内的原始顺序，用来稳定排序（时间戳可能相同） */
     val seq: Int = 0,
+    /** 账号实例：同一插件不同账号的原始条目互不可见，默认账号为空串 */
+    val instanceId: String = "",
 )
 
 /**

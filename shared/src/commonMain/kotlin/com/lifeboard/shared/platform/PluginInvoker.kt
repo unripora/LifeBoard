@@ -32,11 +32,14 @@ import kotlinx.coroutines.flow.emptyFlow
  * 插件实现的问题（脚本报错、返回结构不对），需要区别对待——
  * 后者必须把原因原样透出给用户，否则「点了按钮没反应」无从排查。
  *
- * ## 所有方法都按 pluginId 寻址
+ * ## 所有方法都按 pluginId 寻址，账号用 instanceId 区分
  *
  * 不接收插件实例，只接收 id：调用方（ViewModel）不该持有 QuickJS 运行时。
  * 实现方按 id 找回已加载的插件，找不到就返回明确的「未安装/未信任」，
  * 而不是抛异常——界面刷新时插件刚好被卸载是常态。
+ *
+ * `instanceId` 缺省为空串，表示默认账号（升级前的老数据都归它）。
+ * 它参与凭据、指标、原始条目的隔离，不参与「插件是否加载」的判断。
  *
  * ## 与采集链路的关系
  *
@@ -56,10 +59,11 @@ interface PluginInvoker {
         pluginId: String,
         inputs: Map<String, String>,
         options: LoginOptions? = null,
+        instanceId: String = "",
     ): LoginResult
 
     /** 登出并清空凭据 */
-    suspend fun logout(pluginId: String)
+    suspend fun logout(pluginId: String, instanceId: String = "")
 
     /**
      * 当前登录状态。
@@ -71,14 +75,14 @@ interface PluginInvoker {
      * 后果是用户明明登录成功，界面却写着「未登录」——把一个瞬时故障
      * 当成了插件的结论，而且完全没有线索指向真正原因。
      */
-    suspend fun authState(pluginId: String): AuthState?
+    suspend fun authState(pluginId: String, instanceId: String = ""): AuthState?
 
     /**
      * 插件自己的详情页内容：一棵可组合节点树。
      *
      * `null` 表示插件没有自定义界面，调用方应展示通用内容（指标列表等）。
      */
-    suspend fun detailUi(pluginId: String): PluginNode?
+    suspend fun detailUi(pluginId: String, instanceId: String = ""): PluginNode?
 
     /**
      * 插件顶栏卡片（`headerUi()`）。
@@ -86,7 +90,7 @@ interface PluginInvoker {
      * `null` 表示这次问不出来（未实现 / 运行时不可用 / 调用失败）；
      * 空列表表示插件明确没有卡片。默认实现返回 `null`，旧插件与测试 Fake 无需修改。
      */
-    suspend fun headerUi(pluginId: String): List<HeaderCard>? = null
+    suspend fun headerUi(pluginId: String, instanceId: String = ""): List<HeaderCard>? = null
 
     /**
      * 执行详情页上某个交互。
@@ -94,7 +98,12 @@ interface PluginInvoker {
      * @param actionId 来自节点树里交互节点的 action 标识
      * @param value 交互产生的载荷；按钮类动作通常为 `null`
      */
-    suspend fun onAction(pluginId: String, actionId: String, value: String? = null): ActionResult
+    suspend fun onAction(
+        pluginId: String,
+        actionId: String,
+        value: String? = null,
+        instanceId: String = "",
+    ): ActionResult
 
     /**
      * 插件在调用过程中推送的文本增量。
@@ -111,13 +120,21 @@ interface PluginInvoker {
      * 默认返回 false：绝大多数插件没有会话，调用方据此保持「会话未连接」。
      * 会话与采集是两条独立链路，互不影响。
      */
-    suspend fun sessionStart(pluginId: String, config: SessionConfig): Boolean = false
+    suspend fun sessionStart(
+        pluginId: String,
+        config: SessionConfig,
+        instanceId: String = "",
+    ): Boolean = false
 
     /** 把用户操作投递给会话；失败时返回 [SessionAction.Continue] 而不是抛异常 */
-    suspend fun sessionEvent(pluginId: String, event: SessionEvent): SessionAction = SessionAction.Continue
+    suspend fun sessionEvent(
+        pluginId: String,
+        event: SessionEvent,
+        instanceId: String = "",
+    ): SessionAction = SessionAction.Continue
 
     /** 结束会话；重复调用必须安全 */
-    suspend fun sessionStop(pluginId: String) {}
+    suspend fun sessionStop(pluginId: String, instanceId: String = "") {}
 
     /**
      * 注册会话主动推送监听；`null` 解除。
@@ -142,7 +159,7 @@ interface PluginInvoker {
     fun sessionKeepAlive(pluginId: String): SessionKeepAlive? = null
 
     /** 插件自报的健康状态 */
-    suspend fun health(pluginId: String): PluginHealth
+    suspend fun health(pluginId: String, instanceId: String = ""): PluginHealth
 
     /**
      * 读插件的历史指标，供趋势图使用。
@@ -150,14 +167,18 @@ interface PluginInvoker {
      * 与 [collectNow] 分开：这个是**只读**，失败不影响采集状态，
      * 也不写库；[collectNow] 会改变库里的数据。
      */
-    suspend fun metricSeries(pluginId: String, days: Int): List<MetricSeries>
+    suspend fun metricSeries(
+        pluginId: String,
+        days: Int,
+        instanceId: String = "",
+    ): List<MetricSeries>
 
     /**
      * 立即采集一次。
      *
      * @return 本次采集的结果，供界面提示「成功 / 无数据 / 失败原因」
      */
-    suspend fun collectNow(pluginId: String): CollectOutcome
+    suspend fun collectNow(pluginId: String, instanceId: String = ""): CollectOutcome
 }
 
 /**

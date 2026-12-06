@@ -38,16 +38,16 @@ class SchemaMigrationChainTest {
         DatabaseDriverFactory(migrate = true).create(dbFile.absolutePath)
 
     @Test
-    fun 全新建库后版本为21() {
+    fun 全新建库后版本为22() {
         assertEquals(
-            21L,
+            22L,
             newDriver().longValue("PRAGMA user_version"),
-            "目标版本必须与最新迁移链一致；20.sqm 引入了多设备同步的元数据表",
+            "目标版本必须与最新迁移链一致；21.sqm 引入了插件多账号实例",
         )
     }
 
     @Test
-    fun 建库后21张业务表全部存在() {
+    fun 建库后22张业务表全部存在() {
         val names = newDriver().stringColumn(
             "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
         )
@@ -55,7 +55,7 @@ class SchemaMigrationChainTest {
             "task", "daily_record", "metric", "streak", "notification_log", "source_health",
             "raw_notification", "capture_rule", "custom_source", "app_usage",
             "plugin_credential", "dashboard_tab", "dashboard_card", "app_log",
-            "plugin_raw_record", "plugin_metric_query", "metric_meta",
+            "plugin_raw_record", "plugin_metric_query", "metric_meta", "plugin_instance",
             "remote_profile", "remote_session_cache", "sync_uid", "sync_tombstone",
         ).forEach { assertTrue(it in names, "缺表 $it，实际有：$names") }
 
@@ -85,6 +85,7 @@ class SchemaMigrationChainTest {
             "index_plugin_raw_record_pluginId_date_metricKey",
             "index_plugin_metric_query_pluginId_date",
             "index_metric_meta_pluginId",
+            "index_plugin_instance_pluginId",
             "index_remote_session_cache_host",
             "index_sync_uid_kind_uid",
         ).forEach { assertTrue(it in defined, "缺索引 $it，实际有：$defined") }
@@ -128,7 +129,7 @@ class SchemaMigrationChainTest {
     }
 
     @Test
-    fun 从v1空库逐版本迁移到21() {
+    fun 从v1空库逐版本迁移到22() {
         // 按 v1 的结构手工建一个「最老的库」：只有 6 张表、3 个索引，
         // 没有任何后来新增的列
         val driver = DatabaseDriverFactory(migrate = false).create(dbFile.absolutePath)
@@ -151,11 +152,11 @@ class SchemaMigrationChainTest {
             0,
         )
 
-        // 一次性跨完 1 -> 21，SQLDelight 会按顺序跑所有 .sqm
-        LifeBoardDb.Schema.migrate(driver, 1L, 21L).value
-        driver.writeUserVersion(21)
+        // 一次性跨完 1 -> 22，SQLDelight 会按顺序跑所有 .sqm
+        LifeBoardDb.Schema.migrate(driver, 1L, 22L).value
+        driver.writeUserVersion(22)
 
-        assertEquals(21L, driver.longValue("PRAGMA user_version"))
+        assertEquals(22L, driver.longValue("PRAGMA user_version"))
 
         // 后来新增的表都该出现
         val tables = driver.stringColumn(
@@ -165,6 +166,7 @@ class SchemaMigrationChainTest {
             "raw_notification", "capture_rule", "custom_source", "app_usage",
             "plugin_credential", "dashboard_tab", "dashboard_card", "app_log",
             "plugin_raw_record", "plugin_metric_query", "metric_meta",
+            "plugin_instance",
             "remote_profile", "remote_session_cache", "sync_uid", "sync_tombstone",
         ).forEach { assertTrue(it in tables, "迁移后缺表 $it，实际有：$tables") }
 
@@ -181,12 +183,13 @@ class SchemaMigrationChainTest {
         // 老指标必须原样保留：新增表不能碰既有数据。
         // 逐列比较、且都按字符串比：`row()` 用的是 getString，
         // REAL 列读回来是 "123.5" 而不是 123.5，直接比 Double 会误报不等
-        val oldMetric = driver.row("SELECT sourceType, date, bucket, value FROM metric")
-        assertEquals(4, oldMetric.size, "老指标应只有 1 行 4 列，实际：$oldMetric")
+        val oldMetric = driver.row("SELECT sourceType, date, bucket, value, instanceId FROM metric")
+        assertEquals(5, oldMetric.size, "老指标应只有 1 行 5 列，实际：$oldMetric")
         assertEquals("SCREEN_TIME", oldMetric[0]?.toString(), "老指标的 sourceType 被改了")
         assertEquals("2026-11-01", oldMetric[1]?.toString(), "老指标的 date 被改了")
         assertEquals("DURATION_MINUTES", oldMetric[2]?.toString(), "老指标的 bucket 被改了")
         assertEquals("123.5", oldMetric[3]?.toString(), "老指标的 value 被改了")
+        assertEquals("", oldMetric[4]?.toString(), "老指标必须归入默认实例（instanceId 为空串）")
 
         // 迁移后的结构必须能接受新表写入（11.sqm 重建过的 dashboard_card 尤其要验）
         driver.execute(
@@ -219,6 +222,20 @@ class SchemaMigrationChainTest {
             1L,
             driver.longValue("SELECT count(*) FROM metric_meta"),
             "迁移后 metric_meta 应能正常写入",
+        )
+
+        // 21.sqm 引入的实例表：迁移后必须可写
+        driver.execute(
+            null,
+            "INSERT INTO plugin_instance " +
+                "(instanceId, pluginId, label, createdAt, updatedAt, deletedAt) " +
+                "VALUES ('', 'p', '默认账号', 0, 0, NULL)",
+            0,
+        )
+        assertEquals(
+            1L,
+            driver.longValue("SELECT count(*) FROM plugin_instance"),
+            "迁移后 plugin_instance 应能正常写入",
         )
 
         // 19.sqm 引入的两张表：迁移后必须可写，且只缓存标题不缓存正文

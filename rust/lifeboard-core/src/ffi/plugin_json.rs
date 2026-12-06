@@ -11,7 +11,7 @@
 use crate::platform::plugin::{
     ActionResult, AuthState, CollectOutcome, LoginField, LoginResult, PendingPlugin, PluginHealth,
     PluginInstallResult, PluginRawGroup, PluginRawPage, PluginSummary, PluginWebPage,
-    PluginWebRequest, PluginWebResult, PluginWidgetEntry, RawRecord,
+    PluginWebRequest, PluginWebResult, PluginWidgetEntry, RawRecord, PluginInstanceInfo,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -65,6 +65,39 @@ pub fn parse_summaries(text: &str) -> Vec<PluginSummary> {
         .into_iter()
         .map(PluginSummary::from)
         .collect()
+}
+
+// ───────── 账号实例 ─────────
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InstanceJson {
+    #[serde(default)]
+    instance_id: String,
+    #[serde(default)]
+    label: String,
+}
+
+impl From<InstanceJson> for PluginInstanceInfo {
+    fn from(raw: InstanceJson) -> Self {
+        Self {
+            instance_id: raw.instance_id,
+            label: raw.label,
+        }
+    }
+}
+
+pub fn parse_instances(text: &str) -> Vec<PluginInstanceInfo> {
+    from_json_or::<Vec<InstanceJson>>(text, Vec::new())
+        .into_iter()
+        .map(PluginInstanceInfo::from)
+        .collect()
+}
+
+pub fn parse_instance(text: &str) -> Option<PluginInstanceInfo> {
+    serde_json::from_str::<InstanceJson>(text)
+        .ok()
+        .map(PluginInstanceInfo::from)
 }
 
 #[derive(Deserialize)]
@@ -382,6 +415,10 @@ pub fn parse_web_page(text: Option<String>) -> Option<PluginWebPage> {
 #[serde(rename_all = "camelCase")]
 struct WidgetEntryJson {
     plugin_id: String,
+    #[serde(default)]
+    instance_id: String,
+    #[serde(default)]
+    instance_label: String,
     plugin_name: String,
     widget_id: String,
     title: String,
@@ -393,6 +430,8 @@ pub fn parse_widget_entries(text: &str) -> Vec<PluginWidgetEntry> {
         .into_iter()
         .map(|raw| PluginWidgetEntry {
             plugin_id: raw.plugin_id,
+            instance_id: raw.instance_id,
+            instance_label: raw.instance_label,
             plugin_name: raw.plugin_name,
             widget_id: raw.widget_id,
             title: raw.title,

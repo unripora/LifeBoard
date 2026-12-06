@@ -282,6 +282,40 @@ fn set_webview_memory_low(app: &AppHandle, low: bool) {
 #[cfg(not(windows))]
 fn set_webview_memory_low(_app: &AppHandle, _low: bool) {}
 
+/// 关闭 WebView2 原生右键菜单（返回/刷新/另存为/打印/检查等）。
+///
+/// 这是浏览器外壳自带的能力，不属于应用功能；在主文档和插件 iframe 内一并生效。
+/// 输入框需要粘贴时用快捷键。
+#[cfg(windows)]
+fn disable_default_context_menu(window: &tauri::WebviewWindow) {
+    let _ = window.with_webview(|webview| {
+        let controller = webview.controller();
+        let core = unsafe { controller.CoreWebView2() };
+        let core = match core {
+            Ok(core) => core,
+            Err(error) => {
+                log_error(&format!("webview: 获取 CoreWebView2 失败：{error}"));
+                return;
+            }
+        };
+        let settings = match unsafe { core.Settings() } {
+            Ok(settings) => settings,
+            Err(error) => {
+                log_error(&format!("webview: 读取 WebView2 设置失败：{error}"));
+                return;
+            }
+        };
+        if unsafe { settings.SetAreDefaultContextMenusEnabled(false) }.is_ok() {
+            log_line("webview: 原生右键菜单已禁用");
+        } else {
+            log_error("webview: 关闭原生右键菜单失败");
+        }
+    });
+}
+
+#[cfg(not(windows))]
+fn disable_default_context_menu(_window: &tauri::WebviewWindow) {}
+
 fn create_main_window(app: &tauri::App) {
     let data_dir = std::env::var_os("USERPROFILE")
         .map(|home| {
@@ -314,7 +348,10 @@ fn create_main_window(app: &tauri::App) {
         )
         .build()
     {
-        Ok(_) => log_line("window: 主窗口已创建"),
+        Ok(window) => {
+            log_line("window: 主窗口已创建");
+            disable_default_context_menu(&window);
+        }
         Err(error) => log_error(&format!("window: 主窗口创建失败：{error}")),
     }
 }

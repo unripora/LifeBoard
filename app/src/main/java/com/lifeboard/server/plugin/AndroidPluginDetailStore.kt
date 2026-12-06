@@ -18,7 +18,12 @@ import com.lifeboard.shared.platform.PluginRawPage
  */
 class AndroidPluginDetailStore(private val context: Context) : PluginDetailStore {
 
-    override suspend fun rawRecords(pluginId: String, from: String?, to: String): PluginRawPage {
+    override suspend fun rawRecords(
+        pluginId: String,
+        from: String?,
+        to: String,
+        instanceId: String,
+    ): PluginRawPage {
         val store = DatabaseProviders.pluginStore(context)
 
         val specs = runCatching {
@@ -32,7 +37,8 @@ class AndroidPluginDetailStore(private val context: Context) : PluginDetailStore
         }.getOrElse { emptyMap() }
 
         // All 分支传进来的 from 是 null，这里按库里最早的日期决定窗口起点
-        val start = from ?: PluginRawGrouping.earliestDate(store, pluginId) ?: return PluginRawPage()
-        return PluginRawGrouping.read(store, pluginId, start, to, specs)
+        val start = from ?: PluginRawGrouping.earliestDate(store, pluginId, instanceId)
+            ?: return PluginRawPage()
+        return PluginRawGrouping.read(store, pluginId, start, to, specs, instanceId)
     }
 }

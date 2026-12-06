@@ -12,6 +12,15 @@ interface PluginContext {
     /** 本插件的全局唯一标识，由宿主注入，插件不能修改 */
     val pluginId: String
 
+    /**
+     * 本次调用所属的账号实例 id；默认账号为空串。
+     *
+     * 多账号插件靠它区分「这次采集/通知是哪个账号」。插件不需要自己维护
+     * 账号清单——实例由宿主创建，插件只按这个 id 做凭据与数据的隔离。
+     * 默认实现给空串，让不支持多账号的宿主与旧插件无需改动。
+     */
+    val instanceId: String get() = ""
+
     /** 本插件名下的凭据存取口，已绑定 [pluginId] */
     val credentials: CredentialStore
 

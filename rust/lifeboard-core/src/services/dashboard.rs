@@ -8,6 +8,7 @@
 
 use crate::db::Db;
 use serde_json::{json, Map, Value};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// 内置页签：`(tabId, route, 默认名)`，顺序即首次安装顺序。
 pub const BUILTIN_TABS: [(&str, &str, &str); 9] = [
@@ -148,8 +149,10 @@ fn int_lenient(object: &Map<String, Value>, key: &str) -> i64 {
     }
 }
 
-/// 插件卡片配置里的 `(pluginId, widgetId)`。
-fn plugin_widget_identity(raw: &str) -> Option<(String, String)> {
+/// 插件卡片配置里的 `(pluginId, instanceId, widgetId)`。
+///
+/// `instanceId` 缺省视为默认实例，兼容升级前添加的老卡片。
+fn plugin_widget_identity(raw: &str) -> Option<(String, String, String)> {
     let object: Map<String, Value> = serde_json::from_str(raw).ok()?;
     let read = |key: &str| {
         object
@@ -159,7 +162,10 @@ fn plugin_widget_identity(raw: &str) -> Option<(String, String)> {
             .filter(|value| !value.is_empty())
             .map(str::to_string)
     };
-    Some((read("pluginId")?, read("widgetId")?))
+    let plugin_id = read("pluginId")?;
+    let widget_id = read("widgetId")?;
+    let instance_id = read("instanceId").unwrap_or_default();
+    Some((plugin_id, instance_id, widget_id))
 }
 
 #[derive(Debug, Clone)]
@@ -190,6 +196,8 @@ pub struct DashboardCard {
     pub card_type: String,
     pub source_key: Option<String>,
     pub metric_key: Option<String>,
+    /// 指标卡绑定的账号实例；`None` / 空串都表示默认账号
+    pub instance_id: Option<String>,
     pub order: i64,
     pub tab_id: String,
     pub config_json: Option<String>,
@@ -205,6 +213,7 @@ impl DashboardCard {
             "order": self.order,
             "sourceKey": self.source_key,
             "metricKey": self.metric_key,
+            "instanceId": self.instance_id,
             "configJson": self.config_json,
             "enabled": self.enabled,
         })
@@ -306,7 +315,7 @@ impl<'a> DashboardService<'a> {
         self.db.with_writer(|conn| {
             let mut stmt = conn
                 .prepare(
-                    "SELECT cardId,type,sourceKey,metricKey,`order`,tabId,configJson,enabled \
+                    "SELECT cardId,type,sourceKey,metricKey,instanceId,`order`,tabId,configJson,enabled \
                      FROM dashboard_card WHERE tabId = ? ORDER BY `order` ASC",
                 )
                 .map_err(|e| e.to_string())?;
@@ -317,10 +326,11 @@ impl<'a> DashboardService<'a> {
                         card_type: row.get(1)?,
                         source_key: row.get(2)?,
                         metric_key: row.get(3)?,
-                        order: row.get(4)?,
-                        tab_id: row.get(5)?,
-                        config_json: row.get(6)?,
-                        enabled: row.get::<_, i64>(7)? != 0,
+                        instance_id: row.get(4)?,
+                        order: row.get(5)?,
+                        tab_id: row.get(6)?,
+                        config_json: row.get(7)?,
+                        enabled: row.get::<_, i64>(8)? != 0,
                     })
                 })
                 .map_err(|e| e.to_string())?;
@@ -457,6 +467,7 @@ impl<'a> DashboardService<'a> {
         card_type: &str,
         source_key: Option<&str>,
         metric_key: Option<&str>,
+        instance_id: Option<&str>,
         config_json: Option<&str>,
     ) -> Result<(bool, Option<String>), String> {
         if !is_card_tab(tab_id) {
@@ -483,15 +494,17 @@ impl<'a> DashboardService<'a> {
             }
         }
         let existing = self.cards(tab_id)?;
-        if is_duplicate(parsed, source_key, metric_key, &existing) {
+        if is_duplicate(parsed, source_key, metric_key, instance_id, &existing) {
             return Ok((false, Some("这个页签里已经有同样的卡片了".to_string())));
         }
         let order = existing.iter().map(|card| card.order).max().unwrap_or(-1) + 1;
         let card = DashboardCard {
-            card_id: format!("card_{}_{}", now_millis(), parsed.to_lowercase()),
+            card_id: next_card_id(&parsed.to_lowercase()),
             card_type: parsed.to_string(),
             source_key: (parsed == "METRIC").then(|| source_key.unwrap_or("").to_string()),
             metric_key: (parsed == "METRIC").then(|| metric_key.unwrap_or("").to_string()),
+            // 列是 NOT NULL DEFAULT ''：默认账号必须写空串，写 NULL 会被 OR IGNORE 静默吞掉
+            instance_id: Some(instance_id.map(str::trim).unwrap_or("").to_string()),
             order,
             tab_id: tab_id.to_string(),
             config_json: (parsed == "CHART").then(|| config_json.unwrap_or("").to_string()),
@@ -511,7 +524,7 @@ impl<'a> DashboardService<'a> {
         let Some(raw) = config_json else {
             return Ok((false, Some("插件卡片缺少插件或卡片标识".to_string())));
         };
-        let Some((plugin_id, widget_id)) = plugin_widget_identity(raw) else {
+        let Some((plugin_id, instance_id, widget_id)) = plugin_widget_identity(raw) else {
             return Ok((false, Some("插件卡片缺少插件或卡片标识".to_string())));
         };
         let existing = self.cards(tab_id)?;
@@ -521,7 +534,7 @@ impl<'a> DashboardService<'a> {
                     .config_json
                     .as_deref()
                     .and_then(plugin_widget_identity)
-                    .map(|(p, w)| p == plugin_id && w == widget_id)
+                    .map(|(p, i, w)| p == plugin_id && i == instance_id && w == widget_id)
                     .unwrap_or(false)
         });
         if duplicate {
@@ -529,10 +542,11 @@ impl<'a> DashboardService<'a> {
         }
         let order = existing.iter().map(|card| card.order).max().unwrap_or(-1) + 1;
         let card = DashboardCard {
-            card_id: format!("card_{}_widget", now_millis()),
+            card_id: next_card_id("widget"),
             card_type: "PLUGIN_WIDGET".to_string(),
             source_key: None,
             metric_key: None,
+            instance_id: Some(instance_id),
             order,
             tab_id: tab_id.to_string(),
             config_json: Some(raw.to_string()),
@@ -548,13 +562,14 @@ impl<'a> DashboardService<'a> {
         self.db.with_writer(|conn| {
             let affected = conn
                 .execute(
-                    "INSERT OR IGNORE INTO dashboard_card(cardId,type,sourceKey,metricKey,`order`,tabId,configJson,enabled,updatedAt) \
-                     VALUES (?,?,?,?,?,?,?,?,CAST(strftime('%s','now') AS INTEGER) * 1000)",
+                    "INSERT OR IGNORE INTO dashboard_card(cardId,type,sourceKey,metricKey,instanceId,`order`,tabId,configJson,enabled,updatedAt) \
+                     VALUES (?,?,?,?,?,?,?,?,?,CAST(strftime('%s','now') AS INTEGER) * 1000)",
                     rusqlite::params![
                         card.card_id,
                         card.card_type,
                         card.source_key,
                         card.metric_key,
+                        card.instance_id,
                         card.order,
                         card.tab_id,
                         card.config_json,
@@ -569,13 +584,14 @@ impl<'a> DashboardService<'a> {
     pub fn save_card(&self, card: &DashboardCard) -> Result<(), String> {
         self.db.with_writer(|conn| {
             conn.execute(
-                "INSERT OR REPLACE INTO dashboard_card(cardId,type,sourceKey,metricKey,`order`,tabId,configJson,enabled,updatedAt) \
-                 VALUES (?,?,?,?,?,?,?,?,CAST(strftime('%s','now') AS INTEGER) * 1000)",
+                "INSERT OR REPLACE INTO dashboard_card(cardId,type,sourceKey,metricKey,instanceId,`order`,tabId,configJson,enabled,updatedAt) \
+                 VALUES (?,?,?,?,?,?,?,?,?,CAST(strftime('%s','now') AS INTEGER) * 1000)",
                 rusqlite::params![
                     card.card_id,
                     card.card_type,
                     card.source_key,
                     card.metric_key,
+                    card.instance_id,
                     card.order,
                     card.tab_id,
                     card.config_json,
@@ -692,7 +708,13 @@ impl<'a> DashboardService<'a> {
             return Ok(false);
         };
         let target = self.cards(to_tab_id)?;
-        if is_duplicate(parsed, card.source_key.as_deref(), card.metric_key.as_deref(), &target) {
+        if is_duplicate(
+            parsed,
+            card.source_key.as_deref(),
+            card.metric_key.as_deref(),
+            card.instance_id.as_deref(),
+            &target,
+        ) {
             return Ok(false);
         }
         card.tab_id = to_tab_id.to_string();
@@ -729,6 +751,7 @@ impl<'a> DashboardService<'a> {
         card_id: &str,
         source_key: &str,
         metric_key: Option<&str>,
+        instance_id: Option<&str>,
     ) -> Result<bool, String> {
         if source_key.trim().is_empty() {
             return Ok(false);
@@ -744,11 +767,12 @@ impl<'a> DashboardService<'a> {
             .into_iter()
             .filter(|row| row.card_id != card_id)
             .collect();
-        if is_duplicate("METRIC", Some(source_key), metric_key, &others) {
+        if is_duplicate("METRIC", Some(source_key), metric_key, instance_id, &others) {
             return Ok(false);
         }
         card.source_key = Some(source_key.to_string());
         card.metric_key = metric_key.map(str::to_string);
+        card.instance_id = Some(instance_id.unwrap_or("").trim().to_string());
         self.save_card(&card)?;
         Ok(true)
     }
@@ -759,6 +783,7 @@ fn is_duplicate(
     card_type: &str,
     source_key: Option<&str>,
     metric_key: Option<&str>,
+    instance_id: Option<&str>,
     existing: &[DashboardCard],
 ) -> bool {
     if card_type == "CHART" || card_type == "PLUGIN_WIDGET" {
@@ -769,10 +794,12 @@ fn is_duplicate(
     }
     let source = source_key.map(str::trim).filter(|value| !value.is_empty());
     let metric = metric_key.map(str::trim).filter(|value| !value.is_empty());
+    let instance = instance_id.map(str::trim).unwrap_or("");
     existing.iter().any(|card| {
         card.card_type == "METRIC"
             && card.source_key.as_deref().map(str::trim).filter(|v| !v.is_empty()) == source
             && card.metric_key.as_deref().map(str::trim).filter(|v| !v.is_empty()) == metric
+            && card.instance_id.as_deref().map(str::trim).unwrap_or("") == instance
     })
 }
 
@@ -781,6 +808,20 @@ fn now_millis() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|value| value.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// 卡片 id：毫秒时间戳 + 进程内序号 + 类型后缀。
+///
+/// 只靠毫秒会撞 id——同一毫秒内连续加两张卡（例如测试或快速点击）时，
+/// 第二张的 `INSERT OR IGNORE` 会被主键静默丢掉。
+fn next_card_id(kind: &str) -> String {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    format!(
+        "card_{}_{}_{}",
+        now_millis(),
+        SEQ.fetch_add(1, Ordering::Relaxed),
+        kind
+    )
 }
 
 #[cfg(test)]
@@ -841,19 +882,30 @@ mod tests {
         let service = DashboardService::new(&db);
         service.ensure_defaults().unwrap();
         // 默认已有 SCORE，再加一张应被拒
-        let (ok, reason) = service.add_card("builtin_panel", "SCORE", None, None, None).unwrap();
+        let (ok, reason) = service.add_card("builtin_panel", "SCORE", None, None, None, None).unwrap();
         assert!(!ok);
         assert!(reason.unwrap().contains("同样"));
         // 指标卡需要数据源
-        let (ok, _) = service.add_card("builtin_panel", "METRIC", None, Some("m"), None).unwrap();
+        let (ok, _) = service.add_card("builtin_panel", "METRIC", None, Some("m"), None, None).unwrap();
         assert!(!ok);
-        let (ok, _) = service.add_card("builtin_panel", "METRIC", Some("plugin:x"), Some("STEP"), None).unwrap();
+        let (ok, _) = service
+            .add_card("builtin_panel", "METRIC", Some("plugin:x"), Some("STEP"), None, None)
+            .unwrap();
         assert!(ok);
         // 同源同指标重复被拒
-        let (ok, _) = service.add_card("builtin_panel", "METRIC", Some("plugin:x"), Some("STEP"), None).unwrap();
+        let (ok, _) = service
+            .add_card("builtin_panel", "METRIC", Some("plugin:x"), Some("STEP"), None, None)
+            .unwrap();
         assert!(!ok);
+        // 同源同指标、不同账号实例可以并存
+        let (ok, _) = service
+            .add_card("builtin_panel", "METRIC", Some("plugin:x"), Some("STEP"), Some("inst_1"), None)
+            .unwrap();
+        assert!(ok);
         // 内置规则页不能放卡
-        let (ok, _) = service.add_card("builtin_rules", "METRIC", Some("plugin:x"), Some("STEP"), None).unwrap();
+        let (ok, _) = service
+            .add_card("builtin_rules", "METRIC", Some("plugin:x"), Some("STEP"), None, None)
+            .unwrap();
         assert!(!ok);
         let cards = service.cards("builtin_panel").unwrap();
         let metric = cards.iter().find(|card| card.card_type == "METRIC").unwrap();
@@ -869,14 +921,19 @@ mod tests {
         let db = fixture();
         let service = DashboardService::new(&db);
         service.ensure_defaults().unwrap();
-        let (ok, _) = service.add_card("builtin_panel", "CHART", None, None, Some("{\"v\":3}")).unwrap();
+        let (ok, _) = service
+            .add_card("builtin_panel", "CHART", None, None, None, Some("{\"v\":3}"))
+            .unwrap();
         assert!(!ok);
         let config = r#"{"v":3,"type":"LINE","timeWindow":30,"series":[{"source":"plugin:x","metric":"STEP"}]}"#;
-        let (ok, _) = service.add_card("builtin_panel", "CHART", None, None, Some(config)).unwrap();
-        assert!(ok);
+        let (ok, reason) = service
+            .add_card("builtin_panel", "CHART", None, None, None, Some(config))
+            .unwrap();
+        assert!(ok, "{reason:?}");
         let (ok, _) = service.add_card(
             "builtin_panel",
             "PLUGIN_WIDGET",
+            None,
             None,
             None,
             Some(r#"{"pluginId":"p","widgetId":"w","size":"small"}"#),
@@ -886,6 +943,7 @@ mod tests {
         let (ok, _) = service.add_card(
             "builtin_panel",
             "PLUGIN_WIDGET",
+            None,
             None,
             None,
             Some(r#"{"pluginId":"p","widgetId":"w"}"#),

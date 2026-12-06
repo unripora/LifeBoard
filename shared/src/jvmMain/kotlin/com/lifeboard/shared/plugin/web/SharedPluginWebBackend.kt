@@ -81,6 +81,7 @@ class SharedPluginWebBackend(
     override suspend fun fetch(
         pluginId: String,
         request: PluginWebFetchRequest,
+        instanceId: String,
     ): PluginWebFetchResult {
         val url = request.url.trim().toHttpUrlOrNull()
             ?: return failure("url 不合法：${request.url.take(120)}")
@@ -98,8 +99,14 @@ class SharedPluginWebBackend(
             return failure("域名不在白名单：${url.host}")
         }
 
-        return withContext(Dispatchers.IO) { execute(pluginId, url, request, allowlist) }
+        return withContext(Dispatchers.IO) {
+            execute(scopeKey(pluginId, instanceId), url, request, allowlist)
+        }
     }
+
+    /** Cookie 会话按 (插件, 实例) 隔离：两个账号不能共用登录态 */
+    private fun scopeKey(pluginId: String, instanceId: String): String =
+        if (instanceId.isEmpty()) pluginId else "$pluginId#$instanceId"
 
     /**
      * 丢弃某插件的网络会话：CookieJar 与派生 client。
@@ -111,7 +118,7 @@ class SharedPluginWebBackend(
     fun clearPlugin(pluginId: String) {
         // 在途请求只能写回它所属的旧 jar，不能按 pluginId 重新建立已经清除的会话。
         // 连接池/线程池由所有派生 client 共用，不能在清单个插件时全局关闭。
-        pluginClients.remove(pluginId)
+        pluginClients.keys.removeIf { it == pluginId || it.startsWith("$pluginId#") }
     }
 
     // ───────── 页面 ─────────
@@ -208,7 +215,7 @@ class SharedPluginWebBackend(
         allowlistOverride(pluginId) ?: manifestAllowlist(pluginId)
 
     private fun execute(
-        pluginId: String,
+        scopeKey: String,
         url: HttpUrl,
         request: PluginWebFetchRequest,
         allowlist: List<String>,
@@ -237,7 +244,7 @@ class SharedPluginWebBackend(
 
         val timeoutMs = (request.timeoutMs ?: DEFAULT_TIMEOUT_MS)
             .coerceIn(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS)
-        val effective = clientFor(pluginId).newBuilder()
+        val effective = clientFor(scopeKey).newBuilder()
             .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .writeTimeout(timeoutMs, TimeUnit.MILLISECONDS)
@@ -251,8 +258,8 @@ class SharedPluginWebBackend(
             .getOrElse { failure(it.message ?: "网络请求失败") }
     }
 
-    private fun clientFor(pluginId: String): OkHttpClient =
-        pluginClients.computeIfAbsent(pluginId) {
+    private fun clientFor(scopeKey: String): OkHttpClient =
+        pluginClients.computeIfAbsent(scopeKey) {
             client.newBuilder().cookieJar(newCookieJar()).build()
         }
 

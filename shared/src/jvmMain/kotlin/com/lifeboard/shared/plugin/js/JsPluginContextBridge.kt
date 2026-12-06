@@ -56,6 +56,13 @@ import kotlinx.coroutines.runBlocking
  */
 class JsPluginContextBridge(
     private val contextProvider: () -> PluginContext,
+    /**
+     * 当前账号实例 id 的来源；默认空串（默认账号）。
+     *
+     * 单独给的 provider 而不是直接读 [PluginContext]：`ctx.notify` 只做投递，
+     * 不该因为上下文未绑定（例如只测通知逻辑）就失败。
+     */
+    private val instanceIdProvider: () -> String = { "" },
     private val pluginIdProvider: () -> String,
     /**
      * 发通知的平台实现。
@@ -86,6 +93,9 @@ class JsPluginContextBridge(
     private val pluginContext: PluginContext get() = contextProvider()
 
     private val pluginId: String get() = pluginIdProvider()
+
+    /** 本次调用所属账号实例；空串是默认账号。通知 id 与点击路由都要带上它 */
+    private val instanceId: String get() = instanceIdProvider()
 
     /** 当前生效的采集日期，由 [JsSourcePlugin] 在 fetch 前设置。 */
     @Volatile
@@ -432,8 +442,12 @@ class JsPluginContextBridge(
                     channelId = NOTIFY_CHANNEL_ID,
                     // 插件通知不是用户配置的提醒档位，统一走普通档
                     important = false,
-                    // 点击只回到应用；后续要做「打开插件详情页」时在这里换成深链
-                    payload = "plugin:$pluginId",
+                    // 点击回到应用；带 `#实例` 时宿主直接打开对应账号的详情页
+                    payload = if (instanceId.isEmpty()) {
+                        "plugin:$pluginId"
+                    } else {
+                        "plugin:$pluginId#$instanceId"
+                    },
                 ),
             )
         }
@@ -461,10 +475,12 @@ class JsPluginContextBridge(
      * `PendingIntent` 的 requestCode，负数在部分 ROM 上表现不一致。
      */
     private fun notificationId(tag: String): Int = synchronized(notifyTimes) {
+        // 账号实例也进哈希：同插件两个账号用同一个 tag 时不会互相覆盖
+        val scope = if (instanceId.isEmpty()) "plugin:$pluginId" else "plugin:$pluginId#$instanceId"
         val raw = if (tag.isNotEmpty()) {
-            "plugin:$pluginId:$tag"
+            "$scope:$tag"
         } else {
-            "plugin:$pluginId:${notifySeq++}"
+            "$scope:${notifySeq++}"
         }
         raw.hashCode() and Int.MAX_VALUE
     }

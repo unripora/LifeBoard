@@ -82,6 +82,9 @@ sealed interface SourceRef {
      *   量纲（[bucket]）是**枚举里的有限几种**，插件能产出的单位远多于它
      *   （心率是「次/分」但量纲只能落到 COUNT，睡眠是「小时」但量纲是 DURATION_MINUTES），
      *   所以单位必须允许插件自己给，不能一律由量纲派生。
+     * @param instanceId 账号实例。同一个插件登录多个账号时用它区分，
+     *   空串表示默认账号。**它不参与 [key]**：落库格式仍是
+     *   `PLUGIN_{pluginId}:{metricKey}`，实例是独立的列，历史数据与解析逻辑零改动。
      */
     data class Plugin(
         val pluginId: String,
@@ -89,6 +92,7 @@ sealed interface SourceRef {
         override val displayName: String,
         override val bucket: MetricBucket,
         val unitOverride: String? = null,
+        val instanceId: String = "",
     ) : SourceRef {
         override val key: String get() = pluginKey(pluginId, metricKey)
         override val unit: String get() = unitOverride?.takeIf { it.isNotBlank() } ?: bucket.unit

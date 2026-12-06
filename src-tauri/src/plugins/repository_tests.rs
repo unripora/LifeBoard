@@ -7,7 +7,7 @@ use super::repository::PluginRepository;
 use super::web::{inline_assets, DesktopWeb};
 use super::PluginRegistry;
 use lifeboard_core::platform::plugin::{
-    PluginHost, PluginInstallResult, PluginWeb, PluginWebRequest,
+    PluginHost, PluginInstallResult, PluginScope, PluginWeb, PluginWebRequest,
 };
 use lifeboard_core::platform::{SecretCodec, SettingsStore};
 use std::collections::BTreeMap;
@@ -482,7 +482,8 @@ fn 撤销信任后网页与代理白名单同时收口() {
     assert!(!registry.find("webby").unwrap().trusted, "管理路径仍应看到停用插件");
     assert!(registry.find_trusted("webby").is_none());
     assert!(web.page("webby").is_none(), "撤销信任后不得再打开插件网页");
-    let result = web.fetch("webby", &fetch_request("http://127.0.0.1:9/"));
+    let scope = PluginScope::plugin("webby");
+    let result = web.fetch(&scope, &fetch_request("http://127.0.0.1:9/"));
     assert_eq!(result.error.as_deref(), Some("插件未信任或未加载"));
     assert!(proxy.allowlist("webby").manifest.is_empty(), "撤销信任后 manifest 白名单不可读");
 }
@@ -527,14 +528,15 @@ fn 插件网络请求保留cookie会话并在清除后失忆() {
     let web = DesktopWeb::new(registry.clone());
     let request = fetch_request(&format!("http://127.0.0.1:{port}/"));
 
-    assert!(web.fetch("cookie", &request).ok);
+    let scope = PluginScope::plugin("cookie");
+    assert!(web.fetch(&scope, &request).ok);
     let first = received.recv_timeout(Duration::from_secs(10)).unwrap();
     assert_eq!(first, None, "首个请求不应带 Cookie");
-    assert!(web.fetch("cookie", &request).ok);
+    assert!(web.fetch(&scope, &request).ok);
     let second = received.recv_timeout(Duration::from_secs(10)).unwrap();
     assert_eq!(second.as_deref(), Some("sid=abc"), "同插件的第二次请求应带上 Cookie");
     registry.cookies().clear("cookie");
-    assert!(web.fetch("cookie", &request).ok);
+    assert!(web.fetch(&scope, &request).ok);
     let third = received.recv_timeout(Duration::from_secs(10)).unwrap();
     assert_eq!(third, None, "clear 后旧 Cookie 不得保留");
 }

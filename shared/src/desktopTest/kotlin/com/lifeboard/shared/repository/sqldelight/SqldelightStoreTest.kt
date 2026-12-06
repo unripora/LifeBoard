@@ -591,4 +591,147 @@ class SqldelightStoreTest {
         assertTrue(rows.none { it.source.key == SourceRef.pluginKey("p1", "STEPS") })
         assertTrue(rows.any { it.source.key == SourceRef.pluginKey("p2", "STEPS") })
     }
+
+    // ---- 多账号实例（M1） ----
+
+    @Test
+    fun 同一sourceKey的两个实例指标互不覆盖() = runBlocking {
+        val db = open()
+        val store = SqldelightMetricStore(db, lookup)
+        val source = SourceRef.Plugin("p1", "STEPS", "步数", MetricBucket.COUNT)
+        val another = "inst_000000000001"
+
+        store.saveMetric(MetricRecord(source, "2026-11-13", 1000.0))
+        store.saveMetric(MetricRecord(source, "2026-11-13", 2000.0, instanceId = another))
+
+        assertEquals(1000.0, store.getMetric(source.key, "2026-11-13", "COUNT")?.value)
+        assertEquals(2000.0, store.getMetric(source.key, "2026-11-13", "COUNT", another)?.value)
+
+        // 区间查询同样按实例隔离：不传实例只看默认账号
+        assertEquals(1, store.getSourceRange(source.key, "COUNT", "2026-11-01", "2026-11-30").size)
+        assertEquals(
+            1,
+            store.getSourceRange(source.key, "COUNT", "2026-11-01", "2026-11-30", another).size,
+        )
+        assertEquals(
+            "2026-11-13",
+            store.latestDateWithBucket(source.key, "COUNT", "2026-11-01", "2026-11-30", another),
+        )
+
+        // 累加只命中指定实例
+        store.incrementMetric(source.key, "2026-11-14", "COUNT", 3.0, another)
+        assertEquals(3.0, store.getMetric(source.key, "2026-11-14", "COUNT", another)?.value)
+        assertNull(store.getMetric(source.key, "2026-11-14", "COUNT"))
+    }
+
+    @Test
+    fun 健康度按实例分别保存() = runBlocking {
+        val db = open()
+        val store = SqldelightMetricStore(db, lookup)
+        val source = SourceRef.Plugin("p1", "STEPS", "步数", MetricBucket.COUNT)
+        val another = "inst_000000000002"
+
+        store.saveSourceHealth(com.lifeboard.core.model.SourceHealth(source, healthy = true))
+        store.saveSourceHealth(
+            com.lifeboard.core.model.SourceHealth(
+                source = source,
+                healthy = false,
+                message = "登录失效",
+                instanceId = another,
+            ),
+        )
+
+        val all = store.getAllSourceHealth()
+        assertEquals(2, all.size)
+        assertTrue(all.single { it.instanceId == "" }.healthy)
+        assertEquals("登录失效", all.single { it.instanceId == another }.message)
+    }
+
+    @Test
+    fun 凭据原始条目与查询痕迹按实例隔离() = runBlocking {
+        val db = open()
+        val store = SqldelightPluginStore(db)
+        val another = "inst_000000000003"
+
+        store.saveCredential(
+            com.lifeboard.shared.repository.model.PluginCredentialRecord(
+                pluginId = "p1", slot = "account", cipherText = "default",
+            ),
+        )
+        store.saveCredential(
+            com.lifeboard.shared.repository.model.PluginCredentialRecord(
+                pluginId = "p1", slot = "account", cipherText = "second", instanceId = another,
+            ),
+        )
+        assertEquals("default", store.getCredential("p1", "account"))
+        assertEquals("second", store.getCredential("p1", "account", another))
+
+        fun raw(value: Double, instanceId: String) =
+            com.lifeboard.shared.repository.model.PluginRawRecord(
+                pluginId = "p1", date = "2026-11-13", metricKey = "STEPS",
+                timestamp = 1L, value = value, instanceId = instanceId,
+            )
+        store.insertRawRecords(listOf(raw(1.0, ""), raw(2.0, another)))
+        assertEquals(1, store.getRawRecords("p1", "2026-11-01", "2026-11-30").size)
+        assertEquals(1, store.getRawRecords("p1", "2026-11-01", "2026-11-30", another).size)
+
+        store.recordMetricQueries("p1", "2026-11-13", listOf("STEPS", "SLEEP"), another)
+        assertEquals(emptyList(), store.getMetricQueries("p1", "2026-11-01", "2026-11-30"))
+        assertEquals(
+            listOf("SLEEP", "STEPS"),
+            store.getMetricQueries("p1", "2026-11-01", "2026-11-30", another).sorted(),
+        )
+    }
+
+    @Test
+    fun 清理单实例不影响其他实例与历史指标() = runBlocking {
+        val db = open()
+        val pluginStore = SqldelightPluginStore(db)
+        val metricStore = SqldelightMetricStore(db, lookup)
+        val source = SourceRef.Plugin("p1", "STEPS", "步数", MetricBucket.COUNT)
+        val keep = "inst_000000000004"
+        val drop = "inst_000000000005"
+
+        metricStore.saveMetric(MetricRecord(source, "2026-11-13", 1.0, instanceId = keep))
+        metricStore.saveMetric(MetricRecord(source, "2026-11-13", 2.0, instanceId = drop))
+        metricStore.saveSourceHealth(
+            com.lifeboard.core.model.SourceHealth(source, healthy = true, instanceId = drop),
+        )
+        pluginStore.saveCredential(
+            com.lifeboard.shared.repository.model.PluginCredentialRecord(
+                pluginId = "p1", slot = "account", cipherText = "cipher", instanceId = drop,
+            ),
+        )
+        pluginStore.insertRawRecords(
+            listOf(
+                com.lifeboard.shared.repository.model.PluginRawRecord(
+                    pluginId = "p1", date = "2026-11-13", metricKey = "STEPS",
+                    timestamp = 1L, value = 1.0, instanceId = drop,
+                ),
+            ),
+        )
+        pluginStore.recordMetricQueries("p1", "2026-11-13", listOf("STEPS"), drop)
+
+        com.lifeboard.shared.repository.PluginDataPurger(
+            pluginStore = pluginStore,
+            metricStore = metricStore,
+            clearCredentials = { id -> pluginStore.deleteCredentialsByPlugin(id) },
+            deleteDataDir = {},
+        ).purgeInstance("p1", drop)
+
+        // 被删实例：指标、健康度、凭据、条目与痕迹都清空
+        assertTrue(
+            metricStore.getSourceRange(source.key, "COUNT", "2026-11-01", "2026-11-30", drop).isEmpty(),
+        )
+        assertTrue(metricStore.getAllSourceHealth().isEmpty())
+        assertNull(pluginStore.getCredential("p1", "account", drop))
+        assertTrue(pluginStore.getRawRecords("p1", "2026-11-01", "2026-11-30", drop).isEmpty())
+        assertTrue(pluginStore.getMetricQueries("p1", "2026-11-01", "2026-11-30", drop).isEmpty())
+
+        // 另一个实例原样保留
+        assertEquals(
+            1.0,
+            metricStore.getMetric(source.key, "2026-11-13", "COUNT", keep)?.value,
+        )
+    }
 }

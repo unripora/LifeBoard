@@ -6,7 +6,9 @@
 use super::trust::{self, TrustVerdict};
 use super::{package_info_of, LoadedPlugin, PluginRegistry, StagedConflict};
 use crate::platform::files;
-use lifeboard_core::platform::plugin::{PendingPlugin, PluginHost, PluginInstallResult, PluginSummary};
+use lifeboard_core::platform::plugin::{
+    PendingPlugin, PluginHost, PluginInstallResult, PluginInstanceInfo, PluginSummary,
+};
 use lifeboard_core::plugins::package;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -494,6 +496,22 @@ impl PluginHost for PluginRepository {
 
     fn uninstall_pending(&self, archive_name: &str) -> bool {
         self.registry.uninstall_pending(archive_name)
+    }
+
+    fn instances(&self, plugin_id: &str) -> Vec<PluginInstanceInfo> {
+        self.registry.instances(plugin_id)
+    }
+
+    fn create_instance(&self, plugin_id: &str, label: &str) -> Option<PluginInstanceInfo> {
+        self.registry.create_instance(plugin_id, label)
+    }
+
+    fn rename_instance(&self, plugin_id: &str, instance_id: &str, label: &str) -> bool {
+        self.registry.rename_instance(plugin_id, instance_id, label)
+    }
+
+    fn delete_instance(&self, plugin_id: &str, instance_id: &str) -> bool {
+        self.registry.delete_instance(plugin_id, instance_id)
     }
 }
 

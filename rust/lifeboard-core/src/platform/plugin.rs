@@ -24,6 +24,53 @@ pub struct PluginSummary {
     pub needs_login: bool,
 }
 
+/// 插件实例作用域：同一插件包下的一个账号实例。
+///
+/// 默认实例的 `instance_id` 固定为空串，升级前的老数据、老调用方都落在它上面；
+/// 新实例形如 `inst_` + 12 位十六进制。**作用域不参与 `sourceKey` 格式**，
+/// 指标的唯一性由数据库里的 `instanceId` 列保证，插件源码完全零改动。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct PluginScope {
+    /// manifest 里的插件 id（`ctx.pluginId()` 返回的仍是它）
+    pub plugin_id: String,
+    /// 实例 id；空串表示默认实例
+    pub instance_id: String,
+}
+
+impl PluginScope {
+    pub fn new(plugin_id: impl Into<String>, instance_id: impl Into<String>) -> Self {
+        Self {
+            plugin_id: plugin_id.into(),
+            instance_id: instance_id.into(),
+        }
+    }
+
+    /// 默认实例作用域（老行为）。
+    pub fn plugin(plugin_id: impl Into<String>) -> Self {
+        Self {
+            plugin_id: plugin_id.into(),
+            instance_id: String::new(),
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        self.instance_id.is_empty()
+    }
+
+    /// 缓存 / 线程 / 路由用的稳定复合键。
+    pub fn key(&self) -> String {
+        format!("{}#{}", self.plugin_id, self.instance_id)
+    }
+}
+
+/// 插件的一个存活实例（界面展示与逐实例采集用）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PluginInstanceInfo {
+    pub instance_id: String,
+    /// 仅用于展示，不参与任何键
+    pub label: String,
+}
+
 /// 尚未信任 / 加载失败的包。
 #[derive(Debug, Clone, Default)]
 pub struct PendingPlugin {
@@ -161,6 +208,10 @@ pub struct PluginWebResult {
 #[derive(Debug, Clone)]
 pub struct PluginWidgetEntry {
     pub plugin_id: String,
+    /// 卡片所属账号实例；空串表示默认实例
+    pub instance_id: String,
+    /// 实例展示名（通常为账号名），仅用于界面
+    pub instance_label: String,
     pub plugin_name: String,
     pub widget_id: String,
     pub title: String,
@@ -182,25 +233,51 @@ pub trait PluginHost: Send + Sync {
     fn uninstall(&self, plugin_id: &str, clear_data: bool) -> bool;
     fn clear_plugin_data(&self, plugin_id: &str) -> bool;
     fn uninstall_pending(&self, archive_name: &str) -> bool;
+    /// 该插件当前活着的实例；默认实例固定排在第一个。
+    ///
+    /// 未实现（老宿主或未升级的端）时只返回默认实例，行为等同单账号。
+    fn instances(&self, _plugin_id: &str) -> Vec<PluginInstanceInfo> {
+        vec![PluginInstanceInfo::default()]
+    }
+
+    /// 新建账号实例。`label` 为空时由宿主生成「账号 N」。
+    ///
+    /// 返回 `None` 表示宿主不支持多实例（老端）。默认实例不可重复创建。
+    fn create_instance(&self, _plugin_id: &str, _label: &str) -> Option<PluginInstanceInfo> {
+        None
+    }
+
+    /// 实例改名。label 只影响展示，不动任何历史数据。
+    fn rename_instance(&self, _plugin_id: &str, _instance_id: &str, _label: &str) -> bool {
+        false
+    }
+
+    /// 软删实例：停止采集，历史指标保留。默认实例不可删除。
+    fn delete_instance(&self, _plugin_id: &str, _instance_id: &str) -> bool {
+        false
+    }
 }
 
 /// 插件业务调用（对应 Kotlin `PluginInvoker`）。
+///
+/// 所有方法都带 [`PluginScope`]：同一份插件包可以被多个账号实例各跑一份，
+/// 凭据、运行槽位、会话与指标都按作用域隔离。默认实例 `instance_id = ""`。
 pub trait PluginInvoker: Send + Sync {
-    fn health(&self, plugin_id: &str) -> Option<PluginHealth>;
-    fn auth_state(&self, plugin_id: &str) -> Option<AuthState>;
+    fn health(&self, scope: &PluginScope) -> Option<PluginHealth>;
+    fn auth_state(&self, scope: &PluginScope) -> Option<AuthState>;
     /// 插件详情节点树；无实现或调用失败返回 `None`。
-    fn detail_ui(&self, plugin_id: &str) -> Option<Value>;
+    fn detail_ui(&self, scope: &PluginScope) -> Option<Value>;
     /// 插件顶栏卡片（`headerUi()`）；未实现或调用失败返回 `None`。
-    fn header_ui(&self, _plugin_id: &str) -> Option<Value> {
+    fn header_ui(&self, _scope: &PluginScope) -> Option<Value> {
         None
     }
-    fn collect_now(&self, plugin_id: &str) -> CollectOutcome;
+    fn collect_now(&self, scope: &PluginScope) -> CollectOutcome;
     /// 按指定日期采集一天。
     ///
     /// 回补历史用它逐日推进：每天一次独立调用，调用之间释放插件线程，
     /// 详情页等其它请求可以插进来。默认不支持——未实现的端会被回补服务
     /// 直接拒绝，插件据此回退到自己的分批逻辑，而不是假装成功。
-    fn collect_date(&self, _plugin_id: &str, _date: &str) -> CollectOutcome {
+    fn collect_date(&self, _scope: &PluginScope, _date: &str) -> CollectOutcome {
         CollectOutcome::Failed {
             reason: "当前端不支持按日采集".to_string(),
         }
@@ -211,18 +288,23 @@ pub trait PluginInvoker: Send + Sync {
     }
     fn login(
         &self,
-        plugin_id: &str,
+        scope: &PluginScope,
         intent: &str,
         values: &BTreeMap<String, String>,
     ) -> LoginResult;
-    fn logout(&self, plugin_id: &str);
-    fn action(&self, plugin_id: &str, action_id: &str, value: Option<&str>) -> ActionResult;
-    fn submit_session(&self, plugin_id: &str, key: &str, text: &str) -> bool;
+    fn logout(&self, scope: &PluginScope);
+    fn action(&self, scope: &PluginScope, action_id: &str, value: Option<&str>) -> ActionResult;
+    fn submit_session(&self, scope: &PluginScope, key: &str, text: &str) -> bool;
 }
 
 /// 详情页「全部数据」读取。
 pub trait PluginDetailStore: Send + Sync {
-    fn raw_records(&self, plugin_id: &str, from: Option<&str>, to: &str) -> PluginRawPage;
+    fn raw_records(
+        &self,
+        scope: &PluginScope,
+        from: Option<&str>,
+        to: &str,
+    ) -> PluginRawPage;
 }
 
 /// 系统文件选择；返回本地路径。
@@ -233,15 +315,16 @@ pub trait FilePicker: Send + Sync {
 /// 插件网页入口与受控网络。
 pub trait PluginWeb: Send + Sync {
     fn page(&self, plugin_id: &str) -> Option<PluginWebPage>;
-    fn fetch(&self, plugin_id: &str, request: &PluginWebRequest) -> PluginWebResult;
+    /// 受控请求：Cookie 会话按作用域隔离，两个账号互不可见。
+    fn fetch(&self, scope: &PluginScope, request: &PluginWebRequest) -> PluginWebResult;
 }
 
 /// 插件卡片。
 pub trait PluginWidgets: Send + Sync {
     fn list_widgets(&self) -> Vec<PluginWidgetEntry>;
-    fn tree(&self, plugin_id: &str, widget_id: &str) -> Option<Value>;
-    fn action(&self, plugin_id: &str, action_id: &str, value: Option<&str>) -> ActionResult;
-    fn submit_session(&self, plugin_id: &str, key: &str, text: &str) -> bool;
+    fn tree(&self, scope: &PluginScope, widget_id: &str) -> Option<Value>;
+    fn action(&self, scope: &PluginScope, action_id: &str, value: Option<&str>) -> ActionResult;
+    fn submit_session(&self, scope: &PluginScope, key: &str, text: &str) -> bool;
 }
 
 /// 一条会话消息（宿主把 `ctx.session.emit` 折成静态快照）。
@@ -271,10 +354,12 @@ pub struct SessionSnapshot {
 /// 会话本身由宿主在后台调插件的 `sessionStart` 驱动，消息通过 `ctx.session.emit`
 /// 推回宿主。两个方法都**不阻塞**：没拿到快照时返回 `None`，前端显示降级提示。
 pub trait PluginSessions: Send + Sync {
-    /// 确保该 key 的会话已启动/已切换（只投递，不等待网络）。
-    fn ensure(&self, plugin_id: &str, key: &str);
+    /// 确保该作用域的会话已启动/已切换（只投递，不等待网络）。
+    fn ensure(&self, scope: &PluginScope, key: &str);
     /// 读取当前快照；尚未收到任何事件时返回 `None`。
-    fn snapshot(&self, plugin_id: &str, key: &str) -> Option<SessionSnapshot>;
-    /// 停掉该插件的会话（切插件、停用、卸载时用）。
-    fn stop(&self, plugin_id: &str);
+    fn snapshot(&self, scope: &PluginScope, key: &str) -> Option<SessionSnapshot>;
+    /// 停掉该实例的会话（切插件、停用、卸载时用）。
+    fn stop(&self, scope: &PluginScope);
+    /// 停掉该插件的全部实例会话（撤销信任/卸载用）。
+    fn stop_plugin(&self, _plugin_id: &str) {}
 }

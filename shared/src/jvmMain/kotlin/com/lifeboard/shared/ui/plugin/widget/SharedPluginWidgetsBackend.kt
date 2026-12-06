@@ -12,6 +12,7 @@ import com.lifeboard.plugin.api.RowNode
 import com.lifeboard.plugin.api.SheetNode
 import com.lifeboard.plugin.api.SessionConfig
 import com.lifeboard.shared.platform.PluginInvoker
+import com.lifeboard.shared.platform.PluginInstance
 import com.lifeboard.shared.platform.PluginWidgetEntry
 import com.lifeboard.shared.platform.PluginWidgetsBackend
 import com.lifeboard.shared.platform.PluginHost
@@ -59,28 +60,41 @@ class SharedPluginWidgetsBackend(
         val out = mutableListOf<PluginWidgetEntry>()
         for (summary in snapshot.installed) {
             if (!summary.trusted) continue
-            // 首次调用要把 QuickJS 运行时拉起来，3 秒可能不够；单个插件最多等 6 秒
-            val root = runCatchingCancellable {
-                withTimeoutOrNull(6_000) { invoker.detailUi(summary.pluginId) }
-            }.getOrNull() ?: continue
-            for ((_, widget) in collectWidgets(root)) {
-                out += PluginWidgetEntry(
-                    pluginId = summary.pluginId,
-                    pluginName = summary.displayName,
-                    widgetId = widget.id,
-                    title = widget.title.ifBlank { summary.displayName },
-                    size = widget.size,
-                )
+            // 每个账号实例各出一组卡片；宿主未实现多实例时兜底一个默认实例
+            val instances = plugins.instances(summary.pluginId)
+                .ifEmpty { listOf(PluginInstance("", summary.pluginId, "默认账号")) }
+            for (instance in instances) {
+                // 首次调用要把 QuickJS 运行时拉起来，3 秒可能不够；单个插件最多等 6 秒
+                val root = runCatchingCancellable {
+                    withTimeoutOrNull(6_000) {
+                        invoker.detailUi(summary.pluginId, instance.instanceId)
+                    }
+                }.getOrNull() ?: continue
+                for ((_, widget) in collectWidgets(root)) {
+                    out += PluginWidgetEntry(
+                        pluginId = summary.pluginId,
+                        pluginName = summary.displayName,
+                        widgetId = widget.id,
+                        title = widget.title.ifBlank { summary.displayName },
+                        size = widget.size,
+                        instanceId = instance.instanceId,
+                        instanceLabel = instance.label,
+                    )
+                }
             }
         }
         return out
     }
 
-    override suspend fun tree(pluginId: String, widgetId: String): PluginNode? {
+    override suspend fun tree(
+        pluginId: String,
+        widgetId: String,
+        instanceId: String,
+    ): PluginNode? {
         // 取消原样抛出：调用方协程已取消时不能把它当成「拿不到界面」继续往下走
         val root = runCatchingCancellable {
             withContext(Dispatchers.IO) {
-                withTimeoutOrNull(6_000) { invoker.detailUi(pluginId) }
+                withTimeoutOrNull(6_000) { invoker.detailUi(pluginId, instanceId) }
             }
         }.getOrNull() ?: return null
         val found = findWidget(root, widgetId) ?: return null
@@ -114,7 +128,12 @@ class SharedPluginWidgetsBackend(
     }.getOrDefault(node)
 
     /** 把输入投给会话源（M6）；未连接时返回 false，由桥层提示用户 */
-    override suspend fun submitSession(pluginId: String, key: String, text: String): Boolean {
+    override suspend fun submitSession(
+        pluginId: String,
+        key: String,
+        text: String,
+        instanceId: String,
+    ): Boolean {
         val controller = PluginSessionRegistry.controllerFor(pluginId) {
             PluginInvokerSessionEndpoint(invoker, pluginId)
         }
@@ -127,8 +146,9 @@ class SharedPluginWidgetsBackend(
         pluginId: String,
         actionId: String,
         value: String?,
+        instanceId: String,
     ): ActionResult = withContext(Dispatchers.IO) {
-        invoker.onAction(pluginId, actionId, value)
+        invoker.onAction(pluginId, actionId, value, instanceId)
     }
 
     /** 深度优先找所有带 widget 标记的卡片；嵌套在折叠块/列表里的也算 */

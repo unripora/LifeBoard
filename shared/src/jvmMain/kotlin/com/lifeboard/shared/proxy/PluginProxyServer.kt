@@ -29,7 +29,14 @@ interface ProxyFetchBackend {
     /** 生效白名单：覆盖值优先，其次 manifest */
     suspend fun effectiveAllowlist(pluginId: String): List<String>?
 
-    suspend fun fetch(pluginId: String, request: PluginWebFetchRequest): PluginWebFetchResult
+    suspend fun fetch(
+        pluginId: String,
+        request: PluginWebFetchRequest,
+        instanceId: String,
+    ): PluginWebFetchResult
+
+    suspend fun fetch(pluginId: String, request: PluginWebFetchRequest): PluginWebFetchResult =
+        fetch(pluginId, request, "")
 }
 
 /**

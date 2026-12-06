@@ -43,33 +43,42 @@ class AndroidPluginInvoker(
         pluginId: String,
         inputs: Map<String, String>,
         options: LoginOptions?,
-    ): LoginResult = PluginManager.login(appContext, pluginId, inputs, options)
+        instanceId: String,
+    ): LoginResult = PluginManager.login(appContext, pluginId, inputs, options, instanceId)
 
-    override suspend fun logout(pluginId: String) {
-        PluginManager.logout(appContext, pluginId)
+    override suspend fun logout(pluginId: String, instanceId: String) {
+        PluginManager.logout(appContext, pluginId, instanceId)
     }
 
-    override suspend fun authState(pluginId: String): AuthState? =
-        PluginManager.authState(appContext, pluginId)
+    override suspend fun authState(pluginId: String, instanceId: String): AuthState? =
+        PluginManager.authState(appContext, pluginId, instanceId)
 
-    override suspend fun detailUi(pluginId: String): PluginNode? =
-        PluginManager.detailUi(appContext, pluginId)
+    override suspend fun detailUi(pluginId: String, instanceId: String): PluginNode? =
+        PluginManager.detailUi(appContext, pluginId, instanceId)
 
-    override suspend fun headerUi(pluginId: String): List<HeaderCard>? =
-        PluginManager.headerUi(appContext, pluginId)
+    override suspend fun headerUi(pluginId: String, instanceId: String): List<HeaderCard>? =
+        PluginManager.headerUi(appContext, pluginId, instanceId)
 
-    override suspend fun onAction(pluginId: String, actionId: String, value: String?): ActionResult =
-        PluginManager.onAction(appContext, pluginId, actionId, value)
+    override suspend fun onAction(
+        pluginId: String,
+        actionId: String,
+        value: String?,
+        instanceId: String,
+    ): ActionResult = PluginManager.onAction(appContext, pluginId, actionId, value, instanceId)
 
     /** 增量输出，同桌面端：热流，必须在发起调用前订阅 */
     override fun streamDeltas(pluginId: String): Flow<String> =
         PluginManager.streamDeltas(appContext, pluginId)
 
-    override suspend fun sessionStart(pluginId: String, config: SessionConfig): Boolean {
+    override suspend fun sessionStart(
+        pluginId: String,
+        config: SessionConfig,
+        instanceId: String,
+    ): Boolean {
         // 先起前台服务再连：反过来的话，握手期间用户息屏就可能被系统回收，
         // 表现是「第一次进详情页必失败、第二次成功」
         RemoteConnectionService.start(appContext, "正在连接…")
-        val started = PluginManager.sessionStart(appContext, pluginId, config)
+        val started = PluginManager.sessionStart(appContext, pluginId, config, instanceId)
         if (started) {
             RemoteConnectionService.update(appContext, "会话已连接")
         } else {
@@ -79,8 +88,12 @@ class AndroidPluginInvoker(
         return started
     }
 
-    override suspend fun sessionEvent(pluginId: String, event: SessionEvent): SessionAction {
-        val action = PluginManager.sessionEvent(appContext, pluginId, event)
+    override suspend fun sessionEvent(
+        pluginId: String,
+        event: SessionEvent,
+        instanceId: String,
+    ): SessionAction {
+        val action = PluginManager.sessionEvent(appContext, pluginId, event, instanceId)
         // 插件在事件处理里判定会话结束（例如用户发了 /exit）
         if (action is SessionAction.Stop) {
             RemoteConnectionService.stop(appContext)
@@ -88,9 +101,9 @@ class AndroidPluginInvoker(
         return action
     }
 
-    override suspend fun sessionStop(pluginId: String) {
+    override suspend fun sessionStop(pluginId: String, instanceId: String) {
         try {
-            PluginManager.sessionStop(appContext, pluginId)
+            PluginManager.sessionStop(appContext, pluginId, instanceId)
         } finally {
             // finally：插件停机抛异常也要撤掉通知，否则用户会看到
             // 一条永远消不掉的「会话已连接」
@@ -114,19 +127,23 @@ class AndroidPluginInvoker(
      * 为它跑一次脚本调用（可能触发网络往返）不划算。
      * 表里的结论本来就是每次采集后写好的。真要看插件现在能不能用，走 [collectNow]。
      */
-    override suspend fun health(pluginId: String): PluginHealth = withContext(Dispatchers.IO) {
+    override suspend fun health(
+        pluginId: String,
+        instanceId: String,
+    ): PluginHealth = withContext(Dispatchers.IO) {
         val loaded = PluginManager.findPlugin(appContext, pluginId)
             ?: return@withContext PluginHealth.Broken("插件未加载")
         if (!loaded.trusted) return@withContext PluginHealth.Broken("插件已停止使用")
 
-        val healthByKey = DatabaseProviders.metricStore(appContext)
+        // 健康记录按「源 + 实例」索引：只按 sourceKey 取会把另一个账号的失败原因算到本账号头上
+        val healthByScope = DatabaseProviders.metricStore(appContext)
             .getAllSourceHealth()
-            .associateBy { it.source.key }
+            .associateBy { it.source.key to it.instanceId }
 
         // 一个插件多个指标、每个指标一条健康记录：任意一条不健康就认为整体有问题，
         // 并把第一条失败原因原样带出——那通常是「登录失效」这类用户能自己处理的提示
-        val records = loaded.metrics.keys.mapNotNull {
-            healthByKey[SourceRef.pluginKey(pluginId, it)]
+        val records = loaded.metrics.keys.mapNotNull { metricKey ->
+            healthByScope[SourceRef.pluginKey(pluginId, metricKey) to instanceId]
         }
         val failed = records.firstOrNull { !it.healthy }
         when {
@@ -143,7 +160,11 @@ class AndroidPluginInvoker(
      * 直接查 `metric` 表而不是让插件吐数据：插件只负责「今天拉什么」，
      * 历史值是宿主自己攒的。缺的日期不补 0（契约要求），没数据的指标不进结果。
      */
-    override suspend fun metricSeries(pluginId: String, days: Int): List<MetricSeries> =
+    override suspend fun metricSeries(
+        pluginId: String,
+        days: Int,
+        instanceId: String,
+    ): List<MetricSeries> =
         withContext(Dispatchers.IO) {
             if (days <= 0) return@withContext emptyList()
             val loaded = PluginManager.findPlugin(appContext, pluginId)
@@ -155,7 +176,9 @@ class AndroidPluginInvoker(
             val to = today.toString()
             val store = DatabaseProviders.metricStore(appContext)
 
-            loaded.metrics.values.mapNotNull { spec -> readSeries(store, pluginId, spec, from, to) }
+            loaded.metrics.values.mapNotNull { spec ->
+                readSeries(store, pluginId, spec, from, to, instanceId)
+            }
         }
 
     /**
@@ -168,7 +191,7 @@ class AndroidPluginInvoker(
      * 今天的库内容：一条都没有就是 [CollectOutcome.NoData]——这与「失败」
      * 对用户的意义完全不同，混在一起会让人以为插件坏了。
      */
-    override suspend fun collectNow(pluginId: String): CollectOutcome {
+    override suspend fun collectNow(pluginId: String, instanceId: String): CollectOutcome {
         val loaded = PluginManager.findPlugin(appContext, pluginId)
             ?: return CollectOutcome.Failed("插件未加载，请重新扫描")
         if (!loaded.trusted) return CollectOutcome.Failed("插件已停止使用，请先信任再操作")
@@ -178,14 +201,16 @@ class AndroidPluginInvoker(
         // 问不出登录态（null）就放行：宁可白跑一次，也不要因为一次瞬时故障
         // 就拒绝掉用户明确点的「立即同步」
         if (loaded.plugin.credentialSpec.slots.isNotEmpty()) {
-            val auth = runCatching { PluginManager.authState(appContext, pluginId) }.getOrNull()
+            val auth = runCatching {
+                PluginManager.authState(appContext, pluginId, instanceId)
+            }.getOrNull()
             if (auth is AuthState.LoggedOut) return CollectOutcome.NotLoggedIn
         }
 
         val ok = DailyAggregateWorker.collectNow(appContext)
         if (!ok) return CollectOutcome.Failed("同步未完成，请检查网络或查看运行日志")
 
-        val written = countTodayMetrics(pluginId, loaded.metrics.keys)
+        val written = countTodayMetrics(pluginId, instanceId, loaded.metrics.keys)
         return if (written == 0) CollectOutcome.NoData else CollectOutcome.Success(written)
     }
 
@@ -201,12 +226,14 @@ class AndroidPluginInvoker(
         spec: MetricSpec,
         from: String,
         to: String,
+        instanceId: String,
     ): MetricSeries? {
         val rows = store.getSourceRange(
             sourceKey = SourceRef.pluginKey(pluginId, spec.metricKey),
             bucket = spec.bucket.name,
             from = from,
             to = to,
+            instanceId = instanceId,
         )
         if (rows.isEmpty()) return null
         return MetricSeries(
@@ -223,11 +250,16 @@ class AndroidPluginInvoker(
      * 用 [SourceRef.parsePluginKey] 反解而不是直接比字段：`metric.sourceType`
      * 存的是 `PLUGIN_{id}:{metric}` 这个拼好的字符串，表里没有分开的两列。
      */
-    private suspend fun countTodayMetrics(pluginId: String, metricKeys: Set<String>): Int {
+    private suspend fun countTodayMetrics(
+        pluginId: String,
+        instanceId: String,
+        metricKeys: Set<String>,
+    ): Int {
         val today = LocalDate.now().toString()
         return DatabaseProviders.metricStore(appContext)
             .getMetricsByDate(today)
             .count { record ->
+                if (record.instanceId != instanceId) return@count false
                 val parsed = SourceRef.parsePluginKey(record.source.key)
                 parsed != null && parsed.first == pluginId && parsed.second in metricKeys
             }

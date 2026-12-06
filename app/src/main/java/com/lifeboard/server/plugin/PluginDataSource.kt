@@ -33,6 +33,10 @@ class PluginDataSource(
     private val plugin: LoadedPlugin,
     private val spec: MetricSpec,
     context: Context,
+    /** 账号实例；空串为默认账号。同一插件的每个实例各建一个适配器 */
+    private val instanceId: String = "",
+    /** 账号展示名，仅用于界面上区分同一插件的多个账号 */
+    private val instanceLabel: String = "",
 ) : DataSource {
 
     private val appContext = context.applicationContext
@@ -40,8 +44,13 @@ class PluginDataSource(
     override val source: SourceRef = SourceRef.Plugin(
         pluginId = plugin.pluginId,
         metricKey = spec.metricKey,
-        displayName = "${plugin.plugin.displayName}·${spec.displayName}",
+        displayName = if (instanceLabel.isBlank()) {
+            "${plugin.plugin.displayName}·${spec.displayName}"
+        } else {
+            "${plugin.plugin.displayName}·$instanceLabel·${spec.displayName}"
+        },
         bucket = spec.bucket,
+        instanceId = instanceId,
     )
 
     override val requiresInjection: Boolean = false
@@ -54,7 +63,7 @@ class PluginDataSource(
      * 不会把状态带到下一次采集。
      */
     private val pluginContext: HostPluginContext by lazy {
-        HostPluginContext(plugin.pluginId, appContext)
+        HostPluginContext(plugin.pluginId, appContext, instanceId)
     }
 
     /**
@@ -124,7 +133,13 @@ class PluginDataSource(
         // resolve 已保证每个 accepted 的 spec 就是本适配器声明的那个量纲，
         // 因此这里直接用 source.bucket（= spec.bucket）落库即可
         return resolved.accepted.map { (_, metric) ->
-            MetricRecord(source = source, date = date, value = metric.value)
+            MetricRecord(
+                source = source,
+                date = date,
+                value = metric.value,
+                // 指标写入必须带实例，否则两个账号的同名指标会互相覆盖
+                instanceId = instanceId,
+            )
         }
     }
 
@@ -134,6 +149,7 @@ class PluginDataSource(
                 source = source,
                 healthy = false,
                 message = "插件信任已撤销，已停止调度",
+                instanceId = instanceId,
             )
         }
 
@@ -141,7 +157,7 @@ class PluginDataSource(
         // 插件自己的 health 往往只看凭据在不在，会回 Healthy，
         // 于是「刚采失败」与「一切正常」在面板上长得一样——这是旧行为的老问题。
         lastFailure?.let { reason ->
-            return SourceHealth(source, healthy = false, message = reason)
+            return SourceHealth(source, healthy = false, message = reason, instanceId = instanceId)
         }
 
         return runCatching { plugin.plugin.health(pluginContext) }
@@ -163,20 +179,37 @@ class PluginDataSource(
             .getOrElse { AuthState.LoggedOut }
 
         return when (this) {
-            is PluginHealth.Broken -> SourceHealth(source, false, message = message)
+            is PluginHealth.Broken -> SourceHealth(
+                source,
+                false,
+                message = message,
+                instanceId = instanceId,
+            )
             is PluginHealth.Degraded -> SourceHealth(
                 source,
                 healthy = auth !is AuthState.LoggedOut,
                 message = message,
+                instanceId = instanceId,
             )
             PluginHealth.Healthy -> when (auth) {
-                is AuthState.LoggedIn -> SourceHealth(source, true, message = "已登录")
+                is AuthState.LoggedIn -> SourceHealth(
+                    source,
+                    true,
+                    message = "已登录",
+                    instanceId = instanceId,
+                )
                 is AuthState.Expired -> SourceHealth(
                     source,
                     healthy = true,
                     message = auth.message ?: "登录已过期，将在下次采集时自动续期",
+                    instanceId = instanceId,
                 )
-                AuthState.LoggedOut -> SourceHealth(source, false, message = "未登录，请先在插件页登录")
+                AuthState.LoggedOut -> SourceHealth(
+                    source,
+                    false,
+                    message = "未登录，请先在插件页登录",
+                    instanceId = instanceId,
+                )
             }
         }
     }

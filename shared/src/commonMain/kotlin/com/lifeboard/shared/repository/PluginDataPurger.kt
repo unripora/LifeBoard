@@ -44,6 +44,21 @@ class PluginDataPurger(
         step("删除查询痕迹") { pluginStore.deleteMetricQueriesByPlugin(pluginId) }
     }
 
+    /**
+     * 只清一个账号实例：凭据、指标、健康度、原始条目与查询痕迹。
+     *
+     * **不动插件私有目录**：目录当前是「一个插件一份」，按实例删会连带清掉
+     * 其他账号的文件。目录粒度在宿主改造（M2）后按实例分区，届时再补。
+     * 也不动 `metric_meta`：那份元数据是插件级的，多账号共用。
+     */
+    suspend fun purgeInstance(pluginId: String, instanceId: String) {
+        step("清除实例凭据") { pluginStore.deleteCredentialsByInstance(pluginId, instanceId) }
+        step("删除实例指标") { metricStore.deleteMetricsByPluginInstance(pluginId, instanceId) }
+        step("删除实例健康度") { metricStore.deleteSourceHealthByPluginInstance(pluginId, instanceId) }
+        step("删除实例原始条目") { pluginStore.deleteRawRecordsByInstance(pluginId, instanceId) }
+        step("删除实例查询痕迹") { pluginStore.deleteMetricQueriesByInstance(pluginId, instanceId) }
+    }
+
     private inline fun step(what: String, block: () -> Unit) {
         runCatching(block).onFailure {
             AppLogger.warn("清除插件数据时「$what」失败：${it.message ?: it::class.simpleName}")

@@ -37,6 +37,8 @@ CREATE TABLE `dashboard_card` (
     `configJson` TEXT,
     `enabled` INTEGER NOT NULL,
     `updatedAt` INTEGER NOT NULL,
+    -- 卡片绑定的插件账号实例；内置源与默认账号为空串
+    `instanceId` TEXT NOT NULL DEFAULT '',
     PRIMARY KEY(`cardId`),
     FOREIGN KEY(`tabId`) REFERENCES `dashboard_tab`(`tabId`) ON UPDATE NO ACTION ON DELETE CASCADE
 );

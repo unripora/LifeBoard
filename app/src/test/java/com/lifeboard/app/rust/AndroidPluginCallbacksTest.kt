@@ -66,25 +66,37 @@ class AndroidPluginCallbacksTest {
             pluginId: String,
             inputs: Map<String, String>,
             options: LoginOptions?,
+            instanceId: String,
         ): LoginResult = error("login failed")
 
-        override suspend fun logout(pluginId: String) = Unit
+        override suspend fun logout(pluginId: String, instanceId: String) = Unit
 
-        override suspend fun authState(pluginId: String): AuthState? = null
+        override suspend fun authState(pluginId: String, instanceId: String): AuthState? = null
 
-        override suspend fun detailUi(pluginId: String): PluginNode? = null
+        override suspend fun detailUi(pluginId: String, instanceId: String): PluginNode? = null
 
         override suspend fun onAction(
             pluginId: String,
             actionId: String,
             value: String?,
+            instanceId: String,
         ): ActionResult = error("action failed")
 
-        override suspend fun health(pluginId: String): PluginHealth = PluginHealth.Healthy
+        override suspend fun health(
+            pluginId: String,
+            instanceId: String,
+        ): PluginHealth = PluginHealth.Healthy
 
-        override suspend fun metricSeries(pluginId: String, days: Int): List<MetricSeries> = emptyList()
+        override suspend fun metricSeries(
+            pluginId: String,
+            days: Int,
+            instanceId: String,
+        ): List<MetricSeries> = emptyList()
 
-        override suspend fun collectNow(pluginId: String): CollectOutcome = CollectOutcome.NoData
+        override suspend fun collectNow(
+            pluginId: String,
+            instanceId: String,
+        ): CollectOutcome = CollectOutcome.NoData
     }
 
     private object CancellingInvoker : PluginInvoker {
@@ -92,25 +104,37 @@ class AndroidPluginCallbacksTest {
             pluginId: String,
             inputs: Map<String, String>,
             options: LoginOptions?,
+            instanceId: String,
         ): LoginResult = LoginResult.Failure("unused")
 
-        override suspend fun logout(pluginId: String) = Unit
+        override suspend fun logout(pluginId: String, instanceId: String) = Unit
 
-        override suspend fun authState(pluginId: String): AuthState? = null
+        override suspend fun authState(pluginId: String, instanceId: String): AuthState? = null
 
-        override suspend fun detailUi(pluginId: String): PluginNode? = null
+        override suspend fun detailUi(pluginId: String, instanceId: String): PluginNode? = null
 
         override suspend fun onAction(
             pluginId: String,
             actionId: String,
             value: String?,
+            instanceId: String,
         ): ActionResult = throw CancellationException("cancelled")
 
-        override suspend fun health(pluginId: String): PluginHealth = PluginHealth.Healthy
+        override suspend fun health(
+            pluginId: String,
+            instanceId: String,
+        ): PluginHealth = PluginHealth.Healthy
 
-        override suspend fun metricSeries(pluginId: String, days: Int): List<MetricSeries> = emptyList()
+        override suspend fun metricSeries(
+            pluginId: String,
+            days: Int,
+            instanceId: String,
+        ): List<MetricSeries> = emptyList()
 
-        override suspend fun collectNow(pluginId: String): CollectOutcome = CollectOutcome.NoData
+        override suspend fun collectNow(
+            pluginId: String,
+            instanceId: String,
+        ): CollectOutcome = CollectOutcome.NoData
     }
 
     private object ThrowingWeb : PluginWebBackend {

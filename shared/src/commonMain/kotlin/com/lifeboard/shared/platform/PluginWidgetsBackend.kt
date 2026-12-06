@@ -16,6 +16,10 @@ data class PluginWidgetEntry(
     val widgetId: String,
     val title: String,
     val size: WidgetSize,
+    /** 默认实例为空串 */
+    val instanceId: String = "",
+    /** 实例展示名；空表示默认账号 */
+    val instanceLabel: String = "",
 )
 
 /**
@@ -49,7 +53,7 @@ interface PluginWidgetsBackend {
      *
      * @return 插件缺失、未信任或已移除该 widget 时返回 null，由调用方显示降级文案
      */
-    suspend fun tree(pluginId: String, widgetId: String): PluginNode?
+    suspend fun tree(pluginId: String, widgetId: String, instanceId: String = ""): PluginNode?
 
     /**
      * 执行卡片里的一个交互。
@@ -57,7 +61,12 @@ interface PluginWidgetsBackend {
      * 与详情页走同一条 [com.lifeboard.shared.platform.PluginInvoker.onAction] 通道，
      * 不另开入口：动作的判定（触发器同步、刷新界面）在插件侧只应有一套语义。
      */
-    suspend fun action(pluginId: String, actionId: String, value: String?): ActionResult
+    suspend fun action(
+        pluginId: String,
+        actionId: String,
+        value: String?,
+        instanceId: String = "",
+    ): ActionResult
 
     /**
      * 把用户输入投给插件的会话源（M6，chat composer）。
@@ -65,5 +74,10 @@ interface PluginWidgetsBackend {
      * 与 [action] 的区别：动作是「一次插件调用」，会话输入投给常驻连接，插件在
      * 下一次推送里体现这条消息。未连接或源不支持写入时返回 `false`。
      */
-    suspend fun submitSession(pluginId: String, key: String, text: String): Boolean = false
+    suspend fun submitSession(
+        pluginId: String,
+        key: String,
+        text: String,
+        instanceId: String = "",
+    ): Boolean = false
 }

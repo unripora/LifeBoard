@@ -6,7 +6,9 @@
 use super::http_codec::host_allowed;
 use super::PluginRegistry;
 use crate::platform::files;
-use lifeboard_core::platform::plugin::{PluginWeb, PluginWebPage, PluginWebRequest, PluginWebResult};
+use lifeboard_core::platform::plugin::{
+    PluginScope, PluginWeb, PluginWebPage, PluginWebRequest, PluginWebResult,
+};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
@@ -17,8 +19,8 @@ const MAX_PAGE_BYTES: usize = 1_536 * 1024;
 /// 与 reqwest 默认策略相同的最大跳数
 const MAX_REDIRECTS: usize = 10;
 
-/// 按插件隔离的 Cookie 会话；网页入口与本地代理共用注册表里的同一份实例，
-/// 同一插件自动带 Cookie，不同插件互不可见；撤销信任、卸载与清数据时清除。
+/// 按插件实例隔离的 Cookie 会话；网页入口与本地代理共用注册表里的同一份实例，
+/// 同一实例自动带 Cookie，不同实例互不可见；撤销信任、卸载与清数据时清除。
 pub struct PluginCookieJars {
     inner: Mutex<HashMap<String, Arc<reqwest::cookie::Jar>>>,
 }
@@ -28,21 +30,30 @@ impl PluginCookieJars {
         Self { inner: Mutex::new(HashMap::new()) }
     }
 
-    /// 取（必要时创建）插件自己的 CookieJar。
-    pub fn jar(&self, plugin_id: &str) -> Arc<reqwest::cookie::Jar> {
+    /// 取（必要时创建）某个插件实例自己的 CookieJar。
+    pub fn jar(&self, scope: &PluginScope) -> Arc<reqwest::cookie::Jar> {
         let mut guard = self.inner.lock().unwrap_or_else(|error| error.into_inner());
         guard
-            .entry(plugin_id.to_string())
+            .entry(scope.key())
             .or_insert_with(|| Arc::new(reqwest::cookie::Jar::default()))
             .clone()
     }
 
-    /// 丢弃插件会话；之后的新请求从空 Cookie 开始。
-    pub fn clear(&self, plugin_id: &str) {
+    /// 丢弃某个实例的会话。
+    pub fn clear_scope(&self, scope: &PluginScope) {
         self.inner
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .remove(plugin_id);
+            .remove(&scope.key());
+    }
+
+    /// 丢弃该插件的全部实例会话；之后的新请求从空 Cookie 开始。
+    pub fn clear(&self, plugin_id: &str) {
+        let prefix = format!("{plugin_id}#");
+        self.inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .retain(|key, _| !key.starts_with(&prefix));
     }
 }
 
@@ -339,7 +350,8 @@ impl PluginWeb for DesktopWeb {
         None
     }
 
-    fn fetch(&self, plugin_id: &str, request: &PluginWebRequest) -> PluginWebResult {
+    fn fetch(&self, scope: &PluginScope, request: &PluginWebRequest) -> PluginWebResult {
+        let plugin_id = scope.plugin_id.as_str();
         let Some(entry) = self.registry.find_trusted(plugin_id) else {
             return failure("插件未信任或未加载");
         };
@@ -366,8 +378,8 @@ impl PluginWeb for DesktopWeb {
             .redirect(allowlist_redirect_policy(
                 entry.package.manifest.http_allowlist.clone(),
             ))
-            // 同一插件复用同一份 Cookie 会话；不同插件互不共享
-            .cookie_provider(self.registry.cookies().jar(plugin_id))
+            // 同一实例复用同一份 Cookie 会话；不同实例互不共享
+            .cookie_provider(self.registry.cookies().jar(scope))
             .build()
         {
             Ok(client) => client,

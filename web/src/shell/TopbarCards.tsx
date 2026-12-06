@@ -1,19 +1,14 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
-import {
-  DndContext,
-  PointerSensor,
-  closestCenter,
-  useSensor,
-  useSensors,
-  type DragEndEvent,
-} from '@dnd-kit/core'
-import { SortableContext, horizontalListSortingStrategy, useSortable } from '@dnd-kit/sortable'
 import { bridge } from '../bridge'
 import type { PluginHeaderCardDto } from '../bridge/types'
 import { Icon, isIconName } from '../components/Icon'
+import { disambiguateInstanceLabels } from '../instanceLabels'
 import { useSurface } from '../store/surface'
 import { ResourceHeaderCard } from './ResourceHeaderCard'
+import { TopbarEditDrawer } from './TopbarEditDrawer'
+import { TopbarGroup } from './TopbarGroup'
+import { TopbarPeek, type PeekEntry } from './TopbarPeek'
 import {
   MEMORY_ITEM_ID,
   SCORE_ITEM_ID,
@@ -29,12 +24,25 @@ import {
 /** 顶栏卡片刷新间隔；插件不应把它当实时数据 */
 const REFRESH_MS = 5 * 60 * 1000
 
+type RenderEntry =
+  | { key: string; item: TopbarItem }
+  | {
+      key: string
+      group: { pluginId: string; title: string; icon: string; cards: PluginHeaderCardDto[] }
+    }
+
+/** 有动作的卡片继续留在顶栏一键触发，不参与聚合 */
+function isActionCard(card: PluginHeaderCardDto): boolean {
+  return Boolean(card.actionId || card.launch)
+}
+
 /**
  * 桌面顶栏卡片区。
  *
  * 由三类来源组成：宿主内置内存卡、兜底「今日得分」、插件 `headerUi` 卡片。
- * 点「编辑」进入编辑态：拖动把手排序、图钉固定、眼睛隐藏，布局写入
- * `web.topbar.layout`。非编辑态卡片各自响应点击。
+ * 点「编辑」打开纵向抽屉：拖动排序、图钉固定、眼睛隐藏，布局写入
+ * `web.topbar.layout`，顶栏实时跟着变化。同插件的纯展示卡片合并成一个聚合入口，
+ * 操作型卡片仍留在顶栏一键触发。
  */
 export function TopbarCards() {
   const navigate = useNavigate()
@@ -44,8 +52,25 @@ export function TopbarCards() {
   const [busy, setBusy] = useState<string | null>(null)
   const [layout, setLayout] = useState<TopbarItem[] | null>(null)
   const [editing, setEditing] = useState(false)
+  // 右键卡片后的快速查看浮层：记录插件与鼠标位置
+  const [peek, setPeek] = useState<{ pluginId: string; x: number; y: number } | null>(null)
+  const scrollerRef = useRef<HTMLDivElement>(null)
 
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }))
+  // 横向滚动的顶栏看不到滚动条，Windows 纵向滚轮又不会自动转横向
+  useEffect(() => {
+    const element = scrollerRef.current
+    if (!element) return
+    const onWheel = (event: WheelEvent) => {
+      if (event.deltaY === 0) return
+      if (element.scrollWidth <= element.clientWidth) return
+      // 触控板的横向手势交给浏览器原生处理
+      if (Math.abs(event.deltaX) > Math.abs(event.deltaY)) return
+      event.preventDefault()
+      element.scrollLeft += event.deltaY
+    }
+    element.addEventListener('wheel', onWheel, { passive: false })
+    return () => element.removeEventListener('wheel', onWheel)
+  }, [])
 
   const refreshScore = useCallback(async () => {
     try {
@@ -96,7 +121,7 @@ export function TopbarCards() {
   const ids = useMemo(() => {
     const list = [MEMORY_ITEM_ID]
     if (showScore) list.push(SCORE_ITEM_ID)
-    for (const card of cards) list.push(pluginItemId(card.pluginId, card.cardId))
+    for (const card of cards) list.push(pluginItemId(card.pluginId, card.cardId, card.instanceId))
     return list
   }, [cards, showScore])
 
@@ -105,36 +130,127 @@ export function TopbarCards() {
     [layout, ids],
   )
 
-  const ordered = useMemo(() => {
-    const shown = items.filter((item) => editing || !item.hidden)
-    return orderTopbarItems(shown)
-  }, [items, editing])
+  const visibleOrdered = useMemo(
+    () => orderTopbarItems(items.filter((item) => !item.hidden)),
+    [items],
+  )
 
   const cardById = useMemo(() => {
     const map = new Map<string, PluginHeaderCardDto>()
-    for (const card of cards) map.set(pluginItemId(card.pluginId, card.cardId), card)
+    for (const card of cards) {
+      map.set(pluginItemId(card.pluginId, card.cardId, card.instanceId), card)
+    }
     return map
   }, [cards])
+
+  /**
+   * 卡片展示标题：插件有多个账号时才拼上「插件名·账号名」，
+   * 单账号维持插件自己给的标题，避免顶栏每个卡片都多一截噪音。
+   */
+  const titleById = useMemo(() => {
+    const map = new Map<string, string>()
+    const byPlugin = new Map<string, PluginHeaderCardDto[]>()
+    for (const card of cards) {
+      const list = byPlugin.get(card.pluginId) ?? []
+      list.push(card)
+      byPlugin.set(card.pluginId, list)
+    }
+    for (const list of byPlugin.values()) {
+      // 先按实例去重再算标签：同一账号有多张卡时不应被当成重名账号追加序号
+      const instanceIds = [...new Set(list.map((card) => card.instanceId ?? ''))]
+      const multiAccount = instanceIds.length > 1
+      const labels = disambiguateInstanceLabels(
+        instanceIds.map(
+          (instanceId) =>
+            list.find((card) => (card.instanceId ?? '') === instanceId)?.instanceLabel ||
+            '默认账号',
+        ),
+      )
+      const labelByInstance = new Map(instanceIds.map((id, index) => [id, labels[index]]))
+      for (const card of list) {
+        const id = pluginItemId(card.pluginId, card.cardId, card.instanceId)
+        map.set(
+          id,
+          multiAccount
+            ? `${card.pluginName || card.title}·${labelByInstance.get(card.instanceId ?? '')}`
+            : card.title,
+        )
+      }
+    }
+    return map
+  }, [cards])
+
+  /**
+   * 把同插件的纯展示卡片合并成一个入口；固定卡与操作型卡永远单列。
+   * 编辑抽屉只改布局，不改变这里的聚合结果。
+   */
+  const renderEntries = useMemo<RenderEntry[]>(() => {
+    const displayByPlugin = new Map<string, PluginHeaderCardDto[]>()
+    for (const item of visibleOrdered) {
+      const card = cardById.get(item.id)
+      if (!card || item.pinned || isActionCard(card)) continue
+      const list = displayByPlugin.get(card.pluginId) ?? []
+      list.push(card)
+      displayByPlugin.set(card.pluginId, list)
+    }
+    const entries: RenderEntry[] = []
+    const grouped = new Set<string>()
+    for (const item of visibleOrdered) {
+      const card = cardById.get(item.id)
+      const displayable = card && !item.pinned && !isActionCard(card)
+      // 只有一张展示卡时不聚合：否则纯查看也要多点一次
+      if (!card || !displayable || (displayByPlugin.get(card.pluginId)?.length ?? 0) < 2) {
+        entries.push({ key: item.id, item })
+        continue
+      }
+      if (grouped.has(card.pluginId)) continue
+      grouped.add(card.pluginId)
+      entries.push({
+        key: `group:${card.pluginId}`,
+        group: {
+          pluginId: card.pluginId,
+          title: card.pluginName || card.title,
+          icon: card.icon,
+          cards: displayByPlugin.get(card.pluginId) ?? [],
+        },
+      })
+    }
+    return entries
+  }, [visibleOrdered, cardById])
+
+  // 右键查看：该插件的全部卡片，包含顶栏里已隐藏的
+  const peekEntries = useMemo<PeekEntry[]>(() => {
+    if (!peek) return []
+    const entries: PeekEntry[] = []
+    for (const item of orderTopbarItems(items)) {
+      const card = cardById.get(item.id)
+      if (!card || card.pluginId !== peek.pluginId) continue
+      entries.push({ card, hidden: item.hidden })
+    }
+    return entries
+  }, [peek, items, cardById])
 
   function commit(next: TopbarItem[]) {
     setLayout(next)
     void saveTopbarLayout(next)
   }
 
+  function openPeek(pluginId: string, x: number, y: number) {
+    if (editing) return
+    setPeek({ pluginId, x, y })
+  }
+
   function move(fromId: string, toId: string) {
-    const from = items.findIndex((item) => item.id === fromId)
-    const to = items.findIndex((item) => item.id === toId)
+    // 按顶栏实际显示的顺序移动，避免固定项置顶后索引错位
+    const current = orderTopbarItems(items)
+    const from = current.findIndex((item) => item.id === fromId)
+    const to = current.findIndex((item) => item.id === toId)
     // 固定项不参与拖动，也不允许把别的卡插到固定项之前
-    if (from < 0 || to < 0 || from === to || items[to]?.pinned) return
-    const next = [...items]
+    if (from < 0 || to < 0 || from === to || current[to]?.pinned) return
+    const next = [...current]
     const [moved] = next.splice(from, 1)
     next.splice(to, 0, moved)
     commit(next)
-  }
-
-  function handleDragEnd(event: DragEndEvent) {
-    const from = String(event.active.id)
-    if (event.over) move(from, String(event.over.id))
   }
 
   function togglePin(id: string) {
@@ -153,10 +269,11 @@ export function TopbarCards() {
 
   async function activatePlugin(card: PluginHeaderCardDto) {
     if (editing) return
+    const itemId = pluginItemId(card.pluginId, card.cardId, card.instanceId)
     // 宿主级入口优先：launch 由宿主直接处理，不回传插件的 onAction
     if (card.launch === 'surface') {
       if (busy) return
-      setBusy(card.cardId)
+      setBusy(itemId)
       try {
         // 先经桥落到宿主（授权/后端任务登记都在这里），成功后再进前台
         await bridge.call('surface.enter', { pluginId: card.pluginId })
@@ -172,14 +289,19 @@ export function TopbarCards() {
       return
     }
     if (!card.actionId) {
-      navigate(`/plugins/${card.pluginId}`)
+      navigate(
+        card.instanceId
+          ? `/plugins/${card.pluginId}?instance=${encodeURIComponent(card.instanceId)}`
+          : `/plugins/${card.pluginId}`,
+      )
       return
     }
     if (busy) return
-    setBusy(card.cardId)
+    setBusy(itemId)
     try {
       await bridge.call('plugin.action', {
         pluginId: card.pluginId,
+        instanceId: card.instanceId,
         actionId: card.actionId,
         value: card.actionValue ?? undefined,
       })
@@ -211,6 +333,7 @@ export function TopbarCards() {
     }
     const card = cardById.get(item.id)
     if (!card) return null
+    const displayTitle = titleById.get(item.id) ?? card.title
     const toneClass =
       card.tone === 'PRIMARY' || card.tone === 'WARNING' || card.tone === 'ERROR'
         ? ` lb-topbar-card-${card.tone.toLowerCase()}`
@@ -220,9 +343,13 @@ export function TopbarCards() {
         type="button"
         className={`lb-topbar-card${toneClass}`}
         onClick={() => void activatePlugin(card)}
-        disabled={editing || busy === card.cardId}
-        title={card.title}
-        aria-label={`${card.title} ${card.value}${card.caption ?? ''}`}
+        onContextMenu={(event) => {
+          event.preventDefault()
+          openPeek(card.pluginId, event.clientX, event.clientY)
+        }}
+        disabled={editing || busy === item.id}
+        title={displayTitle}
+        aria-label={`${displayTitle} ${card.value}${card.caption ?? ''}`}
       >
         <Icon
           name={isIconName(card.icon) ? card.icon : 'dot'}
@@ -235,52 +362,61 @@ export function TopbarCards() {
     )
   }
 
-  function renderSlot(item: TopbarItem) {
-    const body = renderCard(item)
-    if (!editing) return body
-    return (
-      <EditableSlot
-        key={item.id}
-        id={item.id}
-        pinned={item.pinned}
-        hidden={item.hidden}
-        onPin={() => togglePin(item.id)}
-        onHide={() => toggleHidden(item.id)}
-      >
-        {body}
-      </EditableSlot>
-    )
-  }
-
   return (
-    <div className={`lb-topbar-cards${editing ? ' lb-topbar-cards-editing' : ''}`} aria-label="顶栏卡片">
-      {editing ? (
-        <DndContext
-          sensors={sensors}
-          collisionDetection={closestCenter}
-          onDragEnd={handleDragEnd}
-        >
-          <SortableContext
-            items={ordered.map((item) => item.id)}
-            strategy={horizontalListSortingStrategy}
-          >
-            {ordered.map((item) => renderSlot(item))}
-          </SortableContext>
-        </DndContext>
-      ) : (
-        ordered.map((item) => <FragmentSlot key={item.id}>{renderCard(item)}</FragmentSlot>)
-      )}
+    <div className="lb-topbar-cardbar">
+      <div ref={scrollerRef} className="lb-topbar-cards" aria-label="顶栏卡片">
+      {renderEntries.map((entry) =>
+        'group' in entry ? (
+            <TopbarGroup
+              key={entry.key}
+              title={entry.group.title}
+              icon={entry.group.icon}
+              cards={entry.group.cards}
+              interactive={!editing}
+              onContextMenu={(event) => openPeek(entry.group.pluginId, event.clientX, event.clientY)}
+              onActivate={activatePlugin}
+            />
+          ) : (
+            <FragmentSlot key={entry.key}>{renderCard(entry.item)}</FragmentSlot>
+          ),
+        )}
+      </div>
 
       {loaded && (
         <button
           type="button"
+          data-topbar-edit=""
           className={`lb-topbar-edit${editing ? ' lb-topbar-edit-active' : ''}`}
-          onClick={() => setEditing((value) => !value)}
+          onClick={() => {
+            setPeek(null)
+            setEditing((value) => !value)
+          }}
           title={editing ? '完成编辑' : '编辑顶栏卡片'}
           aria-label={editing ? '完成编辑' : '编辑顶栏卡片'}
         >
           <Icon name={editing ? 'check' : 'settings'} size={14} />
         </button>
+      )}
+      {editing && (
+        <TopbarEditDrawer
+          items={items}
+          cardById={cardById}
+          score={score}
+          onMove={move}
+          onPin={togglePin}
+          onHide={toggleHidden}
+          onClose={() => setEditing(false)}
+        />
+      )}
+      {peek && peekEntries.length > 0 && (
+        <TopbarPeek
+          title={peekEntries[0].card.pluginName || peekEntries[0].card.title || '插件'}
+          x={peek.x}
+          y={peek.y}
+          entries={peekEntries}
+          onActivate={activatePlugin}
+          onClose={() => setPeek(null)}
+        />
       )}
     </div>
   )
@@ -289,76 +425,4 @@ export function TopbarCards() {
 /** 非编辑态需要一个稳定的节点包裹，保持 flex 布局一致 */
 function FragmentSlot({ children }: { children: ReactNode }) {
   return <>{children}</>
-}
-
-/** 编辑态单卡：拖动把手 + 卡片本体 + 固定/隐藏开关 */
-function EditableSlot({
-  id,
-  pinned,
-  hidden,
-  onPin,
-  onHide,
-  children,
-}: {
-  id: string
-  pinned: boolean
-  hidden: boolean
-  onPin: () => void
-  onHide: () => void
-  children: ReactNode
-}) {
-  const {
-    attributes,
-    listeners,
-    setNodeRef,
-    setActivatorNodeRef,
-    transform,
-    transition,
-    isDragging,
-  } = useSortable({ id, disabled: pinned })
-
-  return (
-    <div
-      ref={setNodeRef}
-      className={`lb-topbar-slot${isDragging ? ' lb-topbar-slot-dragging' : ''}${
-        hidden ? ' lb-topbar-slot-hidden' : ''
-      }`}
-      style={{
-        transform: transform ? `translate3d(${transform.x}px, 0, 0)` : undefined,
-        transition: transition ?? undefined,
-      }}
-    >
-      <button
-        ref={setActivatorNodeRef}
-        type="button"
-        className="lb-topbar-grip"
-        disabled={pinned}
-        title={pinned ? '已固定，不参与拖动' : '拖动排序'}
-        aria-label="拖动排序"
-        {...attributes}
-        {...listeners}
-      >
-        ⠿
-      </button>
-      {children}
-      <button
-        type="button"
-        className={`lb-topbar-tool${pinned ? ' lb-topbar-tool-active' : ''}`}
-        onClick={onPin}
-        title={pinned ? '取消固定' : '固定到最前'}
-        aria-label={pinned ? '取消固定' : '固定到最前'}
-      >
-        <Icon name="bookmark" size={13} />
-      </button>
-      <button
-        type="button"
-        className="lb-topbar-tool"
-        onClick={onHide}
-        title={hidden ? '显示' : '隐藏'}
-        aria-label={hidden ? '显示' : '隐藏'}
-      >
-        <Icon name="eye" size={13} />
-      </button>
-    </div>
-  )
 }

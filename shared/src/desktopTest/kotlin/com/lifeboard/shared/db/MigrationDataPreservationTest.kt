@@ -3,6 +3,7 @@ package com.lifeboard.shared.db
 import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.db.SqlDriver
 import java.io.File
+import java.time.LocalDate
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -155,6 +156,156 @@ class MigrationDataPreservationTest {
         }
 
         assertEquals(latest, driver.longValue("PRAGMA user_version"))
+    }
+
+    @Test
+    fun 从v21迁到v22时行保留且归入默认实例() {
+        val driver = rawDriver()
+        createV5Schema(driver)
+        driver.writeUserVersion(5)
+
+        LifeBoardDb.Schema.migrate(driver, 5L, 21L).value
+        driver.writeUserVersion(21)
+
+        // 造「多账号改造前」的四类数据：都不带 instanceId 列
+        driver.execute(
+            null,
+            "INSERT INTO metric (sourceType, date, bucket, value, updatedAt) " +
+                "VALUES ('PLUGIN_p:steps', '2026-11-01', 'COUNT', 100, 0)",
+            0,
+        )
+        driver.execute(
+            null,
+            "INSERT INTO source_health (sourceType, healthy, lastSuccessAt, message) " +
+                "VALUES ('PLUGIN_p:steps', 1, 123, '正常')",
+            0,
+        )
+        driver.execute(
+            null,
+            "INSERT INTO plugin_credential (pluginId, slot, cipherText, updatedAt) " +
+                "VALUES ('p', 'token', 'cipher', 0)",
+            0,
+        )
+        // 第二个插件：默认实例的 instanceId 都是 ''，用来钉住「按插件分别回填」
+        driver.execute(
+            null,
+            "INSERT INTO plugin_credential (pluginId, slot, cipherText, updatedAt) " +
+                "VALUES ('p2', 'token', 'cipher2', 0)",
+            0,
+        )
+        driver.execute(
+            null,
+            "INSERT INTO plugin_metric_query (pluginId, date, metricKey) " +
+                "VALUES ('p', '2026-11-01', 'steps')",
+            0,
+        )
+        driver.execute(
+            null,
+            "INSERT INTO plugin_raw_record " +
+                "(pluginId, date, metricKey, timestamp, value, detail, seq) " +
+                "VALUES ('p', '2026-11-01', 'steps', 1, 100, '', 0)",
+            0,
+        )
+
+        LifeBoardDb.Schema.migrate(driver, 21L, 22L).value
+        driver.writeUserVersion(22)
+
+        // 重建主键的表：行数不变，且全部落到默认实例
+        mapOf(
+            "metric" to 1L,
+            "source_health" to 1L,
+            "plugin_credential" to 2L,
+            "plugin_metric_query" to 1L,
+            "plugin_raw_record" to 1L,
+        ).forEach { (table, expected) ->
+            assertEquals(
+                expected,
+                driver.longValue("SELECT count(*) FROM `$table`"),
+                "$table 迁移后行数变了",
+            )
+            assertEquals(
+                expected,
+                driver.longValue("SELECT count(*) FROM `$table` WHERE instanceId = ''"),
+                "$table 的历史行必须归入默认实例",
+            )
+        }
+
+        // 值本身不能被重建过程改掉
+        assertEquals("100.0", driver.stringValue("SELECT value FROM metric"), "老指标值被改了")
+        assertEquals(
+            listOf<Any?>("PLUGIN_p:steps", 1L, 123L, "正常", ""),
+            driver.row(
+                "SELECT sourceType, healthy, lastSuccessAt, message, instanceId FROM source_health",
+            ),
+            "健康度原值必须保留，instanceId 补空串",
+        )
+        assertEquals(
+            listOf<Any?>("p", "token", 0L, ""),
+            driver.row(
+                "SELECT pluginId, slot, updatedAt, instanceId FROM plugin_credential " +
+                    "WHERE pluginId = 'p'",
+            ),
+            "凭据原值必须保留，instanceId 补空串",
+        )
+
+        // 默认实例从凭据表回填：每个登录过的插件各一条，标签为「默认账号」
+        assertEquals(
+            listOf("p", "p2"),
+            driver.stringColumn("SELECT pluginId FROM plugin_instance ORDER BY pluginId"),
+            "升级前登录过的每个插件都必须自动补一条默认实例",
+        )
+        assertEquals(
+            listOf("默认账号"),
+            driver.stringColumn("SELECT DISTINCT label FROM plugin_instance"),
+        )
+    }
+
+    @Test
+    fun 大表从v21迁到v22时行数不变且值不串() {
+        val driver = rawDriver()
+        createV5Schema(driver)
+        driver.writeUserVersion(5)
+
+        LifeBoardDb.Schema.migrate(driver, 5L, 21L).value
+        driver.writeUserVersion(21)
+
+        // 真实用户可能积累成千上万条指标；用 2000 条连续日期把「重建主键」压一遍。
+        // 单条多行 INSERT，避免逐行提交把测试拖成分钟级。
+        val total = 2_000
+        val start = LocalDate.of(2020, 1, 1)
+        val values = (0 until total).joinToString(",") { index ->
+            "('PLUGIN_big:steps', '${start.plusDays(index.toLong())}', 'COUNT', $index, 0)"
+        }
+        driver.execute(
+            null,
+            "INSERT INTO metric (sourceType, date, bucket, value, updatedAt) VALUES $values",
+            0,
+        )
+
+        LifeBoardDb.Schema.migrate(driver, 21L, 22L).value
+        driver.writeUserVersion(22)
+
+        assertEquals(
+            total.toLong(),
+            driver.longValue("SELECT count(*) FROM metric"),
+            "大表迁移后行数变了",
+        )
+        assertEquals(
+            0L,
+            driver.longValue("SELECT count(*) FROM metric WHERE instanceId <> ''"),
+            "历史行必须全部归入默认实例",
+        )
+        assertEquals(
+            "0.0",
+            driver.stringValue("SELECT value FROM metric WHERE date = '2020-01-01'"),
+        )
+        assertEquals(
+            "${total - 1}.0",
+            driver.stringValue(
+                "SELECT value FROM metric WHERE date = '${start.plusDays(total - 1L)}'",
+            ),
+            "首尾值都必须原样保留",
+        )
     }
 
     @Test

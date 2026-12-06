@@ -27,7 +27,9 @@ pub mod ws;
 
 use crate::platform::files;
 use lifeboard_core::db::Db;
-use lifeboard_core::platform::plugin::{PendingPlugin, PluginInvoker, PluginSummary};
+use lifeboard_core::platform::plugin::{
+    PendingPlugin, PluginInstanceInfo, PluginInvoker, PluginScope, PluginSummary,
+};
 use lifeboard_core::platform::{SecretCodec, SettingsStore};
 use lifeboard_core::plugins::lifecycle::PluginRuntimePolicy;
 use lifeboard_core::plugins::package::{MetricSpec, PluginPackage};
@@ -222,11 +224,12 @@ impl PluginRegistry {
             .find(|item| item.plugin_id == plugin_id && item.trusted)
     }
 
-    /// 取（必要时创建）插件运行时。
+    /// 取（必要时创建）某个插件实例的运行时。
     ///
-    /// 命中缓存也要重新校验信任：撤销/停用之外的路径（如重扫后信任变化）
-    /// 不一定都会先 `drop_worker`，不能让已停用的插件继续被调用。
-    pub fn worker_for(&self, plugin_id: &str) -> Result<Arc<RuntimeWorker>, String> {
+    /// 运行槽位按 [`PluginScope`] 分区：同一插件包的两个账号实例各有一条
+    /// JS 线程与一份上下文，互不串数据。命中缓存也要重新校验信任。
+    pub fn worker_for(&self, scope: &PluginScope) -> Result<Arc<RuntimeWorker>, String> {
+        let plugin_id = scope.plugin_id.as_str();
         let entry = self
             .find(plugin_id)
             .ok_or_else(|| format!("插件 {plugin_id} 未加载"))?;
@@ -234,11 +237,12 @@ impl PluginRegistry {
             self.drop_worker(plugin_id);
             return Err(format!("插件 {plugin_id} 已停止使用"));
         }
+        let worker_key = scope.key();
         if let Some(existing) = self
             .workers
             .lock()
             .ok()
-            .and_then(|guard| guard.get(plugin_id).cloned())
+            .and_then(|guard| guard.get(&worker_key).cloned())
         {
             return Ok(existing);
         }
@@ -250,7 +254,7 @@ impl PluginRegistry {
         let backend = Box::new(context::HostContext::new(
             self.db.clone(),
             self.secret.clone(),
-            plugin_id.to_string(),
+            scope.clone(),
             collect_date.clone(),
             ws_hub.clone(),
             self.sessions.clone(),
@@ -273,20 +277,40 @@ impl PluginRegistry {
         )?;
 
         let mut guard = self.workers.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(existing) = guard.get(plugin_id).cloned() {
+        if let Some(existing) = guard.get(&worker_key).cloned() {
             return Ok(existing);
         }
-        guard.insert(plugin_id.to_string(), worker.clone());
+        guard.insert(worker_key, worker.clone());
         Ok(worker)
     }
 
-    pub fn drop_worker(&self, plugin_id: &str) {
+    /// 停掉某个插件实例的运行时。
+    pub fn drop_scope_worker(&self, scope: &PluginScope) {
         let worker = self
             .workers
             .lock()
             .ok()
-            .and_then(|mut guard| guard.remove(plugin_id));
+            .and_then(|mut guard| guard.remove(&scope.key()));
         if let Some(worker) = worker {
+            worker.shutdown();
+        }
+    }
+
+    /// 停掉该插件的全部实例运行时（撤销信任、卸载、清数据时用）。
+    pub fn drop_worker(&self, plugin_id: &str) {
+        let workers: Vec<Arc<RuntimeWorker>> = self
+            .workers
+            .lock()
+            .map(|mut guard| {
+                let keys: Vec<String> = guard
+                    .keys()
+                    .filter(|key| key.split('#').next() == Some(plugin_id))
+                    .cloned()
+                    .collect();
+                keys.into_iter().filter_map(|key| guard.remove(&key)).collect()
+            })
+            .unwrap_or_default();
+        for worker in workers {
             worker.shutdown();
         }
     }
@@ -305,6 +329,64 @@ impl PluginRegistry {
     /// 插件私有数据目录。
     pub fn data_dir(&self, plugin_id: &str) -> Result<PathBuf, String> {
         files::plugin_data_dir(plugin_id)
+    }
+
+    /// 该插件活着的账号实例；默认实例始终在第一位。
+    ///
+    /// 数据库里没有默认行时也会兜底补一个——升级前的老数据只有默认实例，
+    /// 不能因为缺少 `plugin_instance` 行就漏掉采集。
+    pub fn instances(&self, plugin_id: &str) -> Vec<PluginInstanceInfo> {
+        let mut list = self
+            .db
+            .with_writer(|conn| {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT instanceId, label FROM plugin_instance \
+                         WHERE pluginId = ? AND deletedAt IS NULL \
+                         ORDER BY createdAt ASC, instanceId ASC",
+                    )
+                    .map_err(|error| error.to_string())?;
+                let rows = stmt
+                    .query_map([plugin_id], |row| {
+                        Ok(PluginInstanceInfo {
+                            instance_id: row.get(0)?,
+                            label: row.get(1)?,
+                        })
+                    })
+                    .map_err(|error| error.to_string())?;
+                rows.collect::<Result<Vec<_>, _>>()
+                    .map_err(|error| error.to_string())
+            })
+            .unwrap_or_default();
+        if list.is_empty() {
+            list.push(PluginInstanceInfo {
+                instance_id: String::new(),
+                label: "默认账号".to_string(),
+            });
+        } else if !list.iter().any(|item| item.instance_id.is_empty()) {
+            list.insert(
+                0,
+                PluginInstanceInfo {
+                    instance_id: String::new(),
+                    label: "默认账号".to_string(),
+                },
+            );
+        }
+        list
+    }
+
+    /// 新建账号实例；先保证默认实例落库，避免「只有新账号、默认账号凭空消失」。
+    pub fn create_instance(&self, plugin_id: &str, label: &str) -> Option<PluginInstanceInfo> {
+        lifeboard_core::services::plugin_instances::create(&self.db, plugin_id, label)
+    }
+
+    pub fn rename_instance(&self, plugin_id: &str, instance_id: &str, label: &str) -> bool {
+        lifeboard_core::services::plugin_instances::rename(&self.db, plugin_id, instance_id, label)
+    }
+
+    /// 软删实例；默认实例不允许删除（它承载升级前的历史数据）。
+    pub fn delete_instance(&self, plugin_id: &str, instance_id: &str) -> bool {
+        lifeboard_core::services::plugin_instances::delete(&self.db, plugin_id, instance_id)
     }
 }
 

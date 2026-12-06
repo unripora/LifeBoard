@@ -21,6 +21,7 @@ object PluginRawGrouping {
      *   注意要同时看条目表和指标查询表：[getMetricQueries] 里可能记录着一个
      *   从来没返回过数据的指标，它条目表里一行都没有，只按条目算会把它排除在外。
      * @param specs 插件当前声明的指标，键为 metricKey。插件已被卸载时传空
+     * @param instanceId 账号实例；默认空串即升级前的默认账号
      */
     suspend fun read(
         store: PluginStore,
@@ -28,18 +29,19 @@ object PluginRawGrouping {
         from: String?,
         to: String,
         specs: Map<String, MetricSpec>,
+        instanceId: String = "",
     ): PluginRawPage {
         if (from == null) {
             // 一个日期都没有：这个插件从没上报过，也没有查询痕迹
             return PluginRawPage()
         }
 
-        val rows = store.getRawRecords(pluginId, from, to)
+        val rows = store.getRawRecords(pluginId, from, to, instanceId)
         // 这段时间内被查询过的指标：即使一条条目都没有（接口返回 0 条），
         // 也要出现在列表里并标注「暂无」，否则用户会以为插件漏采了这个指标
-        val queried = store.getMetricQueries(pluginId, from, to)
-        val earliest = store.earliestRawRecordDate(pluginId)
-        val latest = store.latestRawRecordDate(pluginId)
+        val queried = store.getMetricQueries(pluginId, from, to, instanceId)
+        val earliest = store.earliestRawRecordDate(pluginId, instanceId)
+        val latest = store.latestRawRecordDate(pluginId, instanceId)
 
         return PluginRawPage(
             groups = rows.groupToGroups(specs, queried),
@@ -53,9 +55,13 @@ object PluginRawGrouping {
      * 不能只按条目表的最早日期算：查过但从来没数据的指标在条目表里没有任何行，
      * 按条目算会让「全部」这一段永远看不到它。
      */
-    suspend fun earliestDate(store: PluginStore, pluginId: String): String? = listOfNotNull(
-        store.earliestRawRecordDate(pluginId),
-        store.earliestMetricQueryDate(pluginId),
+    suspend fun earliestDate(
+        store: PluginStore,
+        pluginId: String,
+        instanceId: String = "",
+    ): String? = listOfNotNull(
+        store.earliestRawRecordDate(pluginId, instanceId),
+        store.earliestMetricQueryDate(pluginId, instanceId),
     ).minOrNull()
 
     /**

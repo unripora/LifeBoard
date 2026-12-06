@@ -3,6 +3,7 @@ package com.lifeboard.shared.db
 import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.db.SqlDriver
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import java.io.File
 
 /**
  * 桌面侧驱动实现。
@@ -42,6 +43,7 @@ actual class DatabaseDriverFactory(
                 // 11.sqm 里有「重建 dashboard_card」的步骤，重复执行虽然有
                 // IF NOT EXISTS 兜底不至于崩，但等于每次启动都在搬数据。
                 current < target -> {
+                    backupBeforeMigration(path, current)
                     LifeBoardDb.Schema.migrate(driver, current, target).value
                     driver.writeUserVersion(target)
                 }
@@ -61,4 +63,26 @@ internal fun SqlDriver.readUserVersion(): Long =
 
 internal fun SqlDriver.writeUserVersion(version: Long) {
     execute(null, "PRAGMA user_version = $version", 0)
+}
+
+/**
+ * 迁移前把数据库文件复制一份。
+ *
+ * 迁移里有「建新表 → 复制 → 删旧表」的重建步骤，中途失败或进程被杀时
+ * 数据库可能停在半截状态；单靠事务链并不能覆盖所有平台的驱动实现。
+ * 这里在真正跑迁移前留一份原文件，失败时可人工回滚。
+ *
+ * 只在备份不存在时创建：迁移失败后重试会覆盖成「已半迁移」的状态，
+ * 保留最早的那份才是安全的。WAL/SHM 一起复制，否则可能丢掉尚未 checkpoint 的写入。
+ */
+private fun backupBeforeMigration(path: String, fromVersion: Long) {
+    val db = File(path)
+    if (!db.exists()) return
+    val target = File(db.parentFile, "${db.name}.pre-migration-v$fromVersion.bak")
+    if (target.exists()) return
+    db.copyTo(target, overwrite = false)
+    for (suffix in listOf("-wal", "-shm")) {
+        val sidecar = File("$path$suffix")
+        if (sidecar.exists()) sidecar.copyTo(File("${target.path}$suffix"), overwrite = true)
+    }
 }

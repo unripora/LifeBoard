@@ -45,8 +45,14 @@ class SqldelightMetricStore(
     override suspend fun getMetricsByDate(date: String): List<MetricRecord> =
         q.selectMetricsByDate(date).executeAsList().map { it.toModel(lookup, metaLookup) }
 
-    override suspend fun getMetric(sourceKey: String, date: String, bucket: String): MetricRecord? =
-        q.selectMetric(sourceKey, date, bucket).executeAsOneOrNull()?.toModel(lookup, metaLookup)
+    override suspend fun getMetric(
+        sourceKey: String,
+        date: String,
+        bucket: String,
+        instanceId: String,
+    ): MetricRecord? =
+        q.selectMetric(sourceKey, instanceId, date, bucket).executeAsOneOrNull()
+            ?.toModel(lookup, metaLookup)
 
     override suspend fun getMetricsInRange(from: String, to: String): List<MetricRecord> =
         q.selectMetricsInRange(from, to).executeAsList().map { it.toModel(lookup, metaLookup) }
@@ -56,8 +62,9 @@ class SqldelightMetricStore(
         bucket: String,
         from: String,
         to: String,
+        instanceId: String,
     ): List<MetricRecord> =
-        q.selectSourceRange(sourceKey, bucket, from, to).executeAsList()
+        q.selectSourceRange(sourceKey, instanceId, bucket, from, to).executeAsList()
             .map { it.toModel(lookup, metaLookup) }
 
     override suspend fun latestDateWithBucket(
@@ -65,7 +72,8 @@ class SqldelightMetricStore(
         bucket: String,
         from: String,
         today: String,
-    ): String? = q.latestDateWithBucket(sourceKey, bucket, from, today)
+        instanceId: String,
+    ): String? = q.latestDateWithBucket(sourceKey, instanceId, bucket, from, today)
         .executeAsOne()
         .latestDate
 
@@ -76,25 +84,48 @@ class SqldelightMetricStore(
             date = metric.date,
             bucket = metric.source.bucket.name,
             value_ = metric.value,
+            instanceId = metric.instanceId,
         )
     }
 
-    override suspend fun incrementMetric(sourceKey: String, date: String, bucket: String, delta: Double) {
+    override suspend fun incrementMetric(
+        sourceKey: String,
+        date: String,
+        bucket: String,
+        delta: Double,
+        instanceId: String,
+    ) {
         // 累加交给 SQL，且两步放进同一事务：方言是 sqlite 3.18，没有 UPSERT 语法
         q.transaction {
-            q.insertMetricIfAbsent(sourceType = sourceKey, date = date, bucket = bucket)
-            q.incrementMetricValue(value_ = delta, sourceType = sourceKey, date = date, bucket = bucket)
+            q.insertMetricIfAbsent(
+                sourceType = sourceKey,
+                date = date,
+                bucket = bucket,
+                instanceId = instanceId,
+            )
+            q.incrementMetricValue(
+                value_ = delta,
+                sourceType = sourceKey,
+                instanceId = instanceId,
+                date = date,
+                bucket = bucket,
+            )
         }
     }
 
-    override suspend fun deleteMetricsBySource(sourceKey: String): Int =
-        q.deleteMetricsBySource(sourceKey).await().toInt()
+    override suspend fun deleteMetricsBySource(sourceKey: String, instanceId: String): Int =
+        q.deleteMetricsBySource(sourceKey, instanceId).await().toInt()
 
     override suspend fun deleteMetricsByPlugin(pluginId: String): Int {
-        val prefix = "PLUGIN_${pluginId}:"
-        // SQLite 按码点计数；SQLDelight 将 substr 参数推断为文本，SQLite 会将数字文本解析为长度。
-        val prefixLength = prefix.count { !it.isLowSurrogate() }.toString()
-        return q.deleteMetricsByPlugin(prefixLength, prefix).await().toInt()
+        val prefix = pluginPrefix(pluginId)
+        return q.deleteMetricsByPlugin(prefixLengthOf(prefix), prefix).await().toInt()
+    }
+
+    override suspend fun deleteMetricsByPluginInstance(pluginId: String, instanceId: String): Int {
+        val prefix = pluginPrefix(pluginId)
+        return q.deleteMetricsByPluginInstance(prefixLengthOf(prefix), prefix, instanceId)
+            .await()
+            .toInt()
     }
 
     // ---- 插件指标元数据 ----
@@ -140,16 +171,23 @@ class SqldelightMetricStore(
             healthy = if (health.healthy) 1L else 0L,
             lastSuccessAt = health.lastSuccessAt,
             message = health.message,
+            instanceId = health.instanceId,
         )
     }
 
-    override suspend fun deleteSourceHealth(sourceKey: String): Int =
-        q.deleteSourceHealthBySource(sourceKey).await().toInt()
+    override suspend fun deleteSourceHealth(sourceKey: String, instanceId: String): Int =
+        q.deleteSourceHealthBySource(sourceKey, instanceId).await().toInt()
 
     override suspend fun deleteSourceHealthByPlugin(pluginId: String): Int {
-        val prefix = "PLUGIN_${pluginId}:"
-        val prefixLength = prefix.count { !it.isLowSurrogate() }.toString()
-        return q.deleteSourceHealthByPlugin(prefixLength, prefix).await().toInt()
+        val prefix = pluginPrefix(pluginId)
+        return q.deleteSourceHealthByPlugin(prefixLengthOf(prefix), prefix).await().toInt()
+    }
+
+    override suspend fun deleteSourceHealthByPluginInstance(pluginId: String, instanceId: String): Int {
+        val prefix = pluginPrefix(pluginId)
+        return q.deleteSourceHealthByPluginInstance(prefixLengthOf(prefix), prefix, instanceId)
+            .await()
+            .toInt()
     }
 
     override fun observeAppUsageByDate(date: String): Flow<List<AppUsageRecord>> =
@@ -184,6 +222,13 @@ class SqldelightMetricStore(
         q.sumAppUsageInRange(from, to) { packageName, label, minutes ->
             SqldelightMappers.toAppUsageSum(packageName, label, minutes)
         }.executeAsList()
+
+    /** 插件指标源 key 的固定前缀；用 substr 精确比较，避免 LIKE 把 `_`/`%` 当通配符 */
+    private fun pluginPrefix(pluginId: String): String = "PLUGIN_$pluginId:"
+
+    /** SQLite 按码点计数；SQLDelight 将 substr 参数推断为文本，SQLite 会将数字文本解析为长度。 */
+    private fun prefixLengthOf(prefix: String): String =
+        prefix.count { !it.isLowSurrogate() }.toString()
 
     /** 健康度行需要单独解析源，映射器只做纯字段转换 */
     private suspend fun com.lifeboard.shared.db.Source_health.model(

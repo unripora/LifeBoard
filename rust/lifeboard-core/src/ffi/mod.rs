@@ -551,39 +551,64 @@ mod tests {
         fn uninstall_pending(&self, _archive_name: String) -> bool {
             true
         }
+        fn instances_json(&self, _plugin_id: String) -> String {
+            "[]".to_string()
+        }
+        fn instance_create_json(&self, _plugin_id: String, _label: String) -> Option<String> {
+            None
+        }
+        fn instance_rename(&self, _plugin_id: String, _instance_id: String, _label: String) -> bool {
+            false
+        }
+        fn instance_delete(&self, _plugin_id: String, _instance_id: String) -> bool {
+            false
+        }
     }
 
     struct FakePluginInvoker;
 
     impl HostPluginInvoker for FakePluginInvoker {
-        fn health_json(&self, _plugin_id: String) -> Option<String> {
+        fn health_json(&self, _plugin_id: String, _instance_id: String) -> Option<String> {
             Some(r#"{"state":"HEALTHY"}"#.to_string())
         }
-        fn auth_state_json(&self, _plugin_id: String) -> Option<String> {
+        fn auth_state_json(&self, _plugin_id: String, _instance_id: String) -> Option<String> {
             Some(r#"{"state":"LOGGED_OUT"}"#.to_string())
         }
-        fn detail_ui_json(&self, _plugin_id: String) -> Option<String> {
+        fn detail_ui_json(&self, _plugin_id: String, _instance_id: String) -> Option<String> {
             None
         }
-        fn header_ui_json(&self, _plugin_id: String) -> Option<String> {
+        fn header_ui_json(&self, _plugin_id: String, _instance_id: String) -> Option<String> {
             None
         }
-        fn collect_now_json(&self, _plugin_id: String) -> String {
+        fn collect_now_json(&self, _plugin_id: String, _instance_id: String) -> String {
             r#"{"state":"SUCCESS","written":3}"#.to_string()
         }
-        fn login_json(&self, _plugin_id: String, _intent: String, _values_json: String) -> String {
+        fn login_json(
+            &self,
+            _plugin_id: String,
+            _instance_id: String,
+            _intent: String,
+            _values_json: String,
+        ) -> String {
             r#"{"state":"SUCCESS"}"#.to_string()
         }
-        fn logout(&self, _plugin_id: String) {}
+        fn logout(&self, _plugin_id: String, _instance_id: String) {}
         fn action_json(
             &self,
             _plugin_id: String,
+            _instance_id: String,
             _action_id: String,
             _value: Option<String>,
         ) -> String {
             r#"{"done":true}"#.to_string()
         }
-        fn submit_session(&self, _plugin_id: String, _key: String, _text: String) -> bool {
+        fn submit_session(
+            &self,
+            _plugin_id: String,
+            _instance_id: String,
+            _key: String,
+            _text: String,
+        ) -> bool {
             true
         }
     }
@@ -594,18 +619,30 @@ mod tests {
         fn list_widgets_json(&self) -> String {
             "[]".to_string()
         }
-        fn tree_json(&self, _plugin_id: String, _widget_id: String) -> Option<String> {
+        fn tree_json(
+            &self,
+            _plugin_id: String,
+            _instance_id: String,
+            _widget_id: String,
+        ) -> Option<String> {
             None
         }
         fn action_json(
             &self,
             _plugin_id: String,
+            _instance_id: String,
             _action_id: String,
             _value: Option<String>,
         ) -> String {
             r#"{"done":true}"#.to_string()
         }
-        fn submit_session(&self, _plugin_id: String, _key: String, _text: String) -> bool {
+        fn submit_session(
+            &self,
+            _plugin_id: String,
+            _instance_id: String,
+            _key: String,
+            _text: String,
+        ) -> bool {
             true
         }
     }

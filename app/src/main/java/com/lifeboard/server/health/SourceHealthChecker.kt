@@ -152,7 +152,7 @@ object SourceHealthChecker {
         checkAll(context).toSourceHealth(previous, now).forEach { metrics.saveSourceHealth(it) }
         // 插件健康度只能在这里取：它要调插件的 suspend `health()`，
         // 而 checkAll 是同步的权限快照，塞不进去
-        persistPluginHealth(context, metrics, now, previous)
+        persistPluginHealth(context, metrics, now)
     }
 
     /**
@@ -169,18 +169,31 @@ object SourceHealthChecker {
         context: Context,
         metrics: com.lifeboard.shared.repository.MetricStore,
         now: Long,
-        previous: Map<String, SourceHealth>,
     ) {
+        // 上次成功时间必须按「源 + 实例」查：只按 sourceKey 取会让两个账号共用同一条旧值
+        val previous = metrics.getAllSourceHealth()
+            .associateBy { it.source.key to it.instanceId }
+
         JsPluginLoader.loadedPlugins(context).flatMap { plugin ->
-            plugin.metrics.values.map { spec ->
-                PluginDataSource(plugin, spec, context)
-            }
+            // 每个账号实例单独探活：一个账号登录失效不能把另一个账号也标成不健康
+            com.lifeboard.server.plugin.PluginInstances.list(context, plugin.pluginId)
+                .flatMap { instance ->
+                    plugin.metrics.values.map { spec ->
+                        PluginDataSource(
+                            plugin = plugin,
+                            spec = spec,
+                            context = context,
+                            instanceId = instance.instanceId,
+                            instanceLabel = if (instance.instanceId.isEmpty()) "" else instance.label,
+                        )
+                    }
+                }
         }.forEach { source ->
             val health = runCatching { source.health() }.getOrElse { error ->
                 Log.w(TAG, "plugin health failed: ${source.source.key}", error)
                 return@forEach
             }
-            val key = health.source.key
+            val key = "${health.source.key}#${health.instanceId}"
             runCatching {
                 metrics.saveSourceHealth(
                     SourceHealth(
@@ -189,9 +202,10 @@ object SourceHealthChecker {
                         lastSuccessAt = if (health.healthy) {
                             now
                         } else {
-                            previous[key]?.lastSuccessAt ?: 0L
+                            previous[health.source.key to health.instanceId]?.lastSuccessAt ?: 0L
                         },
                         message = health.message,
+                        instanceId = health.instanceId,
                     ),
                 )
             }.onFailure { Log.w(TAG, "persist plugin health failed: $key", it) }

@@ -24,11 +24,13 @@ const REPEATABLE = new Set(['METRIC', 'CHART', 'PLUGIN_WIDGET'])
 interface ChosenMetric {
   sourceKey: string
   metricKey: string | null
+  instanceId: string
 }
 
 interface ChosenWidget {
   pluginId: string
   widgetId: string
+  instanceId: string
   title: string
   size: string
 }
@@ -103,10 +105,12 @@ export function AddCardDialog({
         type,
         sourceKey: chosen?.sourceKey,
         metricKey: chosen?.metricKey ?? undefined,
+        instanceId: chosen?.instanceId,
         configJson:
           type === 'PLUGIN_WIDGET' && chosenWidget
             ? JSON.stringify({
                 pluginId: chosenWidget.pluginId,
+                instanceId: chosenWidget.instanceId,
                 widgetId: chosenWidget.widgetId,
                 size: chosenWidget.size === 'LARGE' ? 'large' : 'small',
               })
@@ -166,7 +170,7 @@ export function AddCardDialog({
               <div className="lb-modal-hint">当前没有可用的数据源</div>
             ) : (
               sources.map((group) => (
-                <div className="lb-source-group" key={group.sourceKey}>
+                <div className="lb-source-group" key={`${group.sourceKey}@${group.instanceId}`}>
                   <div className="lb-source-group-name">
                     <span>{group.displayName}</span>
                     <span className="lb-pill">{group.groupName}</span>
@@ -174,14 +178,19 @@ export function AddCardDialog({
                   {group.metrics.map((option) => {
                     const active =
                       chosen?.sourceKey === option.sourceKey &&
+                      chosen?.instanceId === option.instanceId &&
                       (chosen?.metricKey ?? null) === (option.metricKey ?? null)
                     return (
                       <button
-                        key={`${option.sourceKey}:${option.metricKey ?? ''}`}
+                        key={`${option.sourceKey}:${option.instanceId}:${option.metricKey ?? ''}`}
                         className={`lb-btn lb-metricoption${active ? ' lb-addoption-active' : ''}`}
                         disabled={busy}
                         onClick={() =>
-                          setChosen({ sourceKey: option.sourceKey, metricKey: option.metricKey })
+                          setChosen({
+                            sourceKey: option.sourceKey,
+                            metricKey: option.metricKey,
+                            instanceId: option.instanceId,
+                          })
                         }
                       >
                         {option.label}
@@ -218,23 +227,25 @@ export function AddCardDialog({
               <div className="lb-modal-hint">当前没有插件声明可添加到页签的卡片</div>
             ) : (
               groupWidgets(widgetList).map((group) => (
-                <div className="lb-source-group" key={group.pluginId}>
+                <div className="lb-source-group" key={group.key}>
                   <div className="lb-source-group-name">
-                    <span>{group.pluginName}</span>
+                    <span>{group.title}</span>
                   </div>
                   {group.widgets.map((widget) => {
                     const active =
                       chosenWidget?.pluginId === widget.pluginId &&
+                      chosenWidget.instanceId === widget.instanceId &&
                       chosenWidget.widgetId === widget.widgetId
                     return (
                       <button
-                        key={widget.widgetId}
+                        key={`${widget.widgetId}@${widget.instanceId}`}
                         className={`lb-btn lb-metricoption${active ? ' lb-addoption-active' : ''}`}
                         disabled={busy}
                         onClick={() =>
                           setChosenWidget({
                             pluginId: widget.pluginId,
                             widgetId: widget.widgetId,
+                            instanceId: widget.instanceId,
                             title: widget.title,
                             size: widget.size,
                           })
@@ -279,26 +290,23 @@ export function AddCardDialog({
   )
 }
 
-/** 按插件分组：弹窗里一段插件名下列出它声明的卡片 */
+/** 按「插件 + 账号」分组：同一插件的不同账号各自列出它声明的卡片 */
 function groupWidgets(list: PluginWidgetDto[]): {
-  pluginId: string
-  pluginName: string
+  key: string
+  title: string
   widgets: PluginWidgetDto[]
 }[] {
-  const groups = new Map<
-    string,
-    { pluginId: string; pluginName: string; widgets: PluginWidgetDto[] }
-  >()
+  const groups = new Map<string, { key: string; title: string; widgets: PluginWidgetDto[] }>()
   for (const widget of list) {
-    const existing = groups.get(widget.pluginId)
+    const key = `${widget.pluginId}@${widget.instanceId}`
+    const title = widget.instanceLabel
+      ? `${widget.pluginName} · ${widget.instanceLabel}`
+      : widget.pluginName
+    const existing = groups.get(key)
     if (existing) {
       existing.widgets.push(widget)
     } else {
-      groups.set(widget.pluginId, {
-        pluginId: widget.pluginId,
-        pluginName: widget.pluginName,
-        widgets: [widget],
-      })
+      groups.set(key, { key, title, widgets: [widget] })
     }
   }
   return Array.from(groups.values())

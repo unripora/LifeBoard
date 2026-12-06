@@ -337,7 +337,6 @@ fn read_builtin(db: &Db, key: &str, config: &SeriesConfig, days: i64, today: Nai
     let (from, to) = window(days, today);
     let mut points: Vec<(String, f64)> = Vec::new();
     let mut label = config.label.clone();
-    let mut label = config.label.clone();
     let mut unit = config.unit.clone();
     let mut status = SeriesStatus::NoData;
 
@@ -855,9 +854,16 @@ fn metric_readings(db: &Db, tab_id: &str, today: NaiveDate) -> Value {
             continue;
         };
         let display = metric_display_name(db, &source);
+        let instance_id = card.instance_id.as_deref().unwrap_or("");
+        let instance_label = instance_label(db, &source, instance_id);
+        let display = if instance_label.is_empty() {
+            display
+        } else {
+            format!("{display}·{instance_label}")
+        };
         let title = format!("{} · {}", display, bucket_label(&bucket));
         let unit = bucket_unit(&bucket);
-        match latest_metric(db, &source, &bucket, &today_text) {
+        match latest_metric(db, &source, &bucket, &today_text, instance_id) {
             Some((date, value)) => {
                 let value_text = format_value(&bucket, value, unit);
                 out.insert(
@@ -908,6 +914,62 @@ fn metric_display_name(db: &Db, source: &str) -> String {
             .unwrap_or(source)
             .to_string()
     })
+}
+
+/// 指标卡标题里的账号名；默认实例返回空串（保持老标题）。
+///
+/// 同一插件下若有两个账号起了同一个名字，追加 `#序号`（按创建顺序），
+/// 否则两张卡标题完全一样，用户分不清是哪个账号。
+fn instance_label(db: &Db, source: &str, instance_id: &str) -> String {
+    if instance_id.is_empty() {
+        return String::new();
+    }
+    let plugin_id = source
+        .strip_prefix("PLUGIN_")
+        .unwrap_or(source)
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_string();
+    if plugin_id.is_empty() {
+        return String::new();
+    }
+    db.with_writer(|conn| {
+        let row: Option<(String, String)> = conn
+            .query_row(
+                "SELECT label, createdAt FROM plugin_instance \
+                 WHERE pluginId = ? AND instanceId = ?",
+                rusqlite::params![plugin_id, instance_id],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .ok();
+        let Some((label, created_at)) = row else {
+            return Ok(String::new());
+        };
+        let total: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM plugin_instance \
+                 WHERE pluginId = ? AND label = ? AND deletedAt IS NULL",
+                rusqlite::params![plugin_id, label],
+                |row| row.get(0),
+            )
+            .unwrap_or(1);
+        if total <= 1 {
+            return Ok(label);
+        }
+        // 同创建时间时用 instanceId 兜底排序，保证序号稳定
+        let index: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM plugin_instance \
+                 WHERE pluginId = ? AND label = ? AND deletedAt IS NULL \
+                   AND ((createdAt < ?) OR (createdAt = ? AND instanceId <= ?))",
+                rusqlite::params![plugin_id, label, created_at, created_at, instance_id],
+                |row| row.get(0),
+            )
+            .unwrap_or(1);
+        Ok(format!("{label} #{index}"))
+    })
+    .unwrap_or_default()
 }
 
 /// 断源聚合（M9）：把 `source_health` 里 `healthy = 0` 的行转成面板卡片要的形状。
@@ -975,16 +1037,23 @@ fn plugin_source_label(db: &Db, source: &str, plugin_id: &str, metric_key: &str)
     format!("{short}·{metric}")
 }
 
-fn latest_metric(db: &Db, source: &str, bucket: &str, today: &str) -> Option<(String, f64)> {
+fn latest_metric(
+    db: &Db,
+    source: &str,
+    bucket: &str,
+    today: &str,
+    instance_id: &str,
+) -> Option<(String, f64)> {
     db.with_writer(|conn| {
         let mut stmt = conn
             .prepare(
                 "SELECT date,value FROM metric \
-                 WHERE sourceType = ? AND bucket = ? AND date <= ? ORDER BY date DESC LIMIT 1",
+                 WHERE sourceType = ? AND instanceId = ? AND bucket = ? AND date <= ? \
+                 ORDER BY date DESC LIMIT 1",
             )
             .map_err(|error| error.to_string())?;
         let mut rows = stmt
-            .query(rusqlite::params![source, bucket, today])
+            .query(rusqlite::params![source, instance_id, bucket, today])
             .map_err(|error| error.to_string())?;
         match rows.next().map_err(|error| error.to_string())? {
             Some(row) => Ok(Some((
@@ -1104,10 +1173,13 @@ pub fn metric_sources(db: &Db) -> Result<Value, String> {
         .with_writer(|conn| {
             let mut stmt = conn
                 .prepare(
-                    "SELECT m.sourceType, m.bucket, COALESCE(meta.displayName, ''), \
-                     COALESCE(meta.unit, ''), COALESCE(meta.pluginId, '') \
+                    "SELECT m.sourceType, m.instanceId, m.bucket, COALESCE(meta.displayName, ''), \
+                     COALESCE(meta.unit, ''), COALESCE(meta.pluginId, ''), \
+                     COALESCE(pi.label, '') \
                      FROM metric m LEFT JOIN metric_meta meta ON meta.sourceType = m.sourceType \
-                     GROUP BY m.sourceType, m.bucket",
+                     LEFT JOIN plugin_instance pi ON pi.pluginId = meta.pluginId \
+                       AND pi.instanceId = m.instanceId \
+                     GROUP BY m.sourceType, m.instanceId, m.bucket",
                 )
                 .map_err(|error| error.to_string())?;
             let rows = stmt
@@ -1118,6 +1190,8 @@ pub fn metric_sources(db: &Db) -> Result<Value, String> {
                         row.get::<_, String>(2)?,
                         row.get::<_, String>(3)?,
                         row.get::<_, String>(4)?,
+                        row.get::<_, String>(5)?,
+                        row.get::<_, String>(6)?,
                     ))
                 })
                 .map_err(|error| error.to_string())?;
@@ -1126,22 +1200,28 @@ pub fn metric_sources(db: &Db) -> Result<Value, String> {
         })
         .unwrap_or_default();
     let mut grouped: BTreeMap<String, (String, Vec<Value>)> = BTreeMap::new();
-    for (source, bucket, display, unit, plugin_id) in rows {
+    for (source, instance_id, bucket, display, unit, plugin_id, instance_label) in rows {
         let group = if plugin_id.is_empty() { "原生" } else { "插件" };
+        let group_key = if instance_id.is_empty() {
+            source.clone()
+        } else {
+            format!("{source}#{instance_id}")
+        };
+        let mut group_name = if display.is_empty() {
+            group.to_string()
+        } else {
+            display.clone()
+        };
+        if !instance_label.is_empty() {
+            group_name = format!("{group_name}·{instance_label}");
+        }
         let entry = grouped
-            .entry(source.clone())
-            .or_insert_with(|| {
-                (
-                    if display.is_empty() {
-                        group.to_string()
-                    } else {
-                        display.clone()
-                    },
-                    Vec::new(),
-                )
-            });
+            .entry(group_key)
+            .or_insert_with(|| (group_name, Vec::new()));
         entry.1.push(json!({
             "sourceKey": source,
+            "instanceId": instance_id,
+            "instanceLabel": instance_label,
             "metricKey": bucket,
             "label": if display.is_empty() { bucket.clone() } else { display },
             "unit": unit,
@@ -1149,9 +1229,11 @@ pub fn metric_sources(db: &Db) -> Result<Value, String> {
     }
     let items = grouped
         .into_iter()
-        .map(|(source, (group, metrics))| {
+        .map(|(_, (group, metrics))| {
+            let first = metrics.first().cloned().unwrap_or(Value::Null);
             json!({
-                "sourceKey": source,
+                "sourceKey": first.get("sourceKey").cloned().unwrap_or(Value::Null),
+                "instanceId": first.get("instanceId").cloned().unwrap_or(Value::Null),
                 "displayName": group,
                 "groupName": group,
                 "metrics": metrics,

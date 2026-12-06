@@ -54,16 +54,17 @@ object RawRecordCollector {
     suspend fun stage(
         context: Context,
         pluginId: String,
+        instanceId: String,
         metricKey: String,
         records: List<RawRecord>,
         date: String,
     ) = withContext(Dispatchers.IO) {
         AppLogger.info(
-            "raw stage 收到：$pluginId/$metricKey ${records.size} 条 date='$date'",
+            "raw stage 收到：$pluginId#$instanceId/$metricKey ${records.size} 条 date='$date'",
         )
         if (metricKey.isBlank() || records.isEmpty() || date.isBlank()) {
             AppLogger.warn(
-                "raw stage 丢弃：$pluginId/$metricKey date='$date' " +
+                "raw stage 丢弃：$pluginId#$instanceId/$metricKey date='$date' " +
                     "records=${records.size}（date 为空说明没有采集日期可归属）",
             )
             return@withContext
@@ -74,7 +75,8 @@ object RawRecordCollector {
         mutex.withLock {
             runCatching {
                 val store = DatabaseProviders.pluginStore(context.applicationContext)
-                store.deleteRawRecords(pluginId, date, metricKey)
+                // 替换粒度必须带实例：两个账号的同指标同日数据互不覆盖
+                store.deleteRawRecords(pluginId, date, metricKey, instanceId)
                 store.insertRawRecords(
                     records.mapIndexed { index, record ->
                         PluginRawRecord(
@@ -85,11 +87,14 @@ object RawRecordCollector {
                             value = record.value,
                             detail = record.detail,
                             seq = index,
+                            instanceId = instanceId,
                         )
                     },
                 )
             }.onFailure {
-                AppLogger.warn("写入 $pluginId/$metricKey 的原始数据失败：${it.message.orEmpty()}")
+                AppLogger.warn(
+                    "写入 $pluginId#$instanceId/$metricKey 的原始数据失败：${it.message.orEmpty()}",
+                )
             }
         }
     }
@@ -105,15 +110,18 @@ object RawRecordCollector {
     suspend fun markQueried(
         context: Context,
         pluginId: String,
+        instanceId: String,
         metricKey: String,
         date: String,
     ) = withContext(Dispatchers.IO) {
         if (pluginId.isBlank() || metricKey.isBlank() || date.isBlank()) return@withContext
         runCatching {
             DatabaseProviders.pluginStore(context.applicationContext)
-                .recordMetricQueries(pluginId, date, listOf(metricKey))
+                .recordMetricQueries(pluginId, date, listOf(metricKey), instanceId)
         }.onFailure {
-            AppLogger.warn("记录 $pluginId/$metricKey 的查询痕迹失败：${it.message.orEmpty()}")
+            AppLogger.warn(
+                "记录 $pluginId#$instanceId/$metricKey 的查询痕迹失败：${it.message.orEmpty()}",
+            )
         }
     }
 }

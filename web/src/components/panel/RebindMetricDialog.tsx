@@ -14,9 +14,9 @@ export function RebindMetricDialog({
   onPick,
   onClose,
 }: {
-  /** `${sourceKey}:${metricKey ?? ''}` 形式的已占用绑定 */
+  /** `${sourceKey}:${instanceId}:${metricKey ?? ''}` 形式的已占用绑定 */
   disabled: Set<string>
-  onPick: (sourceKey: string, metricKey: string | null) => void
+  onPick: (sourceKey: string, metricKey: string | null, instanceId: string) => void
   onClose: () => void
 }) {
   const [sources, setSources] = useState<MetricSourceDto[] | null>(null)
@@ -56,13 +56,13 @@ export function RebindMetricDialog({
         {!error && sources !== null && (
           <div className="lb-sources">
             {sources.map((group) => (
-              <div className="lb-source-group" key={group.sourceKey}>
+              <div className="lb-source-group" key={`${group.sourceKey}@${group.instanceId}`}>
                 <div className="lb-source-group-name">
                   <span>{group.displayName}</span>
                   <span className="lb-pill">{group.groupName}</span>
                 </div>
                 {group.metrics.map((option) => {
-                  const key = `${option.sourceKey}:${option.metricKey ?? ''}`
+                  const key = `${option.sourceKey}:${option.instanceId}:${option.metricKey ?? ''}`
                   const taken = disabled.has(key)
                   return (
                     <button
@@ -70,7 +70,7 @@ export function RebindMetricDialog({
                       className="lb-btn lb-metricoption"
                       disabled={taken}
                       title={taken ? '本页签已有卡片使用这个指标' : undefined}
-                      onClick={() => onPick(option.sourceKey, option.metricKey)}
+                      onClick={() => onPick(option.sourceKey, option.metricKey, option.instanceId)}
                     >
                       {option.label}
                       {option.unit ? `（${option.unit}）` : ''}

@@ -31,7 +31,11 @@ interface PluginWebBackend {
      * 白名单、超时、大小上限均由实现负责；所有失败都折成
      * [PluginWebFetchResult.ok] = false，不抛异常——iframe 侧需要一句可展示的话。
      */
-    suspend fun fetch(pluginId: String, request: PluginWebFetchRequest): PluginWebFetchResult
+    suspend fun fetch(
+        pluginId: String,
+        request: PluginWebFetchRequest,
+        instanceId: String = "",
+    ): PluginWebFetchResult
 }
 
 /** 一次网页入口读取的结果；[html] 已内联同包资源 */

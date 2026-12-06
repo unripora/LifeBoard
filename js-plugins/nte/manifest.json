@@ -1,0 +1,32 @@
+{
+  "id": "com.lifeboard.plugin.nte",
+  "name": "异环日常",
+  "version": "0.1.7",
+  "versionCode": 8,
+  "apiVersion": 5,
+  "entry": "main.js",
+  "lifecycle": "onDemand",
+  "idleTimeoutSec": 300,
+  "requires": ["contract.loginIntent"],
+  "description": "《异环》角色日常：本性像素、都市活力、活跃度、周本次数、签到累计天数，支持游戏内每日签到与奖励投递（奖励进游戏邮箱）",
+  "author": "LifeBoard",
+  "defaultTabName": "游戏",
+  "tabIcon": "device-gamepad-2",
+  "httpAllowlist": ["bbs-api.tajiduo.com", "user.laohu.com"],
+
+  "metrics": [
+    { "metricKey": "NTE_STAMINA", "bucket": "COUNT", "displayName": "本性像素", "aggregate": "latest" },
+    { "metricKey": "NTE_CITY_STAMINA", "bucket": "COUNT", "displayName": "都市活力", "aggregate": "latest" },
+    { "metricKey": "NTE_ACTIVITY", "bucket": "COUNT", "displayName": "活跃度", "unit": "点", "aggregate": "latest" },
+    { "metricKey": "NTE_WEEKLY_COPIES", "bucket": "COUNT", "displayName": "周本剩余次数", "unit": "次", "aggregate": "latest" },
+    { "metricKey": "NTE_SIGN_DAYS", "bucket": "COUNT", "displayName": "签到累计天数", "unit": "天", "aggregate": "latest" }
+  ],
+
+  "credentialSpec": [
+    { "name": "phone", "displayName": "手机号（掩码显示）", "required": false, "secret": false },
+    { "name": "token", "displayName": "访问令牌", "required": false, "secret": true },
+    { "name": "uid", "displayName": "用户中心 uid", "required": false, "secret": false },
+    { "name": "device", "displayName": "设备标识", "required": false, "secret": false },
+    { "name": "role", "displayName": "异环角色 ID", "required": false, "secret": false }
+  ]
+}

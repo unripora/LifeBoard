@@ -409,7 +409,7 @@ mod tests {
 
         let version = host.call("core.version", None);
         assert_eq!(version["ok"], true);
-        assert_eq!(version["result"]["schemaVersion"], json!(21));
+        assert_eq!(version["result"]["schemaVersion"], json!(22));
 
         let info = host.call("app.info", None);
         assert_eq!(info["ok"], true);

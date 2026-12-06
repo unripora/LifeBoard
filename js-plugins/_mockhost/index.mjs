@@ -18,6 +18,35 @@
 
 import { createHash, randomBytes } from 'node:crypto';
 
+const DEFAULT_CONTENT_TYPE = 'application/json; charset=utf-8';
+
+/**
+ * 与宿主 `encodeForm` 同口径的表单编码：对象或 `[[k, v]]`，null 记空串。
+ *
+ * 不打成 JSON 字符串是刻意的：真实宿主发的就是 `a=1&b=2`，
+ * 假宿主若发 JSON，插件「忘了声明表单」这类 bug 在本地永远是绿的。
+ */
+function encodeForm(fields) {
+    const pairs = Array.isArray(fields)
+        ? fields
+        : Object.keys(fields || {}).map((key) => [key, fields[key]]);
+    return pairs
+        .map(([k, v]) => {
+            const value = v === null || v === undefined ? '' : String(v);
+            return encodeURIComponent(String(k)) + '=' + encodeURIComponent(value);
+        })
+        .join('&');
+}
+
+/** 把 `contentType` 选项落成真实的头，模拟宿主的 `formOptions` */
+function withContentType(opts) {
+    const o = opts || {};
+    const headers = { ...(o.headers || {}) };
+    headers['content-type'] = o.contentType || DEFAULT_CONTENT_TYPE;
+    return headers;
+}
+
+
 /**
  * 创建一份内存版 `ctx`。
  *
@@ -111,17 +140,23 @@ export function createMockCtx(options = {}) {
         },
 
         http: {
-            get: (url, opts) => request('GET', url, undefined, opts && opts.headers),
-            post: (url, body, opts) => request('POST', url, body, opts && opts.headers),
+            get: (url, opts) => request('GET', url, undefined, withContentType(opts)),
+            post: (url, body, opts) => request('POST', url, body, withContentType(opts)),
             // 宿主真实签名是 `request(method, url, body, opts)`；
             // 早先这里写成 `(url, opts)`，把 method 当 url、把 url 当 opts，
             // 所有走 request 的插件在假宿主里都会拿到 404——测试看着「跑通了」，实际什么都没验。
             request: (method, url, body, opts) => {
                 const o = opts || {};
-                return request(String(method || 'GET').toUpperCase(), url, body, o.headers);
+                return request(String(method || 'GET').toUpperCase(), url, body, withContentType(o));
             },
-            form: (url, fields, opts) => request('POST', url, JSON.stringify(fields), opts && opts.headers),
-            postForm: (url, fields, opts) => request('POST', url, JSON.stringify(fields), opts && opts.headers),
+            // 真实签名是 `form(params): string`，只编码、不发请求。
+            // 早先这里写成了「发一次 POST」，于是「先编码再自己发」的插件在假宿主里
+            // 会多发一次请求；现在按真实契约返回字符串。
+            form: (fields) => encodeForm(fields),
+            // 表单 POST：body 真的按 form 编码，Content-Type 缺省取 contentType 选项，
+            // 没给才落到 JSON —— 与宿主 `buildHttpRequest` 的口径一致。
+            postForm: (url, fields, opts) =>
+                request('POST', url, encodeForm(fields), withContentType(opts)),
             lastError: () => null,
             session: () => 'mock-session',
             setHeader: () => {},

@@ -259,14 +259,15 @@ export function cardSpan(card: PanelCardDto): number {
   return 1
 }
 
-/** 插件卡片的配置存在 configJson（pluginId/widgetId/size），解析失败返回 null */
+/** 插件卡片的配置存在 configJson（pluginId/instanceId/widgetId/size），解析失败返回 null */
 export function pluginWidgetConfig(
   card: PanelCardDto,
-): { pluginId: string; widgetId: string; size: string } | null {
+): { pluginId: string; widgetId: string; instanceId: string; size: string } | null {
   if (!card.configJson) return null
   try {
     const parsed = JSON.parse(card.configJson) as {
       pluginId?: unknown
+      instanceId?: unknown
       widgetId?: unknown
       size?: unknown
     }
@@ -274,6 +275,8 @@ export function pluginWidgetConfig(
     return {
       pluginId: parsed.pluginId,
       widgetId: parsed.widgetId,
+      instanceId:
+        typeof parsed.instanceId === 'string' ? parsed.instanceId : (card.instanceId ?? ''),
       size: typeof parsed.size === 'string' ? parsed.size : 'small',
     }
   } catch {

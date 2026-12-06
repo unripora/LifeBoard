@@ -14,6 +14,7 @@ import com.lifeboard.shared.platform.PickedFile
 import com.lifeboard.shared.platform.PluginDetailStore
 import com.lifeboard.shared.platform.PluginHost
 import com.lifeboard.shared.platform.PluginInstallResult
+import com.lifeboard.shared.platform.PluginInstance
 import com.lifeboard.shared.platform.PluginInvoker
 import com.lifeboard.shared.platform.PluginSummary
 import com.lifeboard.shared.platform.PluginWebBackend
@@ -115,6 +116,27 @@ class AndroidHostPluginHost(
 
     override fun uninstallPending(archiveName: String): Boolean =
         success { host.uninstallPending(archiveName) }
+
+    override fun instancesJson(pluginId: String): String =
+        guarded("instances", { EMPTY_ARRAY }) {
+            callbackJson.encodeToString(
+                ListSerializer(PluginInstance.serializer()),
+                host.instances(pluginId),
+            )
+        }
+
+    override fun instanceCreateJson(pluginId: String, label: String): String? =
+        guarded("instanceCreate", { null }) {
+            host.createInstance(pluginId, label)?.let { instance ->
+                callbackJson.encodeToString(PluginInstance.serializer(), instance)
+            }
+        }
+
+    override fun instanceRename(pluginId: String, instanceId: String, label: String): Boolean =
+        success { host.renameInstance(pluginId, instanceId, label) }
+
+    override fun instanceDelete(pluginId: String, instanceId: String): Boolean =
+        success { host.deleteInstance(pluginId, instanceId) }
 }
 
 /** 插件业务调用。 */
@@ -122,22 +144,24 @@ class AndroidHostPluginInvoker(
     private val invoker: PluginInvoker,
 ) : HostPluginInvoker {
 
-    override fun healthJson(pluginId: String): String? =
+    override fun healthJson(pluginId: String, instanceId: String): String? =
         guarded("health", { reason -> healthToJson(PluginHealth.Broken(reason)) }) {
-            healthToJson(invoker.health(pluginId))
+            healthToJson(invoker.health(pluginId, instanceId))
         }
 
-    override fun authStateJson(pluginId: String): String? =
-        guarded("authState", { null }) { invoker.authState(pluginId)?.let(::authToJson) }
+    override fun authStateJson(pluginId: String, instanceId: String): String? =
+        guarded("authState", { null }) {
+            invoker.authState(pluginId, instanceId)?.let(::authToJson)
+        }
 
-    override fun detailUiJson(pluginId: String): String? =
+    override fun detailUiJson(pluginId: String, instanceId: String): String? =
         guarded("detailUi", { null }) {
-            PluginNodeJson.encode(invoker.detailUi(pluginId))?.toString()
+            PluginNodeJson.encode(invoker.detailUi(pluginId, instanceId))?.toString()
         }
 
-    override fun headerUiJson(pluginId: String): String? =
+    override fun headerUiJson(pluginId: String, instanceId: String): String? =
         guarded("headerUi", { null }) {
-            invoker.headerUi(pluginId)?.let { cards ->
+            invoker.headerUi(pluginId, instanceId)?.let { cards ->
                 buildJsonArray {
                     cards.forEach { card ->
                         add(
@@ -157,31 +181,48 @@ class AndroidHostPluginInvoker(
             }
         }
 
-    override fun collectNowJson(pluginId: String): String =
+    override fun collectNowJson(pluginId: String, instanceId: String): String =
         guarded("collectNow", { reason -> collectToJson(CollectOutcome.Failed(reason)) }) {
-            collectToJson(invoker.collectNow(pluginId))
+            collectToJson(invoker.collectNow(pluginId, instanceId))
         }
 
-    override fun loginJson(pluginId: String, intent: String, valuesJson: String): String =
+    override fun loginJson(
+        pluginId: String,
+        instanceId: String,
+        intent: String,
+        valuesJson: String,
+    ): String =
         guarded("login", { reason -> loginToJson(LoginResult.Failure(reason)) }) {
             val values = parseValues(valuesJson)
-            loginToJson(invoker.login(pluginId, values, LoginOptions(intentToLogin(intent))))
+            loginToJson(
+                invoker.login(pluginId, values, LoginOptions(intentToLogin(intent)), instanceId),
+            )
         }
 
-    override fun logout(pluginId: String) {
-        guarded("logout", { }) { invoker.logout(pluginId) }
+    override fun logout(pluginId: String, instanceId: String) {
+        guarded("logout", { }) { invoker.logout(pluginId, instanceId) }
     }
 
-    override fun actionJson(pluginId: String, actionId: String, value: String?): String =
+    override fun actionJson(
+        pluginId: String,
+        instanceId: String,
+        actionId: String,
+        value: String?,
+    ): String =
         guarded("action", ::actionFailureJson) {
-            actionToJson(invoker.onAction(pluginId, actionId, value))
+            actionToJson(invoker.onAction(pluginId, actionId, value, instanceId))
         }
 
     /**
      * 会话输入不在 [PluginInvoker] 上（它属于卡片后端），核心当前也走
      * `plugin.session.submit` → 卡片后端，因此这里保持「不支持」。
      */
-    override fun submitSession(pluginId: String, key: String, text: String): Boolean = false
+    override fun submitSession(
+        pluginId: String,
+        instanceId: String,
+        key: String,
+        text: String,
+    ): Boolean = false
 }
 
 /** 详情页原始数据读取。 */
@@ -189,9 +230,14 @@ class AndroidHostPluginDetail(
     private val store: PluginDetailStore,
 ) : HostPluginDetail {
 
-    override fun rawRecordsJson(pluginId: String, from: String?, to: String): String =
+    override fun rawRecordsJson(
+        pluginId: String,
+        instanceId: String,
+        from: String?,
+        to: String,
+    ): String =
         guarded("rawRecords", { EMPTY_RAW_PAGE }) {
-            val page = store.rawRecords(pluginId, from, to)
+            val page = store.rawRecords(pluginId, from, to, instanceId)
             buildJsonObject {
                 put(
                     "groups",
@@ -243,11 +289,15 @@ class AndroidHostPluginWeb(
         }
     }
 
-    override fun fetchJson(pluginId: String, requestJson: String): String = guarded(
+    override fun fetchJson(
+        pluginId: String,
+        instanceId: String,
+        requestJson: String,
+    ): String = guarded(
         "webFetch",
         { reason -> fetchToJson(PluginWebFetchResult(ok = false, status = 0, error = reason)) },
     ) {
-        fetchToJson(backend.fetch(pluginId, parseRequest(requestJson)))
+        fetchToJson(backend.fetch(pluginId, parseRequest(requestJson), instanceId))
     }
 }
 
@@ -266,24 +316,38 @@ class AndroidHostPluginWidgets(
                         put("widgetId", entry.widgetId)
                         put("title", entry.title)
                         put("size", entry.size.name)
+                        put("instanceId", entry.instanceId)
+                        put("instanceLabel", entry.instanceLabel)
                     },
                 )
             }
         }.toString()
     }
 
-    override fun treeJson(pluginId: String, widgetId: String): String? =
+    override fun treeJson(pluginId: String, instanceId: String, widgetId: String): String? =
         guarded("widgetTree", { null }) {
-            PluginNodeJson.encode(backend.tree(pluginId, widgetId))?.toString()
+            PluginNodeJson.encode(backend.tree(pluginId, widgetId, instanceId))?.toString()
         }
 
-    override fun actionJson(pluginId: String, actionId: String, value: String?): String =
+    override fun actionJson(
+        pluginId: String,
+        instanceId: String,
+        actionId: String,
+        value: String?,
+    ): String =
         guarded("widgetAction", ::actionFailureJson) {
-            actionToJson(backend.action(pluginId, actionId, value))
+            actionToJson(backend.action(pluginId, actionId, value, instanceId))
         }
 
-    override fun submitSession(pluginId: String, key: String, text: String): Boolean =
-        guarded("submitSession", { false }) { backend.submitSession(pluginId, key, text) }
+    override fun submitSession(
+        pluginId: String,
+        instanceId: String,
+        key: String,
+        text: String,
+    ): Boolean =
+        guarded("submitSession", { false }) {
+            backend.submitSession(pluginId, key, text, instanceId)
+        }
 }
 
 // ───────── JSON 编码辅助 ─────────

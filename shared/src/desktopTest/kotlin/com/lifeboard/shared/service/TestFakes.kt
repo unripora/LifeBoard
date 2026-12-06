@@ -243,8 +243,10 @@ internal class FakeMetricStore(
         sourceKey: String,
         date: String,
         bucket: String,
+        instanceId: String,
     ): com.lifeboard.core.model.MetricRecord? = metrics.firstOrNull {
-        it.source.key == sourceKey && it.date == date && it.bucket.name == bucket
+        it.source.key == sourceKey && it.date == date &&
+            it.bucket.name == bucket && it.instanceId == instanceId
     }
 
     override suspend fun getMetricsByDate(date: String): List<com.lifeboard.core.model.MetricRecord> =
@@ -260,8 +262,10 @@ internal class FakeMetricStore(
         bucket: String,
         from: String,
         to: String,
+        instanceId: String,
     ): List<com.lifeboard.core.model.MetricRecord> = metrics.filter {
-        it.source.key == sourceKey && it.bucket.name == bucket && it.date in from..to
+        it.source.key == sourceKey && it.bucket.name == bucket &&
+            it.date in from..to && it.instanceId == instanceId
     }
 
     override suspend fun latestDateWithBucket(
@@ -269,18 +273,28 @@ internal class FakeMetricStore(
         bucket: String,
         from: String,
         today: String,
+        instanceId: String,
     ): String? = error("unused")
 
     override suspend fun saveMetric(metric: com.lifeboard.core.model.MetricRecord) {
         metrics.add(metric)
     }
 
-    override suspend fun incrementMetric(sourceKey: String, date: String, bucket: String, delta: Double) =
+    override suspend fun incrementMetric(
+        sourceKey: String,
+        date: String,
+        bucket: String,
+        delta: Double,
+        instanceId: String,
+    ) = error("unused")
+
+    override suspend fun deleteMetricsBySource(sourceKey: String, instanceId: String): Int =
         error("unused")
 
-    override suspend fun deleteMetricsBySource(sourceKey: String): Int = error("unused")
-
     override suspend fun deleteMetricsByPlugin(pluginId: String): Int = error("unused")
+
+    override suspend fun deleteMetricsByPluginInstance(pluginId: String, instanceId: String): Int =
+        error("unused")
 
     override suspend fun getMetricMeta(sourceType: String): com.lifeboard.shared.repository.model.MetricMeta? =
         error("unused")
@@ -302,7 +316,11 @@ internal class FakeMetricStore(
 
     override suspend fun deleteSourceHealthByPlugin(pluginId: String): Int = error("unused")
 
-    override suspend fun deleteSourceHealth(sourceKey: String): Int = error("unused")
+    override suspend fun deleteSourceHealthByPluginInstance(pluginId: String, instanceId: String): Int =
+        error("unused")
+
+    override suspend fun deleteSourceHealth(sourceKey: String, instanceId: String): Int =
+        error("unused")
 
     override fun observeAppUsageByDate(
         date: String,
@@ -478,34 +496,44 @@ internal class FakePluginInvoker(
         pluginId: String,
         inputs: Map<String, String>,
         options: com.lifeboard.plugin.api.LoginOptions?,
+        instanceId: String,
     ): com.lifeboard.plugin.api.LoginResult {
         logins += inputs to options
         return loginResult
     }
 
-    override suspend fun logout(pluginId: String) {
+    override suspend fun logout(pluginId: String, instanceId: String) {
         logouts += pluginId
     }
 
-    override suspend fun authState(pluginId: String): com.lifeboard.plugin.api.AuthState? = auth
+    override suspend fun authState(
+        pluginId: String,
+        instanceId: String,
+    ): com.lifeboard.plugin.api.AuthState? = auth
 
-    override suspend fun detailUi(pluginId: String): PluginNode? = detailRoot
+    override suspend fun detailUi(pluginId: String, instanceId: String): PluginNode? = detailRoot
 
     override suspend fun onAction(
         pluginId: String,
         actionId: String,
         value: String?,
+        instanceId: String,
     ): ActionResult = ActionResult.NoOp
 
-    override suspend fun health(pluginId: String): com.lifeboard.plugin.api.PluginHealth = healthState
+    override suspend fun health(
+        pluginId: String,
+        instanceId: String,
+    ): com.lifeboard.plugin.api.PluginHealth = healthState
 
     override suspend fun metricSeries(
         pluginId: String,
         days: Int,
+        instanceId: String,
     ): List<com.lifeboard.plugin.api.MetricSeries> = emptyList()
 
     override suspend fun collectNow(
         pluginId: String,
+        instanceId: String,
     ): com.lifeboard.shared.platform.CollectOutcome {
         collected += pluginId
         return collectOutcome
@@ -523,6 +551,7 @@ internal class FakePluginDetailStore(
         pluginId: String,
         from: String?,
         to: String,
+        instanceId: String,
     ): com.lifeboard.shared.platform.PluginRawPage {
         lastQuery = Triple(pluginId, from, to)
         return page
@@ -555,10 +584,18 @@ internal class FakeWidgetsBackend(
 
     override suspend fun listWidgets(): List<PluginWidgetEntry> = entries
 
-    override suspend fun tree(pluginId: String, widgetId: String): PluginNode? =
-        trees["$pluginId/$widgetId"]
+    override suspend fun tree(
+        pluginId: String,
+        widgetId: String,
+        instanceId: String,
+    ): PluginNode? = trees["$pluginId/$widgetId"]
 
-    override suspend fun action(pluginId: String, actionId: String, value: String?): ActionResult {
+    override suspend fun action(
+        pluginId: String,
+        actionId: String,
+        value: String?,
+        instanceId: String,
+    ): ActionResult {
         actions += actionId
         return actionHandler(actionId)
     }

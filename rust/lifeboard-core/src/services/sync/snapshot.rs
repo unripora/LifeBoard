@@ -13,7 +13,12 @@ use crate::db::{Db, SCHEMA_VERSION};
 use crate::platform::SettingsStore;
 
 /// 快照格式版本。字段结构变化时 +1，旧版本快照会被明确拒绝。
-pub const FORMAT_VERSION: i64 = 2;
+///
+/// v3（schema v22）：行里多出 `instanceId`。只加列、不改键，因此 v2 仍可解码，
+/// 但随后会被 schema 版本检查拒绝（v21 快照不能写进 v22 库），不会半写入。
+pub const FORMAT_VERSION: i64 = 3;
+/// 上一版格式：只是缺 `instanceId` 列，落地时由列默认值补成默认实例。
+const PREVIOUS_FORMAT_VERSION: i64 = 2;
 const LEGACY_FORMAT_VERSION: i64 = 1;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -67,6 +72,10 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<SyncSnapshot, SyncError> {
     let mut snapshot: SyncSnapshot = serde_json::from_slice(&raw)?;
     match snapshot.format {
         FORMAT_VERSION => {}
+        PREVIOUS_FORMAT_VERSION => {
+            // v2 → v3 只增加列，没有键需要转换；缺的列由表上的 DEFAULT '' 补齐。
+            snapshot.format = FORMAT_VERSION;
+        }
         LEGACY_FORMAT_VERSION => {
             super::source_keys::make_portable(&mut snapshot.tables);
             snapshot.format = FORMAT_VERSION;

@@ -10,7 +10,9 @@ CREATE TABLE `plugin_credential` (
     `slot` TEXT NOT NULL,
     `cipherText` TEXT NOT NULL,
     `updatedAt` INTEGER NOT NULL,
-    PRIMARY KEY(`pluginId`, `slot`)
+    -- 账号实例：同一个插件可以有多个账号各自持有凭据。默认账号为空串。
+    `instanceId` TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY(`pluginId`, `instanceId`, `slot`)
 );
 
 CREATE INDEX IF NOT EXISTS `index_plugin_credential_pluginId` ON `plugin_credential` (`pluginId`);
@@ -31,13 +33,14 @@ CREATE TABLE `plugin_raw_record` (
     `timestamp` INTEGER NOT NULL,
     `value` REAL NOT NULL,
     `detail` TEXT NOT NULL,
-    `seq` INTEGER NOT NULL
+    `seq` INTEGER NOT NULL,
+    `instanceId` TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS `index_plugin_raw_record_pluginId_date`
-    ON `plugin_raw_record` (`pluginId`, `date`);
+    ON `plugin_raw_record` (`pluginId`, `instanceId`, `date`);
 CREATE INDEX IF NOT EXISTS `index_plugin_raw_record_pluginId_date_metricKey`
-    ON `plugin_raw_record` (`pluginId`, `date`, `metricKey`);
+    ON `plugin_raw_record` (`pluginId`, `instanceId`, `date`, `metricKey`);
 
 -- 记录「某个插件的某个指标在某天被查询过」。
 --
@@ -51,29 +54,37 @@ CREATE TABLE `plugin_metric_query` (
     `pluginId` TEXT NOT NULL,
     `date` TEXT NOT NULL,
     `metricKey` TEXT NOT NULL,
-    PRIMARY KEY(`pluginId`, `date`, `metricKey`)
+    `instanceId` TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY(`pluginId`, `instanceId`, `date`, `metricKey`)
 );
 
 CREATE INDEX IF NOT EXISTS `index_plugin_metric_query_pluginId_date`
-    ON `plugin_metric_query` (`pluginId`, `date`);
+    ON `plugin_metric_query` (`pluginId`, `instanceId`, `date`);
 
 -- ============ 凭据查询 ============
 
 selectCredential:
-SELECT `cipherText` FROM `plugin_credential` WHERE `pluginId` = ? AND `slot` = ?;
+SELECT `cipherText` FROM `plugin_credential`
+WHERE `pluginId` = ? AND `instanceId` = ? AND `slot` = ?;
 
 selectCredentialSlots:
-SELECT `slot` FROM `plugin_credential` WHERE `pluginId` = ? ORDER BY `slot` ASC;
+SELECT `slot` FROM `plugin_credential`
+WHERE `pluginId` = ? AND `instanceId` = ? ORDER BY `slot` ASC;
 
 insertCredential:
-INSERT OR REPLACE INTO `plugin_credential`(`pluginId`, `slot`, `cipherText`, `updatedAt`)
-VALUES (?, ?, ?, ?);
+INSERT OR REPLACE INTO `plugin_credential`(`pluginId`, `slot`, `cipherText`, `updatedAt`, `instanceId`)
+VALUES (?, ?, ?, ?, ?);
 
+-- 不限定实例：卸载时清空该插件全部账号
 deleteCredentialsByPlugin:
 DELETE FROM `plugin_credential` WHERE `pluginId` = ?;
 
+-- 只清一个账号实例的凭据（删除该账号）
+deleteCredentialsByInstance:
+DELETE FROM `plugin_credential` WHERE `pluginId` = ? AND `instanceId` = ?;
+
 deleteCredentialSlot:
-DELETE FROM `plugin_credential` WHERE `pluginId` = ? AND `slot` = ?;
+DELETE FROM `plugin_credential` WHERE `pluginId` = ? AND `instanceId` = ? AND `slot` = ?;
 
 -- ============ 原始条目查询 ============
 
@@ -81,29 +92,33 @@ DELETE FROM `plugin_credential` WHERE `pluginId` = ? AND `slot` = ?;
 -- 同一秒可能有多条采样点，光按时间排会让每次展示的顺序都不稳定
 selectRawRecordsInRange:
 SELECT * FROM `plugin_raw_record`
-WHERE `pluginId` = ? AND `date` BETWEEN ? AND ?
+WHERE `pluginId` = ? AND `instanceId` = ? AND `date` BETWEEN ? AND ?
 ORDER BY `date` DESC, `metricKey` ASC, `seq` ASC, `id` ASC;
 
 selectEarliestRawRecordDate:
-SELECT MIN(`date`) FROM `plugin_raw_record` WHERE `pluginId` = ?;
+SELECT MIN(`date`) FROM `plugin_raw_record` WHERE `pluginId` = ? AND `instanceId` = ?;
 
 selectLatestRawRecordDate:
-SELECT MAX(`date`) FROM `plugin_raw_record` WHERE `pluginId` = ?;
+SELECT MAX(`date`) FROM `plugin_raw_record` WHERE `pluginId` = ? AND `instanceId` = ?;
 
 insertRawRecord:
 INSERT INTO `plugin_raw_record`(
-    `pluginId`, `date`, `metricKey`, `timestamp`, `value`, `detail`, `seq`
-) VALUES (?, ?, ?, ?, ?, ?, ?);
+    `pluginId`, `date`, `metricKey`, `timestamp`, `value`, `detail`, `seq`, `instanceId`
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
 
 -- 必须带 metricKey：只按天清会让「这天只有步数」的同步顺手删掉库里已有的睡眠条目，
 -- 表现为「同步一次原始数据反而变少了」
 deleteRawRecordsByDateAndMetric:
 DELETE FROM `plugin_raw_record`
-WHERE `pluginId` = ? AND `date` = ? AND `metricKey` = ?;
+WHERE `pluginId` = ? AND `instanceId` = ? AND `date` = ? AND `metricKey` = ?;
 
--- 卸载时「清除数据」用：整插件清空，不按天
+-- 卸载时「清除数据」用：整插件清空，不按天、不按实例
 deleteRawRecordsByPlugin:
 DELETE FROM `plugin_raw_record` WHERE `pluginId` = ?;
+
+-- 只清一个账号实例的原始条目
+deleteRawRecordsByInstance:
+DELETE FROM `plugin_raw_record` WHERE `pluginId` = ? AND `instanceId` = ?;
 
 clearAllRawRecords:
 DELETE FROM `plugin_raw_record`;
@@ -112,19 +127,23 @@ DELETE FROM `plugin_raw_record`;
 
 -- 用 REPLACE：同一天重复查询同一指标不该报主键冲突
 insertMetricQuery:
-INSERT OR REPLACE INTO `plugin_metric_query`(`pluginId`, `date`, `metricKey`)
-VALUES (?, ?, ?);
+INSERT OR REPLACE INTO `plugin_metric_query`(`pluginId`, `date`, `metricKey`, `instanceId`)
+VALUES (?, ?, ?, ?);
 
 selectMetricQueriesInRange:
 SELECT DISTINCT `metricKey` FROM `plugin_metric_query`
-WHERE `pluginId` = ? AND `date` BETWEEN ? AND ?;
+WHERE `pluginId` = ? AND `instanceId` = ? AND `date` BETWEEN ? AND ?;
 
 selectEarliestMetricQueryDate:
-SELECT MIN(`date`) FROM `plugin_metric_query` WHERE `pluginId` = ?;
+SELECT MIN(`date`) FROM `plugin_metric_query` WHERE `pluginId` = ? AND `instanceId` = ?;
 
 -- 与 deleteRawRecordsByPlugin 配套：痕迹不清，详情页仍会列出「查过但暂无数据」
 deleteMetricQueriesByPlugin:
 DELETE FROM `plugin_metric_query` WHERE `pluginId` = ?;
+
+-- 只清一个账号实例的查询痕迹
+deleteMetricQueriesByInstance:
+DELETE FROM `plugin_metric_query` WHERE `pluginId` = ? AND `instanceId` = ?;
 
 clearAllMetricQueries:
 DELETE FROM `plugin_metric_query`;

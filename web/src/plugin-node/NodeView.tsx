@@ -5,7 +5,7 @@ import { Card } from '../components/Card'
 import { PluginFrame } from '../plugin-iframe/PluginFrame'
 import { usePluginWeb } from '../store/pluginWeb'
 import { useSurface } from '../store/surface'
-import { useWidgets } from '../store/widgets'
+import { useWidgets, widgetCacheKey } from '../store/widgets'
 import { InputNodeView, SelectNodeView, SliderNodeView } from './NodeControls'
 import { NodeChat } from './NodeChat'
 import { NodePicker } from './NodePicker'
@@ -319,11 +319,14 @@ export function NodeView({
 export function WidgetCard({
   pluginId,
   widgetId,
+  instanceId = '',
 }: {
   pluginId: string
   widgetId: string
+  /** 卡片绑定的账号实例；默认实例为空串 */
+  instanceId?: string
 }) {
-  const key = `${pluginId}/${widgetId}`
+  const key = widgetCacheKey(pluginId, widgetId, instanceId)
   // M7：先问宿主有没有网页入口。有就用 iframe 渲染整页，没有才回落到节点树。
   const page = usePluginWeb((s) => s.pages[pluginId])
   const pageChecked = usePluginWeb((s) => s.checked[pluginId])
@@ -354,31 +357,31 @@ export function WidgetCard({
 
   useEffect(() => {
     if (!useTree) return
-    void loadTree(pluginId, widgetId)
-  }, [useTree, pluginId, widgetId, loadTree])
+    void loadTree(pluginId, widgetId, instanceId)
+  }, [useTree, pluginId, widgetId, instanceId, loadTree])
 
   useEffect(() => {
     if (!useTree) return
     const onFocus = () => {
-      void loadTree(pluginId, widgetId)
+      void loadTree(pluginId, widgetId, instanceId)
     }
     window.addEventListener('focus', onFocus)
     return () => window.removeEventListener('focus', onFocus)
-  }, [useTree, pluginId, widgetId, loadTree])
+  }, [useTree, pluginId, widgetId, instanceId, loadTree])
 
   // 含绑定节点的卡片靠轮询逼近实时；iframe 形态由插件自己的事件驱动
   useEffect(() => {
     if (!useTree) return
-    startPolling(pluginId, widgetId)
-    return () => stopPolling(pluginId, widgetId)
-  }, [useTree, pluginId, widgetId, startPolling, stopPolling])
+    startPolling(pluginId, widgetId, instanceId)
+    return () => stopPolling(pluginId, widgetId, instanceId)
+  }, [useTree, pluginId, widgetId, instanceId, startPolling, stopPolling])
 
   async function handleAction(actionId: string, value?: string) {
     if (busy) return
     setBusy(true)
     setNotice(null)
     try {
-      const result = await runAction(pluginId, widgetId, actionId, value)
+      const result = await runAction(pluginId, widgetId, actionId, value, instanceId)
       if (!result.ok) setNotice(result.message ?? '操作失败')
       else if (result.message) setNotice(result.message)
     } catch (e) {
@@ -394,7 +397,7 @@ export function WidgetCard({
     setBusy(true)
     setNotice(null)
     try {
-      const result = await submitSession(pluginId, widgetId, sessionKey, text)
+      const result = await submitSession(pluginId, widgetId, sessionKey, text, instanceId)
       if (!result.ok) setNotice(result.message ?? '发送失败')
       else if (result.message) setNotice(result.message)
     } catch (e) {
@@ -442,7 +445,7 @@ export function WidgetCard({
   if (page?.available) {
     return (
       <Card>
-        <PluginFrame pluginId={pluginId} title={page.entry ?? undefined} />
+        <PluginFrame pluginId={pluginId} instanceId={instanceId} title={page.entry ?? undefined} />
       </Card>
     )
   }

@@ -52,7 +52,8 @@ CREATE TABLE `capture_rule` (
     `weekdayMask` TEXT NOT NULL,
     `anchorDay` INTEGER NOT NULL,
     `anchorMonth` INTEGER NOT NULL,
-    `updatedAt` INTEGER NOT NULL
+    `updatedAt` INTEGER NOT NULL,
+    `instanceId` TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS `index_capture_rule_packageName` ON `capture_rule` (`packageName`);

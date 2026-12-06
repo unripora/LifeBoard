@@ -22,6 +22,7 @@ import com.lifeboard.shared.platform.StreamingSourcePlugin
 import com.lifeboard.shared.plugin.fs.AndroidPluginFileSystem
 import com.lifeboard.shared.plugin.js.PluginDirWatcher
 import com.lifeboard.shared.repository.PluginDataPurger
+import com.lifeboard.shared.repository.model.PluginInstanceRecord
 import com.lifeboard.server.plugin.js.JsPluginInstallService
 import com.lifeboard.server.plugin.js.JsPluginLoader
 import kotlinx.coroutines.CoroutineScope
@@ -336,6 +337,7 @@ object PluginManager {
         pluginId: String,
         inputs: Map<String, String> = emptyMap(),
         options: LoginOptions? = null,
+        instanceId: String = "",
     ): LoginResult {
         val appContext = context.applicationContext
         val plugin = findPlugin(appContext, pluginId)
@@ -351,7 +353,11 @@ object PluginManager {
         // 直接在调用方线程（通常是主线程）跑会把界面卡到超时。
         return withContext(Dispatchers.IO) {
             runCatching {
-                plugin.plugin.login(HostPluginContext(pluginId, appContext), inputs, options)
+                plugin.plugin.login(
+                    HostPluginContext(pluginId, appContext, instanceId),
+                    inputs,
+                    options,
+                )
             }.getOrElse { e ->
                 LoginResult.Failure("插件登录时出错：${e.message ?: e::class.simpleName}")
             }
@@ -364,7 +370,11 @@ object PluginManager {
      * 未信任时不进插件代码：撤销信任只是给已加载实例打标记，实例本身还在，
      * 继续调用就等于「已经让用户停用了，却还在执行插件的代码、还能碰凭据」。
      */
-    suspend fun authState(context: Context, pluginId: String): AuthState? {
+    suspend fun authState(
+        context: Context,
+        pluginId: String,
+        instanceId: String = "",
+    ): AuthState? {
         val appContext = context.applicationContext
         val plugin = findPlugin(appContext, pluginId) ?: return AuthState.LoggedOut
         if (!plugin.trusted) return AuthState.LoggedOut
@@ -373,7 +383,7 @@ object PluginManager {
         // 若当成插件给出的结论，界面就会在用户明明登录着的时候显示未登录
         return withContext(Dispatchers.IO) {
             runCatching {
-                plugin.plugin.authState(HostPluginContext(pluginId, appContext))
+                plugin.plugin.authState(HostPluginContext(pluginId, appContext, instanceId))
             }.getOrElse {
                 AppLogger.warn("插件 $pluginId 的 authState 调用失败：${it.message ?: it::class.simpleName}")
                 null
@@ -388,12 +398,14 @@ object PluginManager {
      * 这时候再跑它的登出逻辑，等于让一个已被停用的插件继续接触凭据。
      * 真要清干净，走详情页的「清除凭据」，那是宿主直接删库。
      */
-    suspend fun logout(context: Context, pluginId: String) {
+    suspend fun logout(context: Context, pluginId: String, instanceId: String = "") {
         val appContext = context.applicationContext
         val plugin = findPlugin(appContext, pluginId) ?: return
         if (!plugin.trusted) return
         withContext(Dispatchers.IO) {
-            runCatching { plugin.plugin.logout(HostPluginContext(pluginId, appContext)) }
+            runCatching {
+                plugin.plugin.logout(HostPluginContext(pluginId, appContext, instanceId))
+            }
         }
     }
 
@@ -405,13 +417,17 @@ object PluginManager {
      * 插件未加载、未信任或抛异常时返回 null：详情页还有宿主固定的通用信息与通用操作，
      * 不该因为插件自己出错就整页打不开；未信任的更不该再被调用。
      */
-    suspend fun detailUi(context: Context, pluginId: String): PluginNode? {
+    suspend fun detailUi(
+        context: Context,
+        pluginId: String,
+        instanceId: String = "",
+    ): PluginNode? {
         val appContext = context.applicationContext
         val plugin = findPlugin(appContext, pluginId) ?: return null
         if (!plugin.trusted) return null
         return withContext(Dispatchers.IO) {
             runCatching {
-                plugin.plugin.detailUi(HostPluginContext(pluginId, appContext))
+                plugin.plugin.detailUi(HostPluginContext(pluginId, appContext, instanceId))
             }.getOrNull()
         }
     }
@@ -422,13 +438,17 @@ object PluginManager {
      * 与 [detailUi] 同样的信任与异常边界：未加载/未信任/抛异常返回 null，
      * 由调用方把「问不出来」与「明确没有卡片」区分开。
      */
-    suspend fun headerUi(context: Context, pluginId: String): List<HeaderCard>? {
+    suspend fun headerUi(
+        context: Context,
+        pluginId: String,
+        instanceId: String = "",
+    ): List<HeaderCard>? {
         val appContext = context.applicationContext
         val plugin = findPlugin(appContext, pluginId) ?: return null
         if (!plugin.trusted) return null
         return withContext(Dispatchers.IO) {
             runCatching {
-                plugin.plugin.headerUi(HostPluginContext(pluginId, appContext))
+                plugin.plugin.headerUi(HostPluginContext(pluginId, appContext, instanceId))
             }.getOrNull()
         }
     }
@@ -449,6 +469,7 @@ object PluginManager {
         pluginId: String,
         actionId: String,
         value: String? = null,
+        instanceId: String = "",
     ): ActionResult {
         val appContext = context.applicationContext
         val plugin = findPlugin(appContext, pluginId)
@@ -460,7 +481,11 @@ object PluginManager {
 
         val result = withContext(Dispatchers.IO) {
             runCatching {
-                plugin.plugin.onAction(HostPluginContext(pluginId, appContext), actionId, value)
+                plugin.plugin.onAction(
+                    HostPluginContext(pluginId, appContext, instanceId),
+                    actionId,
+                    value,
+                )
             }.getOrElse { e ->
                 // 第三方插件未必守规矩，异常不能打到 UI 上
                 ActionResult.ShowMessage("插件处理操作时出错：${e.message ?: e::class.simpleName}")
@@ -477,7 +502,7 @@ object PluginManager {
             return ActionResult.ShowMessage("同步未完成，请检查登录状态与网络后重试")
         }
         // 采集成功：优先用插件自己刚算好的区块，它最清楚该显示什么
-        return ActionResult.RefreshUi(detailUi(appContext, pluginId))
+        return ActionResult.RefreshUi(detailUi(appContext, pluginId, instanceId))
     }
 
     /**
@@ -491,6 +516,17 @@ object PluginManager {
         (findPlugin(context.applicationContext, pluginId)?.plugin as? StreamingSourcePlugin)
             ?.streamDeltas ?: emptyFlow()
 
+    // ---- 实例 ----
+
+    /**
+     * 该插件当前需要展示/采集的账号实例。
+     *
+     * 默认账号在升级后可能还没有 `plugin_instance` 行，这里按默认账号兜底返回，
+     * 但对已被用户软删的账号不会复活（规则集中在 [PluginInstances]）。
+     */
+    suspend fun instances(context: Context, pluginId: String): List<PluginInstanceRecord> =
+        PluginInstances.list(context.applicationContext, pluginId)
+
     // ---- 会话 ----
 
     /**
@@ -503,13 +539,17 @@ object PluginManager {
         context: Context,
         pluginId: String,
         config: SessionConfig,
+        instanceId: String = "",
     ): Boolean {
         val appContext = context.applicationContext
         val plugin = findPlugin(appContext, pluginId) ?: return false
         if (!plugin.trusted) return false
         return withContext(Dispatchers.IO) {
             runCatching {
-                plugin.plugin.onSessionStart(HostPluginContext(pluginId, appContext), config)
+                plugin.plugin.onSessionStart(
+                    HostPluginContext(pluginId, appContext, instanceId),
+                    config,
+                )
             }.getOrElse {
                 AppLogger.warn("插件 $pluginId 启动会话失败：${it.message ?: it::class.simpleName}")
                 false
@@ -522,13 +562,17 @@ object PluginManager {
         context: Context,
         pluginId: String,
         event: SessionEvent,
+        instanceId: String = "",
     ): SessionAction {
         val appContext = context.applicationContext
         val plugin = findPlugin(appContext, pluginId) ?: return SessionAction.Continue
         if (!plugin.trusted) return SessionAction.Stop("插件已停止使用")
         return withContext(Dispatchers.IO) {
             runCatching {
-                plugin.plugin.onSessionEvent(HostPluginContext(pluginId, appContext), event)
+                plugin.plugin.onSessionEvent(
+                    HostPluginContext(pluginId, appContext, instanceId),
+                    event,
+                )
             }.getOrElse {
                 AppLogger.warn("插件 $pluginId 处理会话事件失败：${it.message ?: it::class.simpleName}")
                 SessionAction.Continue
@@ -537,13 +581,13 @@ object PluginManager {
     }
 
     /** 结束会话；插件未加载或未信任时什么都不做 */
-    suspend fun sessionStop(context: Context, pluginId: String) {
+    suspend fun sessionStop(context: Context, pluginId: String, instanceId: String = "") {
         val appContext = context.applicationContext
         val plugin = findPlugin(appContext, pluginId) ?: return
         if (!plugin.trusted) return
         withContext(Dispatchers.IO) {
             runCatching {
-                plugin.plugin.onSessionStop(HostPluginContext(pluginId, appContext))
+                plugin.plugin.onSessionStop(HostPluginContext(pluginId, appContext, instanceId))
             }.onFailure {
                 AppLogger.warn("插件 $pluginId 停止会话失败：${it.message ?: it::class.simpleName}")
             }

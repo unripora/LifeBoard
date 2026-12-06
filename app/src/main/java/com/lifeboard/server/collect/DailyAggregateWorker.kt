@@ -179,6 +179,8 @@ class DailyAggregateWorker(
                 put(LifeBoardContract.COL_DATE, record.date)
                 put(LifeBoardContract.COL_BUCKET, record.bucket.name)
                 put(LifeBoardContract.COL_VALUE, record.value)
+                // 实例必须随指标一起落库：只写 sourceKey 会让两个账号的数据互相覆盖
+                put(LifeBoardContract.COL_INSTANCE_ID, record.instanceId)
             },
         )
     }

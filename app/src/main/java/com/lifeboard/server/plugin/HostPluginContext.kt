@@ -23,6 +23,8 @@ import java.io.File
 class HostPluginContext(
     pluginId: String,
     context: Context,
+    /** 账号实例；空串为默认账号，与共享层同一约定 */
+    override val instanceId: String = "",
 ) : PluginContext {
 
     private val appContext = context.applicationContext
@@ -30,11 +32,14 @@ class HostPluginContext(
     private val delegate = SharedHostPluginContext(
         pluginId = pluginId,
         filesDirPathProvider = {
-            pluginDataDir(appContext, pluginId).also { if (!it.exists()) it.mkdirs() }.absolutePath
+            pluginDataDir(appContext, pluginId, instanceId)
+                .also { if (!it.exists()) it.mkdirs() }
+                .absolutePath
         },
-        credentialStoreFactory = { id -> vaultStore(id) },
+        credentialStoreFactory = { id, iid -> vaultStore(id, iid) },
         metricStore = DatabaseProviders.metricStore(appContext),
         rawRecordSink = AndroidRawRecordSink(appContext),
+        instanceId = instanceId,
     )
 
     /**
@@ -70,18 +75,32 @@ class HostPluginContext(
 
     fun bindCollectDate(date: String) = delegate.bindCollectDate(date)
 
-    private fun vaultStore(pluginId: String): CredentialStore = VaultCredentialStore(pluginId, appContext)
+    private fun vaultStore(pluginId: String, instanceId: String): CredentialStore =
+        VaultCredentialStore(pluginId, instanceId, appContext)
 
     companion object {
         /**
-         * 插件私有目录：`filesDir/plugins/{pluginId}/data`。
+         * 插件私有目录。
          *
-         * 用 pluginId 拼路径前必须校验：pluginId 来自插件 manifest，
-         * 属于外部输入，含 `../` 就能写到别的插件或宿主目录里去。
+         * 默认账号沿用 `filesDir/plugins/{pluginId}/data`，保证升级后老插件的缓存、
+         * 下载文件原地可见；其它实例放到 `plugins/{pluginId}/instances/{instanceId}/data`，
+         * 两个账号互不覆盖。
+         *
+         * 用 pluginId / instanceId 拼路径前必须校验：两者都来自外部输入，
+         * 含 `../` 就能写到别的插件或宿主目录里去。
          */
-        fun pluginDataDir(context: Context, pluginId: String): File {
+        fun pluginDataDir(context: Context, pluginId: String, instanceId: String = ""): File {
             require(SharedHostPluginContext.isSafePluginId(pluginId)) { "非法 pluginId：$pluginId" }
-            return File(File(File(context.applicationContext.filesDir, "plugins"), pluginId), "data")
+            require(SharedHostPluginContext.isSafeInstanceId(instanceId)) {
+                "非法 instanceId：$instanceId"
+            }
+            val root = File(File(context.applicationContext.filesDir, "plugins"), pluginId)
+            val dir = if (instanceId.isEmpty()) {
+                root
+            } else {
+                File(File(root, "instances"), instanceId)
+            }
+            return File(dir, "data")
         }
 
         fun isSafePluginId(pluginId: String): Boolean =
@@ -92,22 +111,24 @@ class HostPluginContext(
 /** 把 [CredentialVault] 收窄成「只认本插件」的存取口 */
 private class VaultCredentialStore(
     private val pluginId: String,
+    private val instanceId: String,
     private val context: Context,
 ) : CredentialStore {
 
     override suspend fun get(slot: String): String? =
-        CredentialVault.read(context, pluginId, slot)
+        CredentialVault.read(context, pluginId, slot, instanceId)
 
     override suspend fun put(slot: String, value: String) {
-        CredentialVault.write(context, pluginId, slot, value)
+        CredentialVault.write(context, pluginId, slot, value, instanceId)
     }
 
     override suspend fun remove(slot: String) {
-        CredentialVault.clearSlot(context, pluginId, slot)
+        CredentialVault.clearSlot(context, pluginId, slot, instanceId)
     }
 
+    /** 插件自己清空时只清当前实例，不能顺手删掉同插件其他账号 */
     override suspend fun clear() {
-        CredentialVault.clearPlugin(context, pluginId)
+        CredentialVault.clearInstance(context, pluginId, instanceId)
     }
 }
 
@@ -115,14 +136,20 @@ private class VaultCredentialStore(
 private class AndroidRawRecordSink(private val context: Context) : RawRecordSink {
     override suspend fun stage(
         pluginId: String,
+        instanceId: String,
         metricKey: String,
         records: List<RawRecord>,
         date: String,
     ) {
-        RawRecordCollector.stage(context, pluginId, metricKey, records, date)
+        RawRecordCollector.stage(context, pluginId, instanceId, metricKey, records, date)
     }
 
-    override suspend fun markQueried(pluginId: String, metricKey: String, date: String) {
-        RawRecordCollector.markQueried(context, pluginId, metricKey, date)
+    override suspend fun markQueried(
+        pluginId: String,
+        instanceId: String,
+        metricKey: String,
+        date: String,
+    ) {
+        RawRecordCollector.markQueried(context, pluginId, instanceId, metricKey, date)
     }
 }
