@@ -15,12 +15,16 @@ export const PANEL_GRID_COMPONENT = 'PanelCardWidget'
 /** 布局坐标的基准列数：屏幕上的列数在 2–4 之间切换，存储统一折算到 12 列 */
 export const PANEL_GRID_COLUMNS = 12
 
-/** 单行高度（px）与卡片间距（px） */
-export const PANEL_GRID_ROW_HEIGHT = 60
+/** 单行高度（px）与卡片间距（px）
+ *
+ * 行高 20px 是为插件卡「按内容自适应」留出的细粒度：
+ * 卡片像素高度 = h × 20 + (h - 1) × 8，量化误差不超过一行。
+ */
+export const PANEL_GRID_ROW_HEIGHT = 20
 export const PANEL_GRID_MARGIN = 8
 
-/** 布局存储版本 */
-export const PANEL_GRID_VERSION = 1
+/** 布局存储版本；v1（60px 行高）读取时按像素等价迁移到 v2 */
+export const PANEL_GRID_VERSION = 2
 
 /** 拖动时不触发整卡拖拽的元素（按钮、输入框、编辑条等） */
 export const PANEL_GRID_DRAG_CANCEL =
@@ -70,7 +74,11 @@ export function parsePanelGrid(value: string | null): PanelGridItem[] | null {
     const parsed: unknown = JSON.parse(value)
     if (!parsed || typeof parsed !== 'object') return null
     const stored = parsed as { v?: unknown; items?: unknown }
-    if (stored.v !== PANEL_GRID_VERSION || !Array.isArray(stored.items)) return null
+    // v1 的行高是 60px，v2 是 20px：按像素等价折算行数，避免卡片变矮
+    if ((stored.v !== 1 && stored.v !== PANEL_GRID_VERSION) || !Array.isArray(stored.items)) {
+      return null
+    }
+    const legacy = stored.v === 1
     const items: PanelGridItem[] = []
     for (const raw of stored.items) {
       if (!raw || typeof raw !== 'object') continue
@@ -83,9 +91,11 @@ export function parsePanelGrid(value: string | null): PanelGridItem[] | null {
       items.push({
         id: item.id,
         x: Math.min(x, PANEL_GRID_COLUMNS - 1),
-        y,
+        // 行数只影响纵向排布，y 按行号同倍放大，保持相对顺序
+        // 旧行高 60、新行高 20，像素等价倍数是 3
+        y: legacy ? y * 3 : y,
         w: Math.min(w, PANEL_GRID_COLUMNS),
-        h,
+        h: legacy ? Math.max(1, h * 3) : h,
       })
     }
     return items
@@ -180,16 +190,19 @@ export function buildGridWidgets(
   })
 }
 
-/** 默认行数：待办列表较高，图表/插件卡留出内容空间，其余保持紧凑 */
+/** 默认行数：待办列表较高，图表/插件卡留出内容空间，其余保持紧凑
+ *
+ * 数值已按 20px 行高折算，像素高度与行高 60px 时的旧默认基本一致。
+ */
 export function defaultCardRows(card: PanelCardDto): number {
   switch (card.type) {
     case 'TODO':
-      return 8
+      return 20
     case 'CHART':
     case 'PLUGIN_WIDGET':
-      return 6
+      return 15
     default:
-      return 4
+      return 10
   }
 }
 

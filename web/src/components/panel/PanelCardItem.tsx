@@ -1,9 +1,9 @@
-import { memo } from 'react'
+import { memo, useEffect, useRef } from 'react'
 import { useCharts } from '../../store/charts'
 import { usePanels } from '../../store/panels'
 import { CardEditBar } from './CardEditBar'
 import { PanelCardView } from './PanelCardView'
-import { usePanelActions, usePanelEdit } from './panelContext'
+import { usePanelActions, usePanelEdit, usePanelFit } from './panelContext'
 
 /**
  * 单张卡片的内容。
@@ -16,11 +16,65 @@ function PanelCardItemBase({ cardId, tabId }: { cardId: string; tabId: string })
   const card = usePanels((s) => s.data?.cardsByTab[tabId]?.find((item) => item.cardId === cardId))
   const current = usePanels((s) => (s.overviewTabId === tabId ? s.overview : null))
   const chartData = useCharts((s) => (s.tabId === tabId ? s.data[cardId] : undefined))
+  const { editing } = usePanelEdit()
+  const fit = usePanelFit()
+  // 用 ref 持有最新回调：测量 effect 只随卡片身份重建，不因父组件重渲染反复挂观察器
+  const fitRef = useRef(fit)
+  fitRef.current = fit
+  const fitSlotRef = useRef<HTMLDivElement | null>(null)
+
+  /**
+   * 插件卡按内容实际高度自适应。
+   *
+   * 卡片高度由网格行数决定，这里测「卡片内第一个子元素」的自然高度（含卡片内边距与边框），
+   * 换算成行数交给网格；只在非编辑态生效，编辑态把高度控制权留给用户拖拽。
+   */
+  useEffect(() => {
+    if (editing || card?.type !== 'PLUGIN_WIDGET') return
+    const slot = fitSlotRef.current
+    const cardEl = slot?.querySelector<HTMLElement>(':scope > .lb-card')
+    if (!cardEl) return
+    let frame = 0
+    const measure = () => {
+      window.cancelAnimationFrame(frame)
+      frame = window.requestAnimationFrame(() => {
+        if (cardEl.classList.contains('ui-resizable-resizing')) return
+        const content = cardEl.firstElementChild as HTMLElement | null
+        if (!content) return
+        const style = getComputedStyle(cardEl)
+        const vertical =
+          parseFloat(style.paddingTop) +
+          parseFloat(style.paddingBottom) +
+          parseFloat(style.borderTopWidth) +
+          parseFloat(style.borderBottomWidth)
+        const height =
+          cardEl.scrollHeight > cardEl.clientHeight + 2
+            ? // 卡片当前被压矮、内容溢出时以滚动高度为准，先长到能装下内容
+              Math.max(content.getBoundingClientRect().height + vertical, cardEl.scrollHeight)
+            : content.getBoundingClientRect().height + vertical
+        if (height > 0) fitRef.current.fitToContent(cardId, height)
+      })
+    }
+    const observer = new ResizeObserver(measure)
+    observer.observe(cardEl)
+    // 卡片内容由插件异步加载/轮询更新，子树变化也要重新量一次
+    const mutation = new MutationObserver(measure)
+    mutation.observe(cardEl, { childList: true, subtree: true })
+    measure()
+    return () => {
+      window.cancelAnimationFrame(frame)
+      observer.disconnect()
+      mutation.disconnect()
+    }
+  }, [card?.type, cardId, editing])
 
   if (!card) return null
 
   return (
-    <div className={`lb-cardslot${card.enabled ? '' : ' lb-card-hidden'}`}>
+    <div
+      ref={fitSlotRef}
+      className={`lb-cardslot${card.enabled ? '' : ' lb-card-hidden'}`}
+    >
       <PanelCardView
         card={card}
         current={current}

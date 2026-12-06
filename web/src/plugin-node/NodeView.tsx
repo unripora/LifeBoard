@@ -35,16 +35,19 @@ export function NodeView({
   onAction,
   onSessionSubmit,
   busy,
+  isRoot = false,
 }: {
   node: PluginNodeDto
   onAction: ActionHandler
   onSessionSubmit: (key: string, text: string) => void
   busy: boolean
+  /** 根节点：页签卡片外层已有边框，根节点不再画第二层卡片 */
+  isRoot?: boolean
 }) {
   switch (node.type) {
     case 'column':
       return (
-        <div className={`lb-node-column${node.card ? ' lb-node-card' : ''}`}>
+        <div className={`lb-node-column${node.card && !isRoot ? ' lb-node-card' : ''}`}>
           {node.title ? <div className="lb-node-title">{node.title}</div> : null}
           <Children node={node} onAction={onAction} onSessionSubmit={onSessionSubmit} busy={busy} />
         </div>
@@ -102,7 +105,7 @@ export function NodeView({
     }
     case 'text':
       return (
-        <div className={`lb-node-text${node.card ? ' lb-node-card' : ''}`}>
+        <div className={`lb-node-text${node.card && !isRoot ? ' lb-node-card' : ''}`}>
           {node.title ? (
             <div
               className={`lb-node-text-title${
@@ -455,6 +458,7 @@ export function WidgetCard({
       {tree ? (
         <NodeView
           node={tree}
+          isRoot
           onAction={(id, value) => void handleAction(id, value)}
           onSessionSubmit={(key, text) => void handleSessionSubmit(key, text)}
           busy={busy}

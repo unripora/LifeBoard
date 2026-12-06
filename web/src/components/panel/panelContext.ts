@@ -27,8 +27,14 @@ export interface PanelEditValue {
   targets: PanelTabDto[]
 }
 
+/** 插件卡自适应：按内容像素高度调整所在网格项的行数 */
+export interface PanelFitValue {
+  fitToContent: (cardId: string, contentHeight: number) => void
+}
+
 export const PanelActionsContext = createContext<PanelActionsValue | null>(null)
 export const PanelEditContext = createContext<PanelEditValue | null>(null)
+export const PanelFitContext = createContext<PanelFitValue | null>(null)
 
 export function usePanelActions(): PanelActionsValue {
   const value = useContext(PanelActionsContext)
@@ -39,5 +45,11 @@ export function usePanelActions(): PanelActionsValue {
 export function usePanelEdit(): PanelEditValue {
   const value = useContext(PanelEditContext)
   if (!value) throw new Error('usePanelEdit 必须在 PanelGrid 内使用')
+  return value
+}
+
+export function usePanelFit(): PanelFitValue {
+  const value = useContext(PanelFitContext)
+  if (!value) throw new Error('usePanelFit 必须在 PanelGrid 内使用')
   return value
 }

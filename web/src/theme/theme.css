@@ -3373,21 +3373,37 @@ body {
   margin: 0;
 }
 
-/* 编辑条浮在卡片底部：不参与高度计算，卡片仍占满网格单元 */
-.lb-gsitem > .lb-card-edit,
-.lb-rglitem > .lb-card-edit {
-  position: absolute;
-  left: 6px;
-  right: 6px;
-  bottom: 6px;
-  z-index: 3;
-  margin: 0;
-  padding: 6px 8px;
-  border-radius: 10px;
+/* 编辑态选中的卡片 */
+.lb-gsitem-selected > .lb-cardslot > .lb-card {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+/* 编辑操作条：固定在页面底部，选中卡片后出现，不占卡片高度 */
+.lb-edit-dock {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(760px, calc(100vw - 32px));
+  padding: 8px 12px;
   border: 1px solid var(--outline-variant);
-  background: color-mix(in srgb, var(--surface) 94%, transparent);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.12);
-  backdrop-filter: none;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--surface) 96%, transparent);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+  backdrop-filter: blur(8px);
+}
+
+/* 底部操作条复用卡片编辑条：去掉行内边距与分隔线 */
+.lb-edit-dock .lb-card-edit {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  flex-wrap: nowrap;
 }
 
 /* 非编辑态不显示缩放把手，也不给“可拖动”的手型 */
