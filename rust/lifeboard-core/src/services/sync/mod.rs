@@ -18,10 +18,15 @@ pub mod merge;
 pub mod runner;
 pub mod snapshot;
 mod source_keys;
+mod streaks;
 pub mod transport;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod regression_tests;
+#[cfg(test)]
+mod streak_tests;
 
 pub use backup::{
     backup_now, export_local, import_local, list_backups, restore_backup, BackupInfo,

@@ -195,6 +195,7 @@ fn write_archive(
     device_id: &str,
     archive: &BackupArchive,
 ) -> Result<(), SyncError> {
+    transport.ensure_dir(root).map_err(SyncError::from)?;
     transport
         .ensure_dir(&join_url(root, "backups"))
         .map_err(SyncError::from)?;

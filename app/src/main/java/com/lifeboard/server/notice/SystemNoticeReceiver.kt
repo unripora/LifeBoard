@@ -79,13 +79,12 @@ class SystemNoticeReceiver : BroadcastReceiver() {
         text: String,
         content: String,
     ) {
+        // 没配规则的应用直接丢弃：hook 通道对全系统的每条通知都会上报，
+        // 如果不先做这一道过滤，后台只会被无意义地反复唤醒并写库
+        val rules = CaptureRuleCache.rules(context, pkg)
+        if (rules.isEmpty()) return
         val ruleStore = DatabaseProviders.ruleStore(context)
-        val rules = ruleStore.getEnabledRulesByPackage(pkg)
-        val hits = if (rules.isEmpty()) {
-            emptyList()
-        } else {
-            CaptureRuleMatcher.match(rules, content, LocalDateTime.now())
-        }
+        val hits = CaptureRuleMatcher.match(rules, content, LocalDateTime.now())
 
         runCatching {
             ruleStore.insertRawNotification(
@@ -97,7 +96,10 @@ class SystemNoticeReceiver : BroadcastReceiver() {
                     postedAt = System.currentTimeMillis(),
                 ),
             )
-            ruleStore.trimRawNotifications(200)
+            // 攒够一批再裁剪，避免每条通知一次 DELETE
+            if (rawInsertCount.incrementAndGet() % TRIM_EVERY_INSERTS == 0) {
+                ruleStore.trimRawNotifications(200)
+            }
         }.onFailure { Log.w(TAG, "log raw failed", it) }
 
         if (hits.isEmpty()) return
@@ -153,6 +155,11 @@ class SystemNoticeReceiver : BroadcastReceiver() {
         const val EXTRA_TITLE = "title"
         const val EXTRA_TEXT = "text"
         private const val CROSS_CHANNEL_WINDOW_MS = 5_000L
+
+        /** 每记这么多条原始流水才裁剪一次，减少后台写事务 */
+        private const val TRIM_EVERY_INSERTS = 20
+
+        private val rawInsertCount = java.util.concurrent.atomic.AtomicInteger()
         private val lastSeen = LinkedHashMap<String, Long>()
     }
 }

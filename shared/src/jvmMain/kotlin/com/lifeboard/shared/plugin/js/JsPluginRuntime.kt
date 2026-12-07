@@ -288,16 +288,26 @@ class JsPluginRuntime private constructor(
      * 回调线程）。没有泵时，后台循环会停在某个 await 上不再前进，
      * 表现为「连接还在、消息却不再处理」。
      *
-     * 间隔取 5 ms：单次空转实测 4~6 µs（M0 验证），空转开销约为千分之一 CPU；
-     * 再小会把专用线程压满，再大则后台消息处理出现可感知延迟。
-     * 用协程 `delay` 而不是定时器线程：等待期间不占线程，推进时才回到专用线程。
+     * 间隔分两档：本轮推进到了 job 就保持 5 ms；空转则退到 100 ms。
+     *
+     * 为什么不能一直 5 ms：那是每秒 200 次唤醒，每个存活插件运行时各一份。
+     * 前台时用户感知不到，但应用常驻后台（前台服务让进程不被冻结）时，
+     * 几千次/分钟的空转唤醒会持续打断 CPU 休眠，是待机耗电的主要来源之一。
+     *
+     * 空转退到 100 ms 不影响正确性：宿主异步结果落地走
+     * [resolveAndDrain] 会直接推进 job queue，不依赖常驻泵；
+     * 泵只兜底「没有回调自己推进」的后台循环，100 ms 的延迟不可感知。
      */
     private fun startPump() {
         scope.launch {
+            var interval = PUMP_ACTIVE_INTERVAL_MILLIS
             while (true) {
-                delay(PUMP_INTERVAL_MILLIS)
-                runCatching { pumpHook?.invoke() }
-                runCatching { runtime?.drainJobs() }
+                delay(interval)
+                val ran = runCatching {
+                    pumpHook?.invoke()
+                    runtime?.drainJobs() ?: 0
+                }.getOrDefault(0)
+                interval = if (ran > 0) PUMP_ACTIVE_INTERVAL_MILLIS else PUMP_IDLE_INTERVAL_MILLIS
             }
         }
     }
@@ -478,8 +488,11 @@ class JsPluginRuntime private constructor(
         /** 关停等待上限：超时后放弃，交给 native 中断兜底 */
         private const val CLOSE_TIMEOUT_SECONDS = 5L
 
-        /** 常驻泵的推进间隔（毫秒），取值理由见 [startPump] */
-        private const val PUMP_INTERVAL_MILLIS = 5L
+        /** 常驻泵的推进间隔（毫秒）：有 job 推进时的快档，取值理由见 [startPump] */
+        private const val PUMP_ACTIVE_INTERVAL_MILLIS = 5L
+
+        /** 常驻泵空转时的慢档间隔（毫秒），取值理由见 [startPump] */
+        private const val PUMP_IDLE_INTERVAL_MILLIS = 100L
 
         /**
          * 单段同步执行预算：连续这么久没有任何进展即视为卡死，请求中断。

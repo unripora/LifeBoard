@@ -26,7 +26,7 @@ android {
         // 当前 epoch 分钟约 2.9e7，远低于 Android 上限 2.1e9，可长期单调递增。
         val buildStamp = (System.currentTimeMillis() / 60_000L).toInt()
         versionCode = 10_000 + buildStamp
-        versionName = "0.4.10"
+        versionName = "0.4.12"
         // 原 :server 的 androidTest 已并入本模块（M3-3.6）。
         // CredentialVault 依赖 Android Keystore / GCM，JVM 单测覆盖不到，只能真机跑。
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

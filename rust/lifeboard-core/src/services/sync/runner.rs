@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::transport::{join_url, SyncTransport, TransportError};
 use super::{
-    apply_settings, apply_snapshot, decode_snapshot, encode_snapshot, export_snapshot,
+    apply_settings, decode_snapshot, encode_snapshot,
     merge_snapshots, ApplyStats, MergeStats, SyncError, SyncSnapshot, SyncTables, FORMAT_VERSION,
 };
 use crate::db::Db;
@@ -67,12 +67,22 @@ pub fn run_sync(
         }
     }
 
-    let local = export_snapshot(db, device_id, settings)?;
-    let empty_base = empty_like(&local);
-    let base_ref = base.unwrap_or(&empty_base);
-    let (merged, stats) = merge_snapshots(base_ref, &local, &remotes)?;
-
-    let applied = apply_snapshot(db, &merged)?;
+    // 网络已读完，再持有写事务读取本地并合并落地。分开读写会把两者之间的
+    // 任务编辑或打卡写入覆盖回旧快照；IMMEDIATE 同时保护 Android 的其他连接。
+    let (merged, stats, applied) = db.with_writer(|conn| {
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|error| error.to_string())?;
+        let local = super::snapshot::export_with(&tx, device_id, settings)
+            .map_err(|error| error.to_string())?;
+        let empty_base = empty_like(&local);
+        let base_ref = base.unwrap_or(&empty_base);
+        let (merged, stats) = merge_snapshots(base_ref, &local, &remotes)
+            .map_err(|error| error.to_string())?;
+        let applied = super::snapshot::apply_with(&tx, &merged)
+            .map_err(|error| error.to_string())?;
+        tx.commit().map_err(|error| error.to_string())?;
+        Ok((merged, stats, applied))
+    }).map_err(SyncError::Db)?;
     if let Some(store) = settings {
         apply_settings(store, &merged.settings);
     }
@@ -84,7 +94,8 @@ pub fn run_sync(
     let previous = transport.get(&own_url).map_err(SyncError::from)?;
     let changed = previous
         .as_ref()
-        .map(|object| object.bytes != merged_bytes)
+        .and_then(|object| decode_snapshot(&object.bytes).ok())
+        .map(|previous| snapshot_content(&previous) != snapshot_content(&merged))
         .unwrap_or(true);
     if changed {
         // 先把上一版自己的文件存一份，再覆盖；失败不影响本次同步
@@ -105,6 +116,22 @@ pub fn run_sync(
         applied,
         devices: device_count,
     })
+}
+
+/// 导出时间、本地自增 ID 和行顺序不代表业务内容发生变化。
+fn snapshot_content(snapshot: &SyncSnapshot) -> serde_json::Value {
+    let mut content = serde_json::to_value(snapshot).expect("快照序列化不会失败");
+    content.as_object_mut().unwrap().remove("exported_at");
+    for rows in content["tables"].as_object_mut().unwrap().values_mut() {
+        let rows = rows.as_array_mut().unwrap();
+        for row in rows.iter_mut() {
+            if let Some(fields) = row.as_object_mut() {
+                fields.remove("id");
+            }
+        }
+        rows.sort_by_cached_key(serde_json::Value::to_string);
+    }
+    content
 }
 
 fn register_device(

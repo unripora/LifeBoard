@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-fn empty_snapshot(device: &str) -> SyncSnapshot {
+pub(super) fn empty_snapshot(device: &str) -> SyncSnapshot {
     SyncSnapshot {
         format: FORMAT_VERSION,
         schema: SCHEMA_VERSION,
@@ -21,7 +21,7 @@ fn empty_snapshot(device: &str) -> SyncSnapshot {
     }
 }
 
-fn task_row(uid: &str, title: &str, updated_at: i64) -> Value {
+pub(super) fn task_row(uid: &str, title: &str, updated_at: i64) -> Value {
     json!({ "id": 1, "uid": uid, "title": title, "updatedAt": updated_at })
 }
 
@@ -124,7 +124,7 @@ fn 快照编码解码往返() {
     assert_eq!(decoded.tables.task.len(), 1);
 }
 
-fn temp_db(tag: &str) -> (PathBuf, Db) {
+pub(super) fn temp_db(tag: &str) -> (PathBuf, Db) {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -138,13 +138,13 @@ fn temp_db(tag: &str) -> (PathBuf, Db) {
     (path.clone(), Db::open(&path).unwrap())
 }
 
-fn cleanup(path: &Path) {
+pub(super) fn cleanup(path: &Path) {
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
     }
 }
 
-fn insert_task(db: &Db, title: &str, updated_at: i64) -> i64 {
+pub(super) fn insert_task(db: &Db, title: &str, updated_at: i64) -> i64 {
     db.with_writer(|conn| {
         conn.execute(
             "INSERT INTO task(title,sourceType,metricBucket,threshold,weight,remindLevel,\

@@ -11,6 +11,8 @@ import com.lifeboard.plugin.api.MetricBucket
 import com.lifeboard.core.model.MetricRecord
 import com.lifeboard.core.util.Dates
 import com.lifeboard.server.db.DatabaseProviders
+import com.lifeboard.server.notify.HeaderNotificationService
+import com.lifeboard.shared.repository.model.CaptureRuleRecord
 import com.lifeboard.shared.repository.model.RawNotificationRecord
 import com.lifeboard.shared.rules.CaptureRuleMatcher
 import kotlinx.coroutines.CoroutineScope
@@ -61,19 +63,28 @@ class NoticeListenerService : NotificationListenerService() {
         }
 
         scope.launch {
-            runCatching { handleNotification(pkg, title, text) }
-                .onFailure { Log.w(TAG, "handle notification failed", it) }
+            runCatching {
+                // 没配规则的包直接丢弃：不查库、不记流水、不做任何后续处理。
+                // 系统通知量远大于用户关心的应用数量，这一步决定了后台是否被白唤醒。
+                val rules = CaptureRuleCache.rules(this@NoticeListenerService, pkg)
+                if (rules.isEmpty()) return@runCatching
+                handleNotification(pkg, title, text, rules)
+            }.onFailure { Log.w(TAG, "handle notification failed", it) }
         }
     }
 
     /**
      * 用用户配置的规则判定这条通知。
      *
-     * 无论命中与否都记原始流水：关键词写错时这页是唯一证据，
-     * 只记命中的话规则错时永远是空的，等于没有排查手段。
+     * 只有配置了规则的应用才记原始流水：关键词写错时这页是排查证据；
+     * 未配置的应用不记，否则通知栏本身就是一台不停写库的机器。
      */
-    private suspend fun handleNotification(pkg: String, title: String?, text: String) {
-        val rules = DatabaseProviders.ruleStore(this).getEnabledRulesByPackage(pkg)
+    private suspend fun handleNotification(
+        pkg: String,
+        title: String?,
+        text: String,
+        rules: List<CaptureRuleRecord>,
+    ) {
         val content = buildString {
             if (!title.isNullOrBlank()) append(title)
             if (text.isNotBlank()) {
@@ -81,16 +92,14 @@ class NoticeListenerService : NotificationListenerService() {
                 append(text)
             }
         }
-        val hits = if (rules.isEmpty()) {
-            emptyList()
-        } else {
-            CaptureRuleMatcher.match(rules, content, LocalDateTime.now())
-        }
+        val hits = CaptureRuleMatcher.match(rules, content, LocalDateTime.now())
 
         runCatching { logRaw(pkg, title, text, hits.map { it.rule.sourceName }) }
             .onFailure { Log.w(TAG, "log raw notification failed", it) }
 
         if (hits.isEmpty()) return
+        // 外部注入：命中即刷新存活状态通知的摘要（后台不轮询，靠事件驱动）
+        HeaderNotificationService.refreshIfRunning()
 
         val date = Dates.todayString()
         val metrics = DatabaseProviders.metricStore(this)
@@ -129,12 +138,20 @@ class NoticeListenerService : NotificationListenerService() {
                 postedAt = System.currentTimeMillis(),
             ),
         )
-        // 顺手裁剪，只留最近 200 条，防止长期使用无限膨胀
-        rules.trimRawNotifications(200)
+        // 裁剪只留最近 200 条，但不必每条通知都做一次 DELETE：
+        // 攒着一起裁能显著减少后台写事务
+        if (rawInsertCount.incrementAndGet() % TRIM_EVERY_INSERTS == 0) {
+            rules.trimRawNotifications(200)
+        }
     }
 
     companion object {
         private const val TAG = "LifeBoardNotice"
+
+        /** 每记这么多条原始流水才裁剪一次，减少后台写事务 */
+        private const val TRIM_EVERY_INSERTS = 20
+
+        private val rawInsertCount = java.util.concurrent.atomic.AtomicInteger()
 
         /** 供权限自检查询服务是否已连接 */
         @Volatile

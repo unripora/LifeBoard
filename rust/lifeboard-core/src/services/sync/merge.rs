@@ -1,7 +1,7 @@
 //! 三方合并：以本地为累加器，逐个并入远端快照。
 //!
 //! 规则：
-//! - 行级 LWW：`updatedAt` 大者胜；相等时本地优先。
+//! - 行级 LWW：`updatedAt` 大者胜；时间相等时按同步字段确定性择优，避免设备分叉。
 //! - `daily_record.completed` 取并集：打卡只会「打上」，不会因为另一台设备记录未完成而撤销。
 //! - 删除靠 `sync_tombstone` 传播：墓碑时间不早于行的更新时间，就把该行剔除。
 //! - 设置项三方比较：本地没改取远端，远端没改保留本地，都改则本地优先并计一次冲突。
@@ -169,9 +169,15 @@ fn merge_rows(
             Some(current) => {
                 let incoming_at = timestamp_of(row, timestamp_field);
                 let current_at = timestamp_of(&current, timestamp_field);
+                // `id` 是设备本地自增值，不属于同步内容；不能让它制造伪冲突或影响并列选择。
+                let incoming_key = sync_row_key(row);
+                let current_key = sync_row_key(&current);
                 let both_changed = base_by_key
                     .get(&row_key)
-                    .map(|base_row| base_row != &current && base_row != row && current != *row)
+                    .map(|base_row| {
+                        let base_key = sync_row_key(base_row);
+                        base_key != current_key && base_key != incoming_key && current_key != incoming_key
+                    })
                     .unwrap_or(false);
 
                 if both_changed {
@@ -181,7 +187,10 @@ fn merge_rows(
                     }
                 }
 
-                if incoming_at > current_at {
+                if incoming_at > current_at
+                    || (incoming_at == current_at
+                        && incoming_wins_tie(base_by_key.get(&row_key), &current, row, union_completed))
+                {
                     let mut winner = row.clone();
                     if union_completed {
                         union_completed_flag(&current, &mut winner);
@@ -329,6 +338,37 @@ fn merge_settings(
         }
     }
     merged
+}
+
+fn incoming_wins_tie(base: Option<&Value>, current: &Value, incoming: &Value, union_completed: bool) -> bool {
+    let current_key = row_key_without_local_fields(current, union_completed);
+    let incoming_key = row_key_without_local_fields(incoming, union_completed);
+    if let Some(base) = base {
+        let base_key = row_key_without_local_fields(base, union_completed);
+        if current_key == base_key {
+            return incoming_key != base_key;
+        }
+        if incoming_key == base_key {
+            return false;
+        }
+    }
+    incoming_key > current_key
+}
+
+fn sync_row_key(row: &Value) -> String {
+    row_key_without_local_fields(row, false)
+}
+
+fn row_key_without_local_fields(row: &Value, ignore_completed: bool) -> String {
+    let Some(fields) = row.as_object() else {
+        return serde_json::to_string(row).expect("JSON 行序列化不会失败");
+    };
+    // 完成标记单独取并集，不能改变其余字段的仲裁顺序。
+    let portable: BTreeMap<_, _> = fields
+        .iter()
+        .filter(|(field, _)| field.as_str() != "id" && !(ignore_completed && field.as_str() == "completed"))
+        .collect();
+    serde_json::to_string(&portable).expect("JSON 行序列化不会失败")
 }
 
 fn timestamp_of(row: &Value, field: &str) -> i64 {

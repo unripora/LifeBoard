@@ -95,7 +95,7 @@ pub fn export_snapshot(
         .map_err(SyncError::Db)
 }
 
-fn export_with(
+pub(super) fn export_with(
     conn: &rusqlite::Connection,
     device_id: &str,
     settings: Option<&dyn SettingsStore>,
@@ -251,7 +251,7 @@ pub(super) fn validate_snapshot(snapshot: &SyncSnapshot) -> Result<(), SyncError
     Ok(())
 }
 
-fn apply_with(tx: &Transaction<'_>, snapshot: &SyncSnapshot) -> Result<ApplyStats, SyncError> {
+pub(super) fn apply_with(tx: &Transaction<'_>, snapshot: &SyncSnapshot) -> Result<ApplyStats, SyncError> {
     let mut rows = 0;
     super::deletion::apply_deletions(tx, &snapshot.tables.sync_tombstone)?;
 
@@ -299,6 +299,8 @@ fn apply_with(tx: &Transaction<'_>, snapshot: &SyncSnapshot) -> Result<ApplyStat
         write_row(tx, "daily_record", &copy, None, false)?;
         rows += 1;
     }
+    // 连击按最终记录重建，关联恢复后的本地任务 ID，并清理旧 ID 下的孤儿状态。
+    super::streaks::rebuild(tx)?;
     for row in &tables.dashboard_tab {
         write_row(tx, "dashboard_tab", as_object(row)?, None, false)?;
         rows += 1;

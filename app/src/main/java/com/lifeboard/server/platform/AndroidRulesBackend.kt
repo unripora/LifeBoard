@@ -7,6 +7,7 @@ import com.lifeboard.plugin.api.MetricBucket
 import com.lifeboard.plugin.api.MetricSpec
 import com.lifeboard.plugin.api.SourceRef
 import com.lifeboard.server.db.DatabaseProviders
+import com.lifeboard.server.notice.CaptureRuleCache
 import com.lifeboard.server.notice.NoticeListenerService
 import com.lifeboard.server.notice.NoticeSourceStatus
 import com.lifeboard.server.notice.ScreenCaptureAccessibilityService
@@ -54,6 +55,8 @@ class AndroidRulesBackend(context: Context) : RulesBackend {
     }
 
     override suspend fun notifyRulesChanged() {
+        // 通知两条通道的包过滤缓存也必须作废，否则新增规则的应用仍会被当成“无关通知”丢掉
+        CaptureRuleCache.invalidate()
         ScreenCaptureAccessibilityService.notifyRulesChanged()
     }
 

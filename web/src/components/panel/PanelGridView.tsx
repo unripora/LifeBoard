@@ -283,7 +283,10 @@ export function PanelGrid({
     .join('|')
 
   useEffect(() => {
-    void refreshCharts(tab.tabId)
+    const refresh = () => void refreshCharts(tab.tabId)
+    refresh()
+    window.addEventListener('lb:sync-applied', refresh)
+    return () => window.removeEventListener('lb:sync-applied', refresh)
   }, [tab.tabId, chartSignature, refreshCharts])
 
   const all = cards.length

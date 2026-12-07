@@ -66,6 +66,7 @@ export function App() {
   useEffect(() => {
     initAutoSync()
     const refreshPanels = () => {
+      void useAppearance.getState().load()
       const panels = usePanels.getState()
       void panels.refresh().then(() => {
         const tabId = usePanels.getState().overviewTabId

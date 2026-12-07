@@ -388,13 +388,16 @@ class ScreenCaptureAccessibilityService : AccessibilityService() {
      * 哪怕立刻 return，进程已经被唤醒、Binder 已经跨进程传输过一次。
      * 设了之后无关应用的事件根本不会送到这里。
      *
-     * 没有规则时退回 `null`（订阅全部）：此时反正是空转，
-     * 而为空就取消订阅会让用户配好规则后必须手动重开无障碍才生效，体验更差。
+     * 没有规则时订阅空数组而不是 `null`：`null` 表示订阅全部应用，
+     * 会让每个应用每次界面变化都唤醒本进程，而这时又一条规则都没有，
+     * 唤醒后只会做几次空查表，纯属白耗电。
+     * 规则变化走 [notifyRulesChanged] → [reloadRules] 重新设置订阅，
+     * 不需要用户手动重开无障碍。
      */
     private fun applyPackageFilter() {
         val packages = rulesByPackage.keys.filter { it.isNotBlank() }
         serviceInfo = (serviceInfo ?: return).apply {
-            packageNames = if (packages.isEmpty()) null else packages.toTypedArray()
+            packageNames = packages.toTypedArray()
         }
     }
     private suspend fun handleTexts(
@@ -407,6 +410,9 @@ class ScreenCaptureAccessibilityService : AccessibilityService() {
         val now = LocalDateTime.now()
         val date = Dates.todayString()
 
+        // 本轮是否有任一文本命中规则：命中说明外部有新数据注入，
+        // 结束前让存活的常驻通知刷新一次摘要（后台不轮询，靠这类事件驱动）
+        var anyHit = false
         // 一次事件里常包含整棵子树的文本，同一条提示会出现多次；
         // 页面重绘还会在几百毫秒内反复触发。
         // 注意去重只用于「防止重复计数」，绝不能挡在写流水和首次计数之前：
@@ -432,6 +438,7 @@ class ScreenCaptureAccessibilityService : AccessibilityService() {
             }.onFailure { Log.w(TAG, "log raw failed", it) }
 
             if (hits.isEmpty()) return@forEach
+            anyHit = true
 
             // 去重放在命中之后，且只拦「同一条命中」的重复计数，
             // 不拦没命中的文本——没命中本来就不计数，拦它只会白占 key。
@@ -463,6 +470,9 @@ class ScreenCaptureAccessibilityService : AccessibilityService() {
                 notifyTaskCompletion(rule, current, next, date)
             }
         }
+        // 命中意味着有新数据注入：让存活的常驻通知刷新一次摘要。
+        // 只复用已有服务实例，不在这里启动前台服务（此刻应用多半在后台）。
+        if (anyHit) com.lifeboard.server.notify.HeaderNotificationService.refreshIfRunning()
     }
 
     /**

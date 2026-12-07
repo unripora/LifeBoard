@@ -1,28 +1,66 @@
 import { bridge } from '../bridge'
+import type { BridgeMethod } from '../bridge/types'
 
 /**
  * 自动同步调度（M4b）。
  *
  * 两个触发源：
- * 1. **改动后防抖**：任务、规则、面板布局、打卡等写方法成功后，30 秒没有新改动就上传一次；
- *    只写不拉，避免每次改动都跑完整同步。
+ * 1. **改动后防抖**：任务、规则、面板布局、打卡等写方法成功后，30 秒没有新改动就同步一次。
  * 2. **间隔检查**：应用启动、回到前台、窗口获得焦点时，距上次成功同步超过配置间隔就跑一次完整同步。
  *
  * 调度放在前端而不是写路径里：`bridge.call` 统一广播成功方法名，
- * 这里按方法名判断是否为写操作。这样不用在每条 Rust/Kotlin 写路径上埋标记。
+ * 这里只识别明确会修改同步数据的写方法，插件采集与设备本地配置不触发上传。
  */
 
-/** 写操作的方法名后缀。`settings.*` 与 `sync.*` 单独排除，避免配置本身引发同步。 */
-const MUTATION_SUFFIX = /\.(save|delete|set|add|move|rename|enabled|restore|create|update|markDone|reevaluate)$/
+/** 只列会修改同步数据的业务写方法，新增接口时需在这里确认其同步范围。 */
+const SYNC_MUTATION_METHODS: ReadonlySet<string> = new Set<BridgeMethod>([
+  'panel.tab.create',
+  'panel.tab.rename',
+  'panel.tab.delete',
+  'panel.tab.move',
+  'panel.tab.enabled',
+  'panel.tab.restore',
+  'panel.card.add',
+  'panel.card.delete',
+  'panel.card.enabled',
+  'panel.card.move',
+  'panel.card.moveTab',
+  'panel.card.config',
+  'panel.card.rebind',
+  'panel.task.save',
+  'panel.task.delete',
+  'panel.task.enabled',
+  'panel.task.markDone',
+  'panel.task.reevaluate',
+  'rules.toggle',
+  'rules.delete',
+  'rules.clearToday',
+  'rules.save',
+  'rules.source.create',
+  'metrics.create',
+])
+
+/** 与同步快照的设置白名单一致；布局另按 web.panel.grid.* 前缀识别。 */
+const SYNC_SETTING_KEYS = new Set(['theme_mode', 'custom_css', 'custom_palette', 'custom_themes'])
 const DEBOUNCE_MS = 30_000
 
 let debounceTimer: ReturnType<typeof setTimeout> | null = null
 let running = false
+let pendingChanges = false
 let started = false
 
-async function run(reason: string) {
-  if (running) return
+async function run(reason: '改动后' | '间隔检查') {
+  if (running) {
+    if (reason === '改动后') pendingChanges = true
+    return
+  }
+  // 本轮会处理开始前的改动，合并尚未触发的防抖计时。
+  if (debounceTimer) {
+    clearTimeout(debounceTimer)
+    debounceTimer = null
+  }
   running = true
+  pendingChanges = false
   try {
     // 触发前再确认一次开关与配置：未启用、未配置凭据、或当前平台没有同步能力时静默退出
     const status = await bridge.call('sync.config.get', undefined)
@@ -34,6 +72,7 @@ async function run(reason: string) {
     console.warn('[sync] 自动同步失败', error)
   } finally {
     running = false
+    if (pendingChanges) scheduleUpload()
   }
 }
 
@@ -53,7 +92,13 @@ function isConfigured(status: {
 }
 
 function scheduleUpload() {
-  if (debounceTimer) clearTimeout(debounceTimer)
+  pendingChanges = true
+  if (debounceTimer) {
+    clearTimeout(debounceTimer)
+    debounceTimer = null
+  }
+  // 同步可能耗时超过防抖窗口；先保留改动，等本轮结束后再计时。
+  if (running) return
   debounceTimer = setTimeout(() => {
     debounceTimer = null
     void run('改动后')
@@ -80,12 +125,10 @@ export function initAutoSync() {
 
   window.addEventListener('lb:bridge-call', (event) => {
     const { method, settingKey } = (event as CustomEvent<{ method: string; settingKey?: string }>).detail
-    if (method === 'settings.set' && settingKey?.startsWith('web.panel.grid.')) {
-      scheduleUpload()
-      return
-    }
-    if (method.startsWith('settings.') || method.startsWith('sync.')) return
-    if (MUTATION_SUFFIX.test(method)) scheduleUpload()
+    const syncedSetting = method === 'settings.set' && settingKey !== undefined && (
+      SYNC_SETTING_KEYS.has(settingKey) || settingKey.startsWith('web.panel.grid.')
+    )
+    if (syncedSetting || SYNC_MUTATION_METHODS.has(method)) scheduleUpload()
   })
 
   const check = () => {

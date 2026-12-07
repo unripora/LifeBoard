@@ -634,7 +634,22 @@ class WebShellActivity : ComponentActivity() {
         // 解绑选择器：核心是进程级单例，不能长期持有已不可见的 Activity
         RustCoreRuntime.bindFilePicker(null)
         webView?.onPause()
+        // 退出前台同步一次摘要：后台不再轮询，通知内容靠这一次刷新定稿
+        HeaderNotificationService.refresh(this)
         super.onPause()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        webView?.resumeTimers()
+    }
+
+    override fun onStop() {
+        // onPause 不暂停 JS 定时器：界面退到后台/灭屏后，页面里的轮询、
+        // 插件网页动画仍在跑。前台服务让进程不被系统冻结，这份开销会一直持续，
+        // 所以完全不可见时显式暂停定时器，回到前台再恢复。
+        webView?.pauseTimers()
+        super.onStop()
     }
 
     override fun onResume() {

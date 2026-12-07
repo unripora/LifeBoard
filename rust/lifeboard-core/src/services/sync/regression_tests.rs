@@ -1,0 +1,207 @@
+//! 近期同步边界的行为回归。
+
+use super::*;
+use super::tests::{cleanup, empty_snapshot, insert_task, task_row, temp_db};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+#[test]
+fn 相同时间戳的多端修改最终收敛且不受本地id影响() {
+    let mut base = empty_snapshot("base");
+    base.tables.task = vec![task_row("u1", "原始", 10)];
+    let snapshots: Vec<_> = [(50, "甲"), (2, "乙"), (99, "丙")]
+        .into_iter()
+        .map(|(id, title)| {
+            let mut snapshot = empty_snapshot(title);
+            let mut row = task_row("u1", title, 20);
+            row["id"] = json!(id);
+            snapshot.tables.task = vec![row];
+            snapshot
+        })
+        .collect();
+    let mut expected = None;
+    for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+        let (merged, _) = merge_snapshots(
+            &base,
+            &snapshots[order[0]],
+            &[snapshots[order[1]].clone(), snapshots[order[2]].clone()],
+        ).unwrap();
+        let title = merged.tables.task[0]["title"].clone();
+        assert_eq!(expected.get_or_insert(title.clone()), &title);
+    }
+}
+
+#[test]
+fn 同一秒仅一端修改时保留真实修改() {
+    let mut base = empty_snapshot("base");
+    base.tables.task = vec![task_row("u1", "z-original", 1000)];
+    let mut edited = base.clone();
+    edited.tables.task[0]["title"] = json!("a-edited");
+    for (local, remote) in [(&base, &edited), (&edited, &base)] {
+        let (merged, stats) = merge_snapshots(&base, local, &[remote.clone()]).unwrap();
+        assert_eq!(merged.tables.task[0]["title"], "a-edited");
+        assert_eq!(stats.conflicts, 0);
+    }
+}
+
+#[test]
+fn 不同本地id不会将单端修改误报为冲突() {
+    let mut base = empty_snapshot("base");
+    base.tables.task = vec![task_row("u1", "原始", 10)];
+    let mut local = base.clone();
+    local.tables.task[0]["id"] = json!(42);
+    let mut remote = base.clone();
+    remote.tables.task[0]["id"] = json!(8);
+    remote.tables.task[0]["title"] = json!("远端修改");
+    remote.tables.task[0]["updatedAt"] = json!(20);
+    let (merged, stats) = merge_snapshots(&base, &local, &[remote]).unwrap();
+    assert_eq!(merged.tables.task[0]["title"], "远端修改");
+    assert_eq!(stats.conflicts, 0);
+}
+
+#[test]
+fn 相同时间戳的打卡并集不影响其他字段的收敛() {
+    let base = empty_snapshot("base");
+    let snapshots: Vec<_> = [(0, 3), (1, 2), (0, 1)]
+        .into_iter()
+        .map(|(completed, value)| {
+            let mut snapshot = empty_snapshot("device");
+            snapshot.tables.daily_record = vec![json!({
+                "taskUid": "u1", "date": "2026-12-01", "updatedAt": 1000,
+                "completed": completed, "value": value,
+            })];
+            snapshot
+        })
+        .collect();
+    let mut expected = None;
+    for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+        let (merged, _) = merge_snapshots(&base, &snapshots[order[0]], &[
+            snapshots[order[1]].clone(), snapshots[order[2]].clone(),
+        ]).unwrap();
+        let row = &merged.tables.daily_record[0];
+        assert_eq!(row["completed"], 1);
+        assert_eq!(expected.get_or_insert(row.clone()), row);
+    }
+}
+
+#[derive(Default)]
+struct RecordingTransport {
+    files: Mutex<HashMap<String, Vec<u8>>>,
+    writes: Mutex<Vec<String>>,
+}
+
+impl SyncTransport for RecordingTransport {
+    fn ensure_dir(&self, _: &str) -> Result<(), TransportError> { Ok(()) }
+
+    fn get(&self, url: &str) -> Result<Option<RemoteObject>, TransportError> {
+        Ok(self.files.lock().unwrap().get(url).map(|bytes| RemoteObject {
+            bytes: bytes.clone(), etag: Some("\"etag\"".into()),
+        }))
+    }
+
+    fn put(&self, url: &str, bytes: &[u8], _: Option<&str>) -> Result<Option<String>, TransportError> {
+        self.files.lock().unwrap().insert(url.into(), bytes.to_vec());
+        self.writes.lock().unwrap().push(url.into());
+        Ok(Some("\"etag\"".into()))
+    }
+}
+
+#[test]
+fn 无业务变化跳过上传且实际修改仍会上传() {
+    let transport = RecordingTransport::default();
+    let (path, db) = temp_db("unchanged-upload");
+    let task_id = insert_task(&db, "原始任务", 1000);
+    let base = run_sync(&transport, "fake://root", &db, "local", None, None).unwrap().merged;
+
+    // 模拟上一份快照来自另一设备的行 ID、行顺序及导出时间，内容仍相同。
+    let own_url = "fake://root/devices/local.json.gz";
+    let mut old = base.clone();
+    old.exported_at = 1;
+    old.tables.task[0]["id"] = json!(999);
+    old.tables.task.reverse();
+    transport.files.lock().unwrap().insert(own_url.into(), encode_snapshot(&old).unwrap());
+    transport.writes.lock().unwrap().clear();
+    let outcome = run_sync(&transport, "fake://root", &db, "local", None, Some(&base)).unwrap();
+    assert!(transport.writes.lock().unwrap().is_empty(), "无变化同步不能覆盖状态与安全备份");
+
+    db.with_writer(|conn| {
+        conn.execute("UPDATE task SET title = '已修改', updatedAt = 2000 WHERE id = ?", [task_id])
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    }).unwrap();
+    run_sync(&transport, "fake://root", &db, "local", None, Some(&outcome.merged)).unwrap();
+    let writes = transport.writes.lock().unwrap();
+    assert_eq!(writes.as_slice(), ["fake://root/backups/local.json.gz", own_url]);
+    let stored = decode_snapshot(&transport.files.lock().unwrap()[own_url]).unwrap();
+    assert_eq!(stored.tables.task[0]["title"], Value::from("已修改"));
+    drop(db);
+    cleanup(&path);
+}
+
+#[test]
+fn 首次直接云端备份会先创建根目录() {
+    struct StrictDirectories {
+        directories: Mutex<std::collections::HashSet<String>>,
+        transport: RecordingTransport,
+    }
+    impl SyncTransport for StrictDirectories {
+        fn ensure_dir(&self, url: &str) -> Result<(), TransportError> {
+            let parent = url.rsplit_once('/').unwrap().0;
+            let mut dirs = self.directories.lock().unwrap();
+            if !dirs.contains(parent) {
+                return Err(TransportError::Protocol("父目录不存在".into()));
+            }
+            dirs.insert(url.into());
+            Ok(())
+        }
+        fn get(&self, url: &str) -> Result<Option<RemoteObject>, TransportError> {
+            self.transport.get(url)
+        }
+        fn put(&self, url: &str, bytes: &[u8], condition: Option<&str>) -> Result<Option<String>, TransportError> {
+            if !self.directories.lock().unwrap().contains(url.rsplit_once('/').unwrap().0) {
+                return Err(TransportError::Protocol("父目录不存在".into()));
+            }
+            self.transport.put(url, bytes, condition)
+        }
+    }
+    let transport = StrictDirectories {
+        directories: Mutex::new(["fake://account".into()].into_iter().collect()),
+        transport: RecordingTransport::default(),
+    };
+    let (path, db) = temp_db("fresh-backup");
+    insert_task(&db, "直接备份", 1000);
+    let backups = backup_now(&transport, "fake://account/lifeboard", &db, "local", None, "manual").unwrap();
+    assert_eq!(backups.len(), 1);
+    assert!(transport.directories.lock().unwrap().contains("fake://account/lifeboard/backups"));
+    drop(db);
+    cleanup(&path);
+}
+
+#[test]
+fn 合并落地失败时本地导出的uid映射也回滚() {
+    let transport = RecordingTransport::default();
+    let (path, db) = temp_db("atomic-apply");
+    insert_task(&db, "必须保留", 1000);
+    let mut remote = empty_snapshot("remote");
+    remote.tables.task = vec![json!({"uid":"invalid", "updatedAt":2000})];
+    {
+        let mut files = transport.files.lock().unwrap();
+        files.insert("fake://root/devices.json".into(), br#"{"devices":["remote"]}"#.to_vec());
+        files.insert("fake://root/devices/remote.json.gz".into(), encode_snapshot(&remote).unwrap());
+    }
+    assert!(run_sync(&transport, "fake://root", &db, "local", None, None).is_err());
+    db.with_writer(|conn| {
+        let tasks: i64 = conn.query_row("SELECT count(*) FROM task", [], |row| row.get(0))
+            .map_err(|error| error.to_string())?;
+        let mappings: i64 = conn.query_row("SELECT count(*) FROM sync_uid", [], |row| row.get(0))
+            .map_err(|error| error.to_string())?;
+        assert_eq!(tasks, 1);
+        assert_eq!(mappings, 0, "导出、合并和落地必须同一事务提交");
+        Ok(())
+    }).unwrap();
+    assert!(transport.writes.lock().unwrap().is_empty());
+    drop(db);
+    cleanup(&path);
+}
+

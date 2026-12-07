@@ -4,9 +4,14 @@ import android.content.Context
 import android.util.Base64
 import com.lifeboard.app.rust.RustCoreRuntime
 import com.lifeboard.server.db.DatabaseProviders
+import com.lifeboard.server.notice.CaptureRuleCache
+import com.lifeboard.server.notice.ScreenCaptureAccessibilityService
+import com.lifeboard.server.remind.RemindScheduler
+import com.lifeboard.shared.log.AppLogger
 import com.lifeboard.shared.platform.SecretCodec
 import com.lifeboard.shared.platform.SettingsStore
 import com.lifeboard.shared.repository.model.AppLogRecord
+import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -134,8 +139,9 @@ internal class AndroidSyncService(
         val device = AndroidSyncConfig.deviceId(settings)
         val base = AndroidSyncConfig.readBase(syncDir)
 
-        val response = RustCoreRuntime.syncRun(transport, rootOf(stored), device, base)
-            ?: return err("SYNC_UNAVAILABLE", "当前内核不支持同步")
+        val response = applyWithPlatformSync {
+            RustCoreRuntime.syncRun(transport, rootOf(stored), device, base)
+        } ?: return err("SYNC_UNAVAILABLE", "当前内核不支持同步")
         val result = runCatching { JSONObject(response) }.getOrNull()
             ?: return err("SYNC_CODEC_ERROR", "同步结果不是合法 JSON")
 
@@ -193,15 +199,16 @@ internal class AndroidSyncService(
     }
 
     /** 从云端备份恢复。 */
-    private fun cloudRestore(params: JSONObject): String {
+    private suspend fun cloudRestore(params: JSONObject): String {
         val id = text(params, "id")?.takeIf { it.isNotBlank() }
             ?: return err("SYNC_BACKUP_ID_REQUIRED", "请选择要恢复的备份")
         if (!RustCoreRuntime.available) return err("SYNC_UNAVAILABLE", "当前内核不支持同步")
         val (channel, channelError) = channel()
         if (channel == null) return channelError!!
         val device = AndroidSyncConfig.deviceId(settings)
-        val response = RustCoreRuntime.syncRestore(channel.transport, channel.root, device, id)
-            ?: return err("SYNC_UNAVAILABLE", "当前内核不支持同步")
+        val response = applyWithPlatformSync {
+            RustCoreRuntime.syncRestore(channel.transport, channel.root, device, id)
+        } ?: return err("SYNC_UNAVAILABLE", "当前内核不支持同步")
         return restoreEnvelope(response)
     }
 
@@ -248,9 +255,38 @@ internal class AndroidSyncService(
             return err("SYNC_IO_ERROR", "无法保存恢复前备份：${it.message}")
         }
 
-        val response = RustCoreRuntime.syncImportLocal(bytes)
-            ?: return err("SYNC_UNAVAILABLE", "当前内核不支持同步")
+        val response = applyWithPlatformSync {
+            RustCoreRuntime.syncImportLocal(bytes)
+        } ?: return err("SYNC_UNAVAILABLE", "当前内核不支持同步")
         return restoreEnvelope(response)
+    }
+
+    /**
+     * 核心可能已提交数据，再因上传或基线写入失败返回错误，因此在调用结束时补平台联动。
+     * 必须在 IO 线程执行；旧任务 ID 要在落库前读取，才能撤销被删除、停用或重新编号的闹钟。
+     */
+    private suspend fun applyWithPlatformSync(operation: () -> String?): String? {
+        val previousTaskIds = runCatching {
+            DatabaseProviders.taskStore(appContext).getAll().map { it.id }
+        }.onFailure {
+            if (it is CancellationException) throw it
+            AppLogger.error("同步前读取任务闹钟列表失败", it)
+        }.getOrDefault(emptyList())
+        return try {
+            operation()
+        } finally {
+            // 这些平台动作独立尝试，单项失败不影响其他联动或已完成的数据落库。
+            runCatching { CaptureRuleCache.invalidate() }
+                .onFailure { AppLogger.error("同步后刷新通知采集规则缓存失败", it) }
+            runCatching { ScreenCaptureAccessibilityService.notifyRulesChanged() }
+                .onFailure { AppLogger.error("同步后刷新读屏采集规则失败", it) }
+            previousTaskIds.forEach { taskId ->
+                runCatching { RemindScheduler.cancelTask(appContext, taskId) }
+                    .onFailure { AppLogger.error("同步后取消旧任务闹钟失败：$taskId", it) }
+            }
+            runCatching { RemindScheduler.rescheduleAll(appContext) }
+                .onFailure { AppLogger.error("同步后重排任务闹钟失败", it) }
+        }
     }
 
     /** 把核心的备份结果转成桥的 `{backups:[...]}` 回包。 */

@@ -92,13 +92,9 @@ pub(crate) fn run_sync_ffi(
     device_id: String,
     base: Option<Vec<u8>>,
 ) -> String {
-    let base_snapshot = match base {
-        Some(bytes) => match decode_snapshot(&bytes) {
-            Ok(snapshot) => Some(snapshot),
-            Err(error) => return error_json(error.code(), &error.to_string()),
-        },
-        None => None,
-    };
+    // 本地基线只是三方比较的缓存。损坏时与桌面端一致，重新全量合并；
+    // 远端快照仍由 run_sync 严格解码和校验，不能把远端损坏当成空数据。
+    let base_snapshot = base.as_deref().and_then(|bytes| decode_snapshot(bytes).ok());
 
     let adapter = SyncTransportAdapter(transport);
     let settings = services.settings_arc();
@@ -354,6 +350,25 @@ mod tests {
         let map = transport.0.lock().unwrap();
         assert!(map.contains_key("https://dav.example.com/dav/LifeBoard/devices/device-a.json.gz"));
         assert!(map.contains_key("https://dav.example.com/dav/LifeBoard/devices.json"));
+    }
+
+    #[test]
+    fn 本地基线损坏时仍能完成同步并重建基线() {
+        let path = temp_path("corrupt-base");
+        let services = services(&path);
+        let response = run_sync_ffi(
+            &services,
+            Arc::new(MemoryTransport::default()),
+            "fake://root".into(),
+            "device-a".into(),
+            Some(vec![0x1f, 0x8b, 0, 1]),
+        );
+        let value: Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(value["ok"], true, "实际回包：{response}");
+        let merged = STANDARD.decode(value["merged"].as_str().unwrap()).unwrap();
+        assert!(decode_snapshot(&merged).is_ok());
+        drop(services);
+        cleanup(&path);
     }
 
     #[test]

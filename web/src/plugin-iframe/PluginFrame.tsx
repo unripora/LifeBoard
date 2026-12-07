@@ -275,13 +275,6 @@ export function PluginFrame({
       // 自己的 30s 超时才拿到错误；这一步要在 destroyed 标记之前执行，回包才发得出去
       settlePendingScan('插件已切换，扫码请求已取消')
       destroyed.current = true
-      // 主动把 iframe 导航到空白页：切页签时 WebView2 对旧文档与合成层的
-      // 回收偏慢，先卸载文档能少占一块 GPU/渲染缓存
-      const frame = frameRef.current
-      if (frame) {
-        frame.removeAttribute('srcdoc')
-        frame.src = 'about:blank'
-      }
       window.removeEventListener('message', onMessage)
       unsubscribe()
     }

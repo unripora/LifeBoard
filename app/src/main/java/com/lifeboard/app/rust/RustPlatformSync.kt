@@ -65,7 +65,8 @@ object RustPlatformSync {
         val app = context.applicationContext
         runCatching {
             if (isRule) {
-                // 规则可能新增/停用了应用，无障碍服务的包名过滤器必须重建
+                // 规则可能新增/停用了应用，无障碍与通知通道的包过滤缓存都必须重建
+                com.lifeboard.server.notice.CaptureRuleCache.invalidate()
                 ScreenCaptureAccessibilityService.notifyRulesChanged()
                 // 任务的生效时段可能来自关联规则，规则变了提醒也要跟着重排
                 RemindScheduler.rescheduleAll(app)
