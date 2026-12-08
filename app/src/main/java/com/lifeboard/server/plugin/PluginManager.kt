@@ -454,6 +454,31 @@ object PluginManager {
     }
 
     /**
+     * 沉浸页运行时地址（`webPage(options)`）。
+     *
+     * 与 [headerUi] 相同的信任与异常边界：未加载/未信任/抛异常返回 null，
+     * 调用方回退到 manifest/包内页面，并把可读原因留给日志。
+     */
+    suspend fun webPage(
+        context: Context,
+        pluginId: String,
+        instanceId: String = "",
+        budgetMs: Long = 0,
+    ): String? {
+        val appContext = context.applicationContext
+        val plugin = findPlugin(appContext, pluginId) ?: return null
+        if (!plugin.trusted) return null
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                plugin.plugin.webPage(
+                    HostPluginContext(pluginId, appContext, instanceId),
+                    budgetMs,
+                )
+            }.getOrNull()
+        }
+    }
+
+    /**
      * 用户在详情页点了插件自己的按钮。
      *
      * [ActionResult.TriggerSync] 由本类接管：插件拿不到数据库入口，手动同步必须走

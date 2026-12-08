@@ -9,6 +9,9 @@ import com.lifeboard.shared.platform.PluginWebFetchRequest
 import com.lifeboard.shared.platform.PluginWidgetsBackend
 import kotlinx.coroutines.CancellationException
 
+/** surface 运行时解析预算：与 Rust Core 保持同一口径 */
+private const val SURFACE_BUDGET_MS = 2_500L
+
 /**
  * 插件运行时能力（从 `ApplicationServices` 拆出，M-pre 技术债偿还）。
  *
@@ -83,6 +86,7 @@ class PluginRuntimeService(
                     tone = card.tone,
                     actionId = card.actionId,
                     actionValue = card.actionValue,
+                    launch = card.launch,
                 )
             }
         }
@@ -95,12 +99,48 @@ class PluginRuntimeService(
      * 没有网页入口不是错误：前端据此回落到 M6 的节点协议渲染，
      * 所以返回 `available=false` 而不是抛异常。
      */
-    suspend fun pluginWebPage(pluginId: String): PluginWebPageDto {
+    suspend fun pluginWebPage(
+        pluginId: String,
+        instanceId: String = "",
+        purpose: String = "view",
+    ): PluginWebPageDto {
         val backend = web ?: return PluginWebPageDto(false, message = "插件网页能力未装配")
-        val page = runCatchingCancellable { backend.page(pluginId) }.getOrElse {
-            return PluginWebPageDto(false, message = it.message ?: "读取插件页面失败")
-        } ?: return PluginWebPageDto(false, message = "这个插件没有网页入口")
-        return PluginWebPageDto(available = true, entry = page.entry, html = page.html)
+        val isSurface = purpose == "surface"
+        val page = runCatchingCancellable {
+            backend.page(
+                pluginId = pluginId,
+                instanceId = instanceId,
+                purpose = purpose,
+                budgetMs = if (isSurface) SURFACE_BUDGET_MS else 0,
+            )
+        }.getOrElse {
+            return PluginWebPageDto(
+                available = false,
+                message = it.message ?: "读取插件页面失败",
+                purpose = purpose,
+                instanceId = instanceId,
+            )
+        } ?: return PluginWebPageDto(
+            available = false,
+            message = "这个插件没有网页入口",
+            purpose = purpose,
+            instanceId = instanceId,
+        )
+        return PluginWebPageDto(
+            available = true,
+            entry = page.entry,
+            html = page.html,
+            external = page.external,
+            purpose = purpose,
+            instanceId = instanceId,
+            resolutionId = null,
+            // Kotlin 回滚路径暂不登记平台解析快照；M3 的 skin 只走默认 Rust Core 快照，
+            // 这里保持 null 让前端回退到原页面，不伪造 ID。
+            // skin 也必须为 null：没有 resolutionId 的皮肤声明会被前端判成 blocked，
+            // 反而把本来能打开的页面挡住。
+            origin = null,
+            skin = null,
+        )
     }
 
     /**

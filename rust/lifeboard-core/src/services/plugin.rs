@@ -150,10 +150,21 @@ impl PluginService {
         let installed = host.refresh();
         let pending = host.pending();
         let broken = host.broken();
-        let rows: Vec<Value> = installed
-            .iter()
-            .map(|item| self.row_json(item, &PluginScope::plugin(&item.plugin_id)))
-            .collect();
+        // 每行都要跑一次插件代码（health/authState），个别插件会在 health 里发网络请求。
+        // 串行会把整页拖到最慢的那个插件；按插件并行，最坏只多等一个。
+        let rows: Vec<Value> = std::thread::scope(|threads| {
+            let handles: Vec<_> = installed
+                .iter()
+                .map(|item| {
+                    let scope = PluginScope::plugin(&item.plugin_id);
+                    threads.spawn(move || self.row_json(item, &scope))
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().unwrap_or(Value::Null))
+                .collect()
+        });
         {
             let mut state = self.lock();
             state.installed = installed;

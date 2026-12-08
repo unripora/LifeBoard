@@ -754,7 +754,7 @@ internal interface UniffiCallbackInterfaceHostPluginInvokerMethod8 : com.sun.jna
     fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,`uniffiOutReturn`: ByteByReference,uniffiCallStatus: UniffiRustCallStatus,)
 }
 internal interface UniffiCallbackInterfaceHostPluginWebMethod0 : com.sun.jna.Callback {
-    fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
+    fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`purpose`: RustBuffer.ByValue,`budgetMs`: Int,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
 }
 internal interface UniffiCallbackInterfaceHostPluginWebMethod1 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`requestJson`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
@@ -1582,7 +1582,7 @@ fun uniffi_lifeboard_core_fn_free_hostpluginweb(`ptr`: Pointer,uniffi_out_err: U
 ): Unit
 fun uniffi_lifeboard_core_fn_init_callback_vtable_hostpluginweb(`vtable`: UniffiVTableCallbackInterfaceHostPluginWeb,
 ): Unit
-fun uniffi_lifeboard_core_fn_method_hostpluginweb_page_json(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+fun uniffi_lifeboard_core_fn_method_hostpluginweb_page_json(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`purpose`: RustBuffer.ByValue,`budgetMs`: Int,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_lifeboard_core_fn_method_hostpluginweb_fetch_json(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`requestJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
@@ -1885,7 +1885,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_lifeboard_core_checksum_method_hostplugininvoker_submit_session() != 53716.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_lifeboard_core_checksum_method_hostpluginweb_page_json() != 53584.toShort()) {
+    if (lib.uniffi_lifeboard_core_checksum_method_hostpluginweb_page_json() != 64512.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_lifeboard_core_checksum_method_hostpluginweb_fetch_json() != 44032.toShort()) {
@@ -2099,6 +2099,29 @@ private class JavaLangRefCleanable(
     val cleanable: java.lang.ref.Cleaner.Cleanable
 ) : UniffiCleaner.Cleanable {
     override fun clean() = cleanable.clean()
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterUInt: FfiConverter<UInt, Int> {
+    override fun lift(value: Int): UInt {
+        return value.toUInt()
+    }
+
+    override fun read(buf: ByteBuffer): UInt {
+        return lift(buf.getInt())
+    }
+
+    override fun lower(value: UInt): Int {
+        return value.toInt()
+    }
+
+    override fun allocationSize(value: UInt) = 4UL
+
+    override fun write(value: UInt, buf: ByteBuffer) {
+        buf.putInt(value.toInt())
+    }
 }
 
 /**
@@ -5238,9 +5261,12 @@ public object FfiConverterTypeHostPluginInvoker: FfiConverter<HostPluginInvoker,
 public interface HostPluginWeb {
     
     /**
-     * `null` 表示没有网页入口。
+     * 按用途与实例读取网页入口；`null` 表示没有网页入口。
+     *
+     * `purpose` 为 `surface` 时才允许调用插件运行时钩子，
+     * `budget_ms` 是该次运行时解析的剩余预算（毫秒）。
      */
-    fun `pageJson`(`pluginId`: kotlin.String): kotlin.String?
+    fun `pageJson`(`pluginId`: kotlin.String, `instanceId`: kotlin.String, `purpose`: kotlin.String, `budgetMs`: kotlin.UInt): kotlin.String?
     
     /**
      * `request_json` 字段与 `PluginWebRequest` 一致。
@@ -5337,13 +5363,16 @@ open class HostPluginWebImpl: Disposable, AutoCloseable, HostPluginWeb
 
     
     /**
-     * `null` 表示没有网页入口。
-     */override fun `pageJson`(`pluginId`: kotlin.String): kotlin.String? {
+     * 按用途与实例读取网页入口；`null` 表示没有网页入口。
+     *
+     * `purpose` 为 `surface` 时才允许调用插件运行时钩子，
+     * `budget_ms` 是该次运行时解析的剩余预算（毫秒）。
+     */override fun `pageJson`(`pluginId`: kotlin.String, `instanceId`: kotlin.String, `purpose`: kotlin.String, `budgetMs`: kotlin.UInt): kotlin.String? {
             return FfiConverterOptionalString.lift(
     callWithPointer {
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_method_hostpluginweb_page_json(
-        it, FfiConverterString.lower(`pluginId`),_status)
+        it, FfiConverterString.lower(`pluginId`),FfiConverterString.lower(`instanceId`),FfiConverterString.lower(`purpose`),FfiConverterUInt.lower(`budgetMs`),_status)
 }
     }
     )
@@ -5377,11 +5406,14 @@ open class HostPluginWebImpl: Disposable, AutoCloseable, HostPluginWeb
 // Put the implementation in an object so we don't pollute the top-level namespace
 internal object uniffiCallbackInterfaceHostPluginWeb {
     internal object `pageJson`: UniffiCallbackInterfaceHostPluginWebMethod0 {
-        override fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
+        override fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`purpose`: RustBuffer.ByValue,`budgetMs`: Int,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
             val uniffiObj = FfiConverterTypeHostPluginWeb.handleMap.get(uniffiHandle)
             val makeCall = { ->
                 uniffiObj.`pageJson`(
                     FfiConverterString.lift(`pluginId`),
+                    FfiConverterString.lift(`instanceId`),
+                    FfiConverterString.lift(`purpose`),
+                    FfiConverterUInt.lift(`budgetMs`),
                 )
             }
             val writeReturn = { value: kotlin.String? -> uniffiOutReturn.setValue(FfiConverterOptionalString.lower(value)) }

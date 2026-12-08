@@ -25,20 +25,61 @@ if (!existsSync(join(srcDir, 'manifest.json'))) {
     process.exit(1);
 }
 
-/** 递归收集需要打进包的文件：manifest.json 与所有 .js */
+/** 递归收集需要打进包的文件：manifest.json、所有 .js 与 surface 下的 .css */
 function collect(dir, base = dir, out = []) {
     for (const name of readdirSync(dir)) {
         const full = join(dir, name);
         const rel = relative(base, full).replaceAll('\\', '/');
         if (statSync(full).isDirectory()) {
             // 源码目录与调试目录不进包
-            if (rel === 'src' || rel === 'types' || rel === 'node_modules') continue;
+            if (rel === 'src' || rel === 'types' || rel === 'node_modules' || rel === '_debug') continue;
             collect(full, base, out);
-        } else if (rel === 'manifest.json' || rel.endsWith('.js')) {
-            out.push({ name: rel, data: readFileSync(full) });
+        } else if (
+            rel === 'manifest.json' ||
+            rel.endsWith('.js') ||
+            (rel.startsWith('surface/') && rel.endsWith('.css'))
+        ) {
+            const data = readFileSync(full);
+            // 与宿主一致：单个皮肤文件不超过 256 KiB
+            if (rel.startsWith('surface/') && data.length > 256 * 1024) {
+                console.error(`皮肤文件超过 256 KiB：${rel}`);
+                process.exit(1);
+            }
+            out.push({ name: rel, data });
         }
     }
     return out;
+}
+
+/** 校验 manifest 声明的 skin 资源都在包内（缺失时宿主也会拒载） */
+function assertSkin(entries) {
+    const manifestEntry = entries.find((item) => item.name === 'manifest.json');
+    if (!manifestEntry) return;
+    let manifest;
+    try {
+        manifest = JSON.parse(manifestEntry.data.toString('utf8'));
+    } catch (error) {
+        console.error(`manifest.json 不是合法 JSON：${error.message}`);
+        process.exit(1);
+    }
+    const skin = manifest?.surface?.skin;
+    if (!skin) return;
+    const declared = [skin.script, skin.style].filter((value) => typeof value === 'string' && value.trim());
+    if (declared.length === 0) {
+        console.error('surface.skin 至少需要 script 或 style 之一');
+        process.exit(1);
+    }
+    const names = new Set(entries.map((item) => item.name));
+    for (const path of declared) {
+        if (!path.startsWith('surface/')) {
+            console.error(`皮肤资源必须位于 surface/ 下：${path}`);
+            process.exit(1);
+        }
+        if (!names.has(path)) {
+            console.error(`manifest 声明的皮肤资源不在包内：${path}`);
+            process.exit(1);
+        }
+    }
 }
 
 // ---- 最小 ZIP 写入器（store 模式，不压缩） ----
@@ -105,6 +146,7 @@ function buildZip(entries) {
 }
 
 const entries = collect(srcDir);
+assertSkin(entries);
 const manifest = JSON.parse(readFileSync(join(srcDir, 'manifest.json'), 'utf8'));
 const outPath = join(root, `${manifest.id}.jsplugin`);
 

@@ -93,6 +93,9 @@ interface PluginFileSystem {
         /** iframe 网页入口目录（M7） */
         const val WEB_DIR: String = "web/"
 
+        /** 沉浸页皮肤资源目录（M3/M4）；浏览器资源，不进 QuickJS 模块图 */
+        const val SURFACE_DIR: String = "surface/"
+
         /** 允许随包保留的网页资源扩展名 */
         private val WEB_ASSET_EXTENSIONS: Set<String> = setOf(
             "html", "htm", "css", "js", "mjs", "svg", "png", "jpg", "jpeg", "gif", "webp",
@@ -105,17 +108,24 @@ interface PluginFileSystem {
             return name.substringAfterLast('.', "").lowercase() in WEB_ASSET_EXTENSIONS
         }
 
+        /** 是否是 surface 目录下的皮肤资源（只保留 js/css） */
+        fun isSurfaceAsset(name: String): Boolean {
+            if (!name.startsWith(SURFACE_DIR)) return false
+            return name.substringAfterLast('.', "").lowercase() in setOf("js", "css")
+        }
+
         /**
          * 读包时保留哪些条目（安装、加载与哈希共用同一份判定）。
          *
-         * 只保留 manifest、包根脚本与 web 目录下的静态资源：
+         * 只保留 manifest、包根脚本、web 静态资源与 surface 皮肤：
          * 其余文件不进内存也不落盘，减少攻击面与内存占用。
-         * web 目录里的脚本不进插件模块图（见加载器），只作为网页资源。
+         * web/surface 目录里的脚本不进插件模块图（见加载器），只作为浏览器资源。
          */
         fun isPackagedEntry(name: String): Boolean =
             name == "manifest.json" ||
-                (name.endsWith(".js") && !name.startsWith(WEB_DIR)) ||
-                isWebAsset(name)
+                (name.endsWith(".js") && !name.startsWith(WEB_DIR) && !name.startsWith(SURFACE_DIR)) ||
+                isWebAsset(name) ||
+                isSurfaceAsset(name)
 
         /**
          * 条目路径是否安全。

@@ -302,6 +302,56 @@ export interface SurfaceEnterResultDto {
   state: string
 }
 
+/** `surface.skin.set`：原生 document-start 注入的激活结果（M3） */
+export interface SurfaceSkinSetDto {
+  state: 'active' | 'inactive' | 'cleanup-pending'
+  /** 是否可以先挂目标 iframe；cleanup-pending 必须为 false */
+  safeToNavigate: boolean
+  reason?: string
+}
+
+/** `surface.skin.clear`：失效并移除注册的结果（M3） */
+export interface SurfaceSkinClearDto {
+  cleared: boolean
+  safeToNavigate: boolean
+  reason?: string
+}
+
+/** 一条皮肤授权记录（M5）：绑定插件、包摘要、声明摘要与具体 origin */
+export interface SkinAuthRecordDto {
+  packageFingerprint: string
+  skinDeclarationDigest: string
+  origin: string
+}
+
+/** `surface.skin.auth.status`：当前快照是否已授权，以及该插件的全部记录 */
+export interface SkinAuthStatusDto {
+  pluginId: string
+  granted: boolean
+  origin: string | null
+  records: SkinAuthRecordDto[]
+}
+
+/** `surface.skin.auth.grant`：为当前快照写入授权 */
+export interface SkinAuthGrantDto {
+  granted: boolean
+  pluginId: string
+  origin: string
+}
+
+/** `surface.skin.auth.list`：插件已授权的具体站点 */
+export interface SkinAuthListDto {
+  pluginId: string
+  records: SkinAuthRecordDto[]
+}
+
+/** `surface.skin.auth.revoke`：撤销全部或指定来源的授权 */
+export interface SkinAuthRevokeDto {
+  pluginId: string
+  revoked: number
+  remaining: number
+}
+
 /** `plugin.action` 的结果；message 只在插件希望提示用户时有值 */
 export interface ActionResultDto {
   ok: boolean
@@ -451,6 +501,8 @@ export interface PluginNodeDto {
   primary?: boolean
   enabled?: boolean
   payload?: string | null
+  /** 宿主级入口动作，目前仅 'surface'；命中时宿主直接打开沉浸页，不回调 onAction */
+  launch?: string | null
   placeholder?: string
   submitLabel?: string
   multiline?: boolean
@@ -671,9 +723,19 @@ export interface PluginWebPageDto {
   available: boolean
   entry: string | null
   html: string | null
-  /** manifest `web.external`：非空表示页面是外部网址，iframe 不挂 sandbox、无桥 */
+  /** 非空表示页面是外部网址（manifest 或 surface 运行时钩子），iframe 不挂 sandbox、无桥 */
   external: string | null
   message: string | null
+  /** 查询用途；缺省按 view 处理 */
+  purpose?: 'view' | 'surface'
+  /** 页面所属账号实例；默认实例为空串 */
+  instanceId?: string
+  /** surface 解析快照 ID；view 与无页面时为 null */
+  resolutionId: string | null
+  /** 解析出的具体 origin；无外部页面时为空 */
+  origin: string | null
+  /** skin 元数据（M3 起使用） */
+  skin: { declarationDigest: string | null } | null
 }
 
 /** 宿主代理网络请求的结果（M7）；非 2xx 仍是 ok=true，HTTP 状态是业务信息 */
@@ -1192,7 +1254,10 @@ export interface BridgeMethods {
     result: { cards: PluginHeaderCardDto[] }
   }
   /** 宿主级入口：进入插件的全屏 Surface（由宿主处理，不回传插件） */
-  'surface.enter': { params: { pluginId: string }; result: SurfaceEnterResultDto }
+  'surface.enter': {
+    params: { pluginId: string; instanceId?: string }
+    result: SurfaceEnterResultDto
+  }
   /** Android 常驻通知开关：由 Web 壳拦截处理，桌面不调用 */
   'app.statusNotification.set': {
     params: { enabled: boolean }
@@ -1208,7 +1273,44 @@ export interface BridgeMethods {
     result: ActionResultDto
   }
   /** 插件网页入口（M7）；没有入口时 available=false，前端回落节点协议 */
-  'plugin.web.page': { params: { pluginId: string }; result: PluginWebPageDto }
+  'plugin.web.page': {
+    params: { pluginId: string; instanceId?: string; purpose?: 'view' | 'surface' }
+    result: PluginWebPageDto
+  }
+  /**
+   * 激活一次 surface 解析对应的皮肤注入（M3）。
+   *
+   * 只接受 `resolutionId`：地址、脚本与授权都由宿主按快照核对，前端不能指定。
+   * 即使插件没有皮肤，也要调用一次以走同一道原生导航门。
+   */
+  'surface.skin.set': {
+    params: { resolutionId: string }
+    result: SurfaceSkinSetDto
+  }
+  /** 失效并移除皮肤注册；不传 resolutionId 表示清理全部（主文档刷新后自检） */
+  'surface.skin.clear': {
+    params?: { resolutionId?: string }
+    result: SurfaceSkinClearDto
+  }
+  /** 查询当前快照的皮肤授权，详情页也用它展示/撤销（M5） */
+  'surface.skin.auth.status': {
+    params: { pluginId: string; resolutionId?: string }
+    result: SkinAuthStatusDto
+  }
+  /** 为用户确认过的具体站点写入授权（须与快照逐字段匹配） */
+  'surface.skin.auth.grant': {
+    params: { resolutionId: string }
+    result: SkinAuthGrantDto
+  }
+  'surface.skin.auth.list': {
+    params: { pluginId: string }
+    result: SkinAuthListDto
+  }
+  /** 撤销全部授权，或只撤销指定 origin */
+  'surface.skin.auth.revoke': {
+    params: { pluginId: string; origin?: string }
+    result: SkinAuthRevokeDto
+  }
   /** 代 iframe 发请求（M7）；pluginId 由宿主前端强制填写 */
   'http.fetch': {
     params: {

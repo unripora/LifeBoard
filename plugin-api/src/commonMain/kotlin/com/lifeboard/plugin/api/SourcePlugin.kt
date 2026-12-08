@@ -147,6 +147,17 @@ interface SourcePlugin {
     suspend fun headerUi(context: PluginContext): List<HeaderCard>? = null
 
     /**
+     * 沉浸页（Surface）的运行时地址（可选）。
+     *
+     * 只有用户进入全屏页面时才会调用；返回 external 地址字符串，
+     * `null` 表示回退到 manifest/包内页面。地址必须是本机/私网 http(s)，
+     * 宿主会再次校验并拒绝宿主自身 origin。
+     *
+     * @param budgetMs 宿主给的剩余预算；实现应在此时间内返回，忽略参数也会被硬截止。
+     */
+    suspend fun webPage(context: PluginContext, budgetMs: Long): String? = null
+
+    /**
      * 用户在详情页触发了某个交互。
      *
      * 所有交互节点共用这一个入口：

@@ -2,6 +2,7 @@ package com.lifeboard.app.rust
 
 import android.content.Context
 import com.lifeboard.shared.platform.PluginHost
+import com.lifeboard.shared.platform.PluginInvoker
 import com.lifeboard.shared.plugin.fs.AndroidPluginFileSystem
 import com.lifeboard.shared.plugin.web.SharedPluginWebBackend
 import com.lifeboard.shared.proxy.PluginProxyStore
@@ -26,13 +27,20 @@ object PluginWebRuntime {
     @Volatile
     private var proxyStore: PluginProxyStore? = null
 
-    /** 取（或首次创建）共享的网页后端；`plugins` 只在首次创建时使用。 */
-    fun backend(context: Context, plugins: PluginHost): SharedPluginWebBackend =
+    /** 取（或首次创建）共享的网页后端；`plugins`/`invoker` 只在首次创建时使用。 */
+    fun backend(
+        context: Context,
+        plugins: PluginHost,
+        invoker: PluginInvoker,
+    ): SharedPluginWebBackend =
         backend ?: synchronized(this) {
             backend ?: SharedPluginWebBackend(
                 plugins = plugins,
                 fileSystem = AndroidPluginFileSystem(context.applicationContext.filesDir),
                 allowlistOverride = proxyStore(context)::allowlistOverride,
+                webPageHook = { pluginId, instanceId, budgetMs ->
+                    invoker.webPage(pluginId, instanceId, budgetMs)
+                },
             ).also { backend = it }
         }
 

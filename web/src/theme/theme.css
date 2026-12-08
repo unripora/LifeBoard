@@ -4005,6 +4005,53 @@ body {
   overflow: hidden;
 }
 
+/* 常驻退出入口：跨域 iframe 会吃掉键盘事件（Esc 只在宿主持有焦点时生效），
+   所以折叠/关闭必须有自己的可点击按钮，且压在 iframe 之上。 */
+.lb-surface-actions {
+  position: absolute;
+  top: calc(8px + env(safe-area-inset-top, 0px));
+  right: 10px;
+  z-index: 10;
+  display: flex;
+  gap: 6px;
+  /* 默认半透明，避免遮挡网页内容；触摸端没有 hover，靠字号与底色保证可见 */
+  opacity: 0.62;
+  transition: opacity 0.16s ease;
+}
+
+.lb-surface-actions:hover,
+.lb-surface-actions:focus-within {
+  opacity: 1;
+}
+
+.lb-surface-action {
+  padding: 5px 12px;
+  border: 1px solid var(--outline-variant);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--background) 88%, transparent);
+  color: var(--on-surface);
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  backdrop-filter: blur(8px);
+}
+
+.lb-surface-action:active {
+  transform: scale(0.97);
+}
+
+.lb-surface-action-danger {
+  color: var(--error);
+  border-color: color-mix(in srgb, var(--error) 42%, var(--outline-variant));
+}
+
+@media (hover: none) {
+  .lb-surface-actions {
+    opacity: 1;
+  }
+}
+
 .lb-surface-placeholder {
   display: flex;
   align-items: center;

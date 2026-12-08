@@ -14,6 +14,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -464,7 +465,9 @@ class JsHttpBridge(
      * 细分到具体异常类型对业务没有帮助，反而会随 OkHttp 升级而失准。
      */
     private fun classify(e: IOException): String = when (e) {
-        is java.net.SocketTimeoutException -> "timeout"
+        // callTimeout 到点时 OkHttp 抛 InterruptedIOException（不是 SocketTimeoutException）；
+        // 显式 httpTimeout 语义里它同样属于 timeout，不能归到 other。
+        is InterruptedIOException -> "timeout"
         is java.net.UnknownHostException -> "dns"
         is java.net.ConnectException -> "connect"
         is javax.net.ssl.SSLException -> "tls"
@@ -539,26 +542,50 @@ class JsHttpBridge(
         //   对「探活请求」又太长。写死在宿主里，插件只能干等或干脆不用。
         // - 重试：移动网络下偶发的连接重置很常见，插件自己写重试要包一层
         //   Promise 循环，且很容易漏掉「非幂等方法不该重试」这条。
+        //
+        // 显式 timeoutMs 是**整个宿主 HTTP 操作的总预算**：连接、TLS、重定向、
+        // 重试与退避都从同一个截止时间里扣。旧实现只把它设成单次尝试的
+        // connect/read/write 超时，重试一次就能把总耗时翻倍。
         var effective = clientFor(sessionKey)
-        options?.optInt("timeoutMs", 0)?.takeIf { it > 0 }?.let { timeoutMs ->
-            val ms = timeoutMs.toLong().coerceIn(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS)
-            effective = effective.newBuilder()
-                .connectTimeout(ms, TimeUnit.MILLISECONDS)
-                .readTimeout(ms, TimeUnit.MILLISECONDS)
-                .writeTimeout(ms, TimeUnit.MILLISECONDS)
-                .build()
+        if (!follow) effective = effective.newBuilder().followRedirects(false).build()
+        val explicitTimeoutMs = options?.optInt("timeoutMs", 0)
+            ?.takeIf { it > 0 }
+            ?.toLong()
+            ?.coerceIn(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS)
+        val deadlineNanos = explicitTimeoutMs?.let {
+            System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(it)
         }
         // 只有幂等方法才允许默认重试：重复 POST 可能让服务端执行两次
         // （多发一条短信、重复下单），这个锅不能由宿主的默认值来背
         val retryable = options?.optBoolean("retry", method.uppercase() in IDEMPOTENT_METHODS)
             ?: (method.uppercase() in IDEMPOTENT_METHODS)
         val maxAttempts = if (retryable) MAX_ATTEMPTS else 1
-        if (!follow) effective = effective.newBuilder().followRedirects(false).build()
 
         val token = tokenProvider()
-        sendAttempt(effective, request, token, attempt = 1, maxAttempts = maxAttempts)
+        sendAttempt(effective, request, token, attempt = 1, maxAttempts = maxAttempts, deadlineNanos = deadlineNanos)
         return HostFunctionDispatcher.pending(token)
     }
+
+    /** 距总预算截止还剩多少毫秒；没有显式预算时返回 null */
+    private fun remainingMillis(deadlineNanos: Long?): Long? =
+        deadlineNanos?.let { TimeUnit.NANOSECONDS.toMillis(it - System.nanoTime()) }
+
+    /**
+     * 当前尝试可用的客户端。
+     *
+     * 每次尝试都按**剩余预算**重建超时，而不是沿用初始 timeoutMs：
+     * 重试/退避花掉的时间必须从总预算里扣除；剩余不足时直接判超时，
+     * 不再套 1000ms 下限硬发一个新请求。
+     */
+    private fun attemptClient(
+        client: OkHttpClient,
+        budgetMillis: Long,
+    ): OkHttpClient = client.newBuilder()
+        .callTimeout(budgetMillis, TimeUnit.MILLISECONDS)
+        .connectTimeout(budgetMillis, TimeUnit.MILLISECONDS)
+        .readTimeout(budgetMillis, TimeUnit.MILLISECONDS)
+        .writeTimeout(budgetMillis, TimeUnit.MILLISECONDS)
+        .build()
 
     /**
      * 发出一跳请求，失败且可重试时自行重发。
@@ -575,13 +602,28 @@ class JsHttpBridge(
         token: String,
         attempt: Int,
         maxAttempts: Int,
+        deadlineNanos: Long?,
     ) {
-        val call = client.newCall(request)
+        // 显式预算：每次尝试只用剩余时间；剩余耗尽直接以 timeout 收尾，
+        // 不再发起新请求，也不把剩余时间重新钳到 1000ms 下限。
+        val remaining = remainingMillis(deadlineNanos)
+        if (remaining != null && remaining <= 0) {
+            lastErrorKind = "timeout"
+            runtime.resolveAndDrain(token, error = "请求超时")
+            return
+        }
+        val attemptClient = if (remaining != null) {
+            attemptClient(client, remaining.coerceAtLeast(1))
+        } else {
+            client
+        }
+        val call = attemptClient.newCall(request)
         inflight[token] = call
 
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
-                inflight.remove(token)
+                // 结果只落地一次：超时/取消可能先把 token 摘掉，迟到的回调不再收尾
+                if (inflight.remove(token) == null) return
                 // 被主动取消（插件卸载、超时放弃）不算失败，也不再重试
                 if (call.isCanceled()) {
                     runtime.resolveAndDrain(token, error = "请求已取消")
@@ -590,6 +632,14 @@ class JsHttpBridge(
                 lastErrorKind = classify(e)
 
                 if (attempt < maxAttempts) {
+                    // 退避时间也要从总预算里扣：等待都超过剩余预算时，
+                    // 再发下一跳只会把失败推迟到预算之外。
+                    val delay = RETRY_BASE_DELAY_MS * attempt
+                    if (deadlineNanos != null && (remainingMillis(deadlineNanos) ?: 0) <= delay) {
+                        lastErrorKind = "timeout"
+                        runtime.resolveAndDrain(token, error = "请求超时")
+                        return
+                    }
                     // 退避后再来：立刻重发在弱网下只是把同样的超时再踩一遍。
                     // 等待窗口里登记占位 Call，卸载时的 cancelAll 能覆盖到它。
                     val placeholder = placeholderFor()
@@ -602,7 +652,7 @@ class JsHttpBridge(
                             return@scheduleRetry
                         }
                         inflight.remove(token, placeholder)
-                        sendAttempt(client, request, token, attempt + 1, maxAttempts)
+                        sendAttempt(client, request, token, attempt + 1, maxAttempts, deadlineNanos)
                     }
                     if (!scheduled) {
                         inflight.remove(token, placeholder)
@@ -616,7 +666,11 @@ class JsHttpBridge(
             }
 
             override fun onResponse(call: Call, response: Response) {
-                inflight.remove(token)
+                // 同上：先把 token 摘掉的那次落地才是唯一结果，迟到响应直接丢弃
+                if (inflight.remove(token) == null) {
+                    response.close()
+                    return
+                }
                 response.use {
                     val result = try {
                         responseToJson(it)

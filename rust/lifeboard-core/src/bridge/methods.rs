@@ -237,6 +237,7 @@ pub fn register_all(dispatcher: &mut Dispatcher, services: Option<&AppServices>)
         register_app(dispatcher, services);
         register_plugins(dispatcher, services);
         register_plugin_runtime(dispatcher, services);
+        register_skin_auth(dispatcher, services);
     }
 }
 
@@ -258,7 +259,12 @@ fn register_plugins(dispatcher: &mut Dispatcher, services: &AppServices) {
     let overwrite = service.clone();
     dispatcher.register("plugin.overwrite", move |params| {
         let confirm = params::boolean(params, "confirm")?;
-        Ok(json!(overwrite.overwrite(confirm)))
+        let result = overwrite.overwrite(confirm);
+        // 覆盖安装换掉了包内容：全部旧解析快照立即失效（快照有界，代价可接受）。
+        if confirm && result {
+            crate::services::plugin_page::invalidate_all();
+        }
+        Ok(json!(result))
     });
 
     let trust = service.clone();
@@ -277,20 +283,32 @@ fn register_plugins(dispatcher: &mut Dispatcher, services: &AppServices) {
     dispatcher.register("plugin.enabled", move |params| {
         let plugin_id = params::string(params, "pluginId")?;
         let value = params::boolean(params, "enabled")?;
-        Ok(json!(enabled.set_enabled(&plugin_id, value)))
+        let result = enabled.set_enabled(&plugin_id, value);
+        // 停用即撤销信任：当前解析快照与皮肤会话必须立即结束。
+        if !value {
+            crate::services::plugin_page::invalidate_plugin(&plugin_id);
+        }
+        Ok(json!(result))
     });
 
     let uninstall = service.clone();
     dispatcher.register("plugin.uninstall", move |params| {
         let plugin_id = params::string(params, "pluginId")?;
         let clear_data = params::boolean(params, "clearData")?;
-        Ok(json!(uninstall.uninstall(&plugin_id, clear_data)))
+        let result = uninstall.uninstall(&plugin_id, clear_data);
+        if result {
+            crate::services::plugin_page::invalidate_plugin(&plugin_id);
+        }
+        Ok(json!(result))
     });
 
     let clear_data = service.clone();
     dispatcher.register("plugin.clearData", move |params| {
         let plugin_id = params::string(params, "pluginId")?;
-        Ok(json!(clear_data.clear_data(&plugin_id)))
+        let result = clear_data.clear_data(&plugin_id);
+        // 清数据后旧解析/会话都不能继续使用，等待下一次进入重新解析。
+        crate::services::plugin_page::invalidate_plugin(&plugin_id);
+        Ok(json!(result))
     });
 
     let sync = service.clone();
@@ -517,7 +535,17 @@ fn register_plugin_runtime(dispatcher: &mut Dispatcher, services: &AppServices) 
     let page_web = web.clone();
     dispatcher.register("plugin.web.page", move |params| {
         let plugin_id = params::string(params, "pluginId")?;
-        Ok(plugin_runtime::web_page(page_web.as_deref(), &plugin_id))
+        let instance_id = params::optional_string(params, "instanceId").unwrap_or_default();
+        let purpose = crate::platform::plugin::PagePurpose::parse(
+            params::optional_string(params, "purpose").as_deref(),
+        );
+        let scope = crate::platform::plugin::PluginScope::new(plugin_id, instance_id);
+        Ok(plugin_runtime::web_page(
+            page_web.as_deref(),
+            &scope,
+            purpose,
+            plugin_runtime::SURFACE_BUDGET_MS,
+        ))
     });
 
     let fetch_web = web.clone();
@@ -572,6 +600,116 @@ fn register_plugin_runtime(dispatcher: &mut Dispatcher, services: &AppServices) 
             &widget_id,
         ))
     });
+}
+
+fn register_skin_auth(dispatcher: &mut Dispatcher, services: &AppServices) {
+    use crate::services::plugin_page;
+    use crate::services::plugin_skin_auth;
+
+    // 与 `surface.enter` 同类：宿主级扩展方法，不进 BRIDGE_METHODS 的 88 项清单。
+    let status_settings = services.settings_arc();
+    dispatcher.register("surface.skin.auth.status", move |params| {
+        let plugin_id = params::string(params, "pluginId")?;
+        let requested = params::optional_string(params, "resolutionId");
+        let resolution = requested.as_deref().and_then(plugin_page::get);
+        Ok(plugin_skin_auth::status(
+            status_settings.as_deref(),
+            &plugin_id,
+            resolution.as_ref(),
+            requested.is_some(),
+        ))
+    });
+
+    let list_settings = services.settings_arc();
+    dispatcher.register("surface.skin.auth.list", move |params| {
+        let plugin_id = params::string(params, "pluginId")?;
+        Ok(plugin_skin_auth::list(list_settings.as_deref(), &plugin_id))
+    });
+
+    let grant_settings = services.settings_arc();
+    let grant_host = services.plugin_host_arc();
+    dispatcher.register("surface.skin.auth.grant", move |params| {
+        let resolution_id = params::string(params, "resolutionId")?;
+        let Some(resolution) = plugin_page::get(&resolution_id) else {
+            return Err(BridgeError::new(
+                "SKIN_STALE",
+                "页面解析已失效，请重新进入",
+            ));
+        };
+        // 信任以宿主本次扫描为准；包内容/声明摘要的一致性由 set 再校验一次。
+        let trusted = grant_host
+            .as_deref()
+            .map(|host| {
+                host.refresh()
+                    .iter()
+                    .any(|item| item.plugin_id == resolution.plugin_id && item.trusted)
+            })
+            .unwrap_or(false);
+        plugin_skin_auth::grant(grant_settings.as_deref(), trusted, &resolution)
+    });
+
+    let revoke_settings = services.settings_arc();
+    dispatcher.register("surface.skin.auth.revoke", move |params| {
+        let plugin_id = params::string(params, "pluginId")?;
+        let origin = params::optional_string(params, "origin");
+        let result =
+            plugin_skin_auth::revoke(revoke_settings.as_deref(), &plugin_id, origin.as_deref())?;
+        // 撤销后旧快照不能再激活注入；下一次进入重新解析并重新确认。
+        plugin_page::invalidate_plugin(&plugin_id);
+        Ok(result)
+    });
+
+    // `surface.skin.plan`：平台壳在自行注册 document-start 脚本前的一次只读校验
+    // （Android M4）。核心拥有解析快照与授权记录，壳层拥有 WebView，二者在这里汇合。
+    // 只返回已校验的元数据，不返回皮肤源码——源码由平台读包，避免核心承担包读取。
+    let plan_settings = services.settings_arc();
+    let plan_host = services.plugin_host_arc();
+    dispatcher.register("surface.skin.plan", move |params| {
+        let resolution_id = params::string(params, "resolutionId")?;
+        let Some(resolution) = plugin_page::get(&resolution_id) else {
+            return Ok(inactive("页面解析已失效，请重新进入"));
+        };
+        let Some(digest) = resolution.skin_declaration_digest.clone() else {
+            return Ok(inactive("该页面没有皮肤声明"));
+        };
+        let Some(host) = plan_host.as_deref() else {
+            return Ok(inactive("插件能力未装配"));
+        };
+        // 信任与包摘要都以宿主本次扫描为准：覆盖安装后旧快照不能继续注入。
+        let summaries = host.refresh();
+        let Some(summary) = summaries
+            .iter()
+            .find(|item| item.plugin_id == resolution.plugin_id && item.trusted)
+        else {
+            return Ok(inactive("插件已不再受信任"));
+        };
+        if let Some(fingerprint) = resolution.package_fingerprint.as_deref() {
+            if !summary
+                .signature_hashes
+                .iter()
+                .any(|item| item.eq_ignore_ascii_case(fingerprint))
+            {
+                return Ok(inactive("插件包已变化，请重新进入"));
+            }
+        }
+        if !plugin_skin_auth::matches(plan_settings.as_deref(), &resolution) {
+            return Ok(inactive("未授权在该站点运行皮肤"));
+        }
+        Ok(json!({
+            "state": "ready",
+            "safeToNavigate": true,
+            "resolutionId": resolution.resolution_id,
+            "pluginId": resolution.plugin_id,
+            "origin": resolution.origin,
+            "skinDeclarationDigest": digest,
+            "packageFingerprint": resolution.package_fingerprint,
+        }))
+    });
+}
+
+/// 平台壳可安全导航的 inactive 结果（与桌面 `surface.skin.set` 的失败形态一致）。
+fn inactive(reason: &str) -> Value {
+    json!({ "state": "inactive", "safeToNavigate": true, "reason": reason })
 }
 
 fn register_trend(dispatcher: &mut Dispatcher, services: &AppServices) {

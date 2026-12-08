@@ -5,37 +5,109 @@
 //! 未装配后端时按 Kotlin 分支给出同样的安全默认，不抛异常。
 
 use crate::platform::plugin::{
-    ActionResult, PluginScope, PluginWeb, PluginWebRequest, PluginWebResult, PluginWidgets,
+    ActionResult, PagePurpose, PluginScope, PluginWeb, PluginWebPage, PluginWebRequest,
+    PluginWebResult, PluginWidgets,
 };
+use crate::services::plugin_page;
 use serde_json::{json, Value};
 
+/// `purpose:'surface'` 的运行时解析预算：覆盖冷启动、排队、同步执行与异步等待。
+pub const SURFACE_BUDGET_MS: u32 = 2_500;
+
 /// `plugin.web.page`：没有网页入口不是错误，前端回落到节点协议。
-pub fn web_page(web: Option<&dyn PluginWeb>, plugin_id: &str) -> Value {
+///
+/// `view` 不调用插件运行时，保持卡片/详情页原有行为；`surface` 才允许插件
+/// 在运行时决定地址，并为这次解析登记一份不可变快照（返回 `resolutionId`）。
+pub fn web_page(
+    web: Option<&dyn PluginWeb>,
+    scope: &PluginScope,
+    purpose: PagePurpose,
+    budget_ms: u32,
+) -> Value {
     let Some(web) = web else {
-        return json!({
-            "available": false,
-            "entry": Value::Null,
-            "html": Value::Null,
-            "external": Value::Null,
-            "message": "插件网页能力未装配",
-        });
+        return unavailable(scope, purpose, "插件网页能力未装配");
     };
-    match web.page(plugin_id) {
-        None => json!({
-            "available": false,
-            "entry": Value::Null,
-            "html": Value::Null,
-            "external": Value::Null,
-            "message": "这个插件没有网页入口",
-        }),
-        Some(page) => json!({
-            "available": true,
-            "entry": page.entry,
-            "html": page.html,
-            "external": page.external,
-            "message": Value::Null,
-        }),
+    match purpose {
+        PagePurpose::View => match web.page(&scope.plugin_id) {
+            None => unavailable(scope, purpose, "这个插件没有网页入口"),
+            Some(page) => page_value(scope, purpose, page, None, None),
+        },
+        PagePurpose::Surface => {
+            let page = web.page_for(
+                &scope.plugin_id,
+                &scope.instance_id,
+                PagePurpose::Surface,
+                budget_ms,
+            );
+            let Some(page) = page else {
+                return unavailable(scope, purpose, "这个插件没有网页入口");
+            };
+            let Some(raw) = page.external.as_deref() else {
+                // 没有运行时地址：退回包内静态页面。
+                return page_value(scope, purpose, page, None, None);
+            };
+            let Some(target) = plugin_page::validate_surface_url(raw) else {
+                // 非法钩子结果按无返回值回退：再按 view 优先级找一次安全页面。
+                return match web.page(&scope.plugin_id) {
+                    None => unavailable(scope, purpose, "插件返回的页面地址不可用"),
+                    Some(fallback) => {
+                        page_value(scope, purpose, fallback, None, Some("插件返回的页面地址不可用"))
+                    }
+                };
+            };
+            let resolution_id = plugin_page::register(
+                &scope.plugin_id,
+                &scope.instance_id,
+                &target,
+                page.package_fingerprint.as_deref(),
+                page.skin_declaration_digest.as_deref(),
+            );
+            page_value(scope, purpose, page, Some((&target, resolution_id)), None)
+        }
     }
+}
+
+fn unavailable(scope: &PluginScope, purpose: PagePurpose, message: &str) -> Value {
+    json!({
+        "available": false,
+        "entry": Value::Null,
+        "html": Value::Null,
+        "external": Value::Null,
+        "message": message,
+        "purpose": purpose.as_str(),
+        "instanceId": scope.instance_id,
+        "resolutionId": Value::Null,
+        "origin": Value::Null,
+        "skin": Value::Null,
+    })
+}
+
+fn page_value(
+    scope: &PluginScope,
+    purpose: PagePurpose,
+    page: PluginWebPage,
+    resolution: Option<(&plugin_page::PageTarget, String)>,
+    warning: Option<&str>,
+) -> Value {
+    let (external, resolution_id, origin) = match resolution {
+        Some((target, id)) => (Some(target.url.clone()), Some(id), Some(target.origin.clone())),
+        None => (page.external, None, None),
+    };
+    let skin = page.skin_declaration_digest.map(|digest| {
+        json!({ "declarationDigest": digest })
+    });
+    json!({
+        "available": true,
+        "entry": page.entry,
+        "html": page.html,
+        "external": external,
+        "message": warning,
+        "purpose": purpose.as_str(),
+        "instanceId": scope.instance_id,
+        "resolutionId": resolution_id,
+        "origin": origin,
+        "skin": skin,
+    })
 }
 
 /// `http.fetch`：非 2xx 仍是 `ok=true`，只有网络层失败才 `ok=false`。
@@ -163,14 +235,103 @@ mod tests {
     #[test]
     fn 未装配网页后端时降级而不报错() {
         let scope = PluginScope::plugin("com.demo");
-        let page = web_page(None, "com.demo");
+        let page = web_page(None, &scope, PagePurpose::View, SURFACE_BUDGET_MS);
         assert_eq!(page["available"], false);
         assert_eq!(page["message"], "插件网页能力未装配");
+        assert_eq!(page["purpose"], "view");
+        assert_eq!(page["resolutionId"], Value::Null);
+
+        let surface = web_page(None, &scope, PagePurpose::Surface, SURFACE_BUDGET_MS);
+        assert_eq!(surface["available"], false);
+        assert_eq!(surface["purpose"], "surface");
 
         let fetched = http_fetch(None, &scope, &request());
         assert_eq!(fetched["ok"], false);
         assert_eq!(fetched["status"], 0);
         assert_eq!(fetched["error"], "插件网页能力未装配");
+    }
+
+    struct FakeWeb {
+        surface: Option<String>,
+    }
+
+    impl crate::platform::plugin::PluginWeb for FakeWeb {
+        fn page(&self, _plugin_id: &str) -> Option<crate::platform::plugin::PluginWebPage> {
+            Some(crate::platform::plugin::PluginWebPage {
+                entry: "web/index.html".to_string(),
+                html: String::new(),
+                external: None,
+                package_fingerprint: Some("pkg".to_string()),
+                skin_declaration_digest: None,
+            })
+        }
+
+        fn page_for(
+            &self,
+            _plugin_id: &str,
+            _instance_id: &str,
+            purpose: PagePurpose,
+            _budget_ms: u32,
+        ) -> Option<crate::platform::plugin::PluginWebPage> {
+            if purpose != PagePurpose::Surface {
+                return self.page(_plugin_id);
+            }
+            Some(crate::platform::plugin::PluginWebPage {
+                entry: String::new(),
+                html: String::new(),
+                external: self.surface.clone(),
+                package_fingerprint: Some("pkg".to_string()),
+                skin_declaration_digest: None,
+            })
+        }
+
+        fn fetch(
+            &self,
+            _scope: &PluginScope,
+            _request: &PluginWebRequest,
+        ) -> PluginWebResult {
+            PluginWebResult {
+                ok: false,
+                status: 0,
+                headers: Default::default(),
+                body: String::new(),
+                body_base64: None,
+                error: Some("unused".to_string()),
+            }
+        }
+    }
+
+    #[test]
+    fn surface_合法地址登记快照并返回解析id() {
+        let web = FakeWeb {
+            surface: Some("http://127.0.0.1:3000".to_string()),
+        };
+        let scope = PluginScope::new("com.demo", "inst_1");
+        let page = web_page(Some(&web), &scope, PagePurpose::Surface, SURFACE_BUDGET_MS);
+        assert_eq!(page["available"], true);
+        assert_eq!(page["purpose"], "surface");
+        assert_eq!(page["instanceId"], "inst_1");
+        assert_eq!(page["external"], "http://127.0.0.1:3000/");
+        assert_eq!(page["origin"], "http://127.0.0.1:3000");
+        let id = page["resolutionId"].as_str().expect("应返回 resolutionId");
+        let snapshot = plugin_page::get(id).expect("快照应存在");
+        assert_eq!(snapshot.plugin_id, "com.demo");
+        assert_eq!(snapshot.instance_id, "inst_1");
+        assert_eq!(snapshot.origin, "http://127.0.0.1:3000");
+    }
+
+    #[test]
+    fn surface_非法地址回退到view页面() {
+        let web = FakeWeb {
+            surface: Some("https://example.com".to_string()),
+        };
+        let scope = PluginScope::new("com.demo", "inst_1");
+        let page = web_page(Some(&web), &scope, PagePurpose::Surface, SURFACE_BUDGET_MS);
+        assert_eq!(page["available"], true);
+        assert_eq!(page["entry"], "web/index.html");
+        assert_eq!(page["external"], Value::Null);
+        assert_eq!(page["resolutionId"], Value::Null);
+        assert!(page["message"].as_str().unwrap_or("").contains("不可用"));
     }
 
     #[test]

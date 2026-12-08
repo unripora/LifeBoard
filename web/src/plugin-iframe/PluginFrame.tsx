@@ -22,6 +22,37 @@ export function pluginPageUrl(pluginId: string): string {
   return `${PLUGIN_ORIGIN}/${pluginId}/index.html`
 }
 
+/**
+ * 入口地址校验：只放行本机 / 私网 http(s)。
+ *
+ * 核心已在 `plugin_header` 校验过顶栏卡片，这里是插件节点树的同一道闸：
+ * 节点数据不经核心，不能让一个按钮把任意公网站点铺进沉浸层。
+ */
+export function isPrivateHttpUrl(raw: string | null | undefined): string | null {
+  const value = (raw ?? '').trim()
+  if (!value || value.length > 512) return null
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch {
+    return null
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
+  if (url.username || url.password) return null
+  const host = url.hostname.replace(/\.$/, '').toLowerCase()
+  if (host === 'localhost' || host.endsWith('.localhost')) return value
+  if (/^127\.\d+\.\d+\.\d+$/.test(host)) return value
+  if (/^10\.\d+\.\d+\.\d+$/.test(host)) return value
+  if (/^192\.168\.\d+\.\d+$/.test(host)) return value
+  const private172 = /^172\.(\d+)\.\d+\.\d+$/.exec(host)
+  if (private172) {
+    const second = Number(private172[1])
+    if (second >= 16 && second <= 31) return value
+  }
+  if (host === '::1' || host === '[::1]') return value
+  return null
+}
+
 /** 宿主侧待确认的扫码请求；iframe 只能给出 requestId 和 continuous */
 interface PendingScan {
   requestId: string

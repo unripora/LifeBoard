@@ -31,6 +31,25 @@ pub struct CredentialSpec {
     pub secret: bool,
 }
 
+/// `surface.skin`：沉浸页的浏览器皮肤声明（M3）。
+///
+/// 只描述包内 `surface/` 下的脚本与样式，不含地址；授权按每次解析的具体 origin 单独发放。
+/// `digest` 是路径与契约版本的规范化摘要，包摘要另行覆盖皮肤字节。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkinDeclaration {
+    pub script: Option<String>,
+    pub style: Option<String>,
+    /// 规范化声明摘要（sha256 十六进制）。
+    pub digest: String,
+}
+
+/// 皮肤契约版本：参与声明摘要，修改注入/授权语义时必须升级。
+pub const SKIN_CONTRACT: &str = "contract.surfaceSkin.v1";
+/// 单个皮肤文件大小上限。
+pub const MAX_SKIN_BYTES: usize = 256 * 1024;
+/// 皮肤资源目录。
+pub const SURFACE_DIR: &str = "surface/";
+
 /// manifest.json 的强类型视图。
 #[derive(Debug, Clone, PartialEq)]
 pub struct PluginManifest {
@@ -50,6 +69,8 @@ pub struct PluginManifest {
     pub http_allowlist: Vec<String>,
     /// `web.external`：外部网页入口（本机/私网），存在时沉浸页按它加载且**不挂沙箱**。
     pub web_external: Option<String>,
+    /// `surface.skin`：沉浸页皮肤声明；未声明时为 `None`。
+    pub skin: Option<SkinDeclaration>,
     pub requires: Vec<String>,
     pub description: Option<String>,
     pub author: Option<String>,
@@ -110,6 +131,11 @@ impl PluginManifest {
         if entry.starts_with('/') || entry.contains("..") {
             return Err(format!("入口路径非法：\"{entry}\"（不能是绝对路径或含 ..）"));
         }
+        if entry.starts_with(SURFACE_DIR) {
+            return Err(format!(
+                "入口路径非法：\"{entry}\"（{SURFACE_DIR} 是浏览器皮肤资源，不能作为插件入口）"
+            ));
+        }
 
         let lifecycle_raw = text(object, "lifecycle");
         let lifecycle_declared = !lifecycle_raw.trim().is_empty();
@@ -143,6 +169,7 @@ impl PluginManifest {
         }
 
         let web_external = parse_web_external(object.get("web"))?;
+        let skin = parse_surface_skin(object.get("surface"))?;
 
         let pinned_ca_sha256 = match text(object, "pinnedCaSha256").trim() {
             "" => None,
@@ -184,6 +211,7 @@ impl PluginManifest {
             pinned_ca_sha256,
             http_allowlist: allowlist,
             web_external,
+            skin,
             requires,
             description: optional_text(object, "description"),
             author: optional_text(object, "author"),
@@ -232,13 +260,123 @@ pub fn parse_web_external(web: Option<&Value>) -> Result<Option<String>, String>
     Ok(Some(raw.to_string()))
 }
 
+/// 解析 `surface.skin`。
+///
+/// 结构：`{ "surface": { "skin": { "script"?: "surface/x.js", "style"?: "surface/x.css" } } }`。
+/// 至少声明一项；路径必须是 `surface/` 下的规范相对路径，扩展名与字段一致。
+/// 文件是否存在、大小是否超限由读包阶段校验（见 [`validate_skin_assets`]）。
+pub fn parse_surface_skin(surface: Option<&Value>) -> Result<Option<SkinDeclaration>, String> {
+    let Some(surface) = surface else {
+        return Ok(None);
+    };
+    let Some(object) = surface.as_object() else {
+        return Err("manifest 的 surface 必须是对象".to_string());
+    };
+    let Some(skin) = object.get("skin") else {
+        return Ok(None);
+    };
+    let Some(skin) = skin.as_object() else {
+        return Err("surface.skin 必须是对象".to_string());
+    };
+    let script = skin
+        .get("script")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| normalize_skin_path(value, "js", "script"))
+        .transpose()?;
+    let style = skin
+        .get("style")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| normalize_skin_path(value, "css", "style"))
+        .transpose()?;
+    if script.is_none() && style.is_none() {
+        return Err("surface.skin 至少需要 script 或 style 之一".to_string());
+    }
+    let digest = skin_declaration_digest(script.as_deref(), style.as_deref());
+    Ok(Some(SkinDeclaration {
+        script,
+        style,
+        digest,
+    }))
+}
+
+/// 规范化皮肤路径并校验目录/扩展名。
+fn normalize_skin_path(raw: &str, extension: &str, field: &str) -> Result<String, String> {
+    if raw.chars().count() > 512 {
+        return Err(format!("surface.skin.{field} 路径过长"));
+    }
+    if raw.contains('\\') || raw.ends_with('/') {
+        return Err(format!("surface.skin.{field} 必须是规范相对路径：\"{raw}\""));
+    }
+    if !is_safe_entry_name(raw) || !raw.starts_with(SURFACE_DIR) {
+        return Err(format!(
+            "surface.skin.{field} 必须位于 {SURFACE_DIR} 下且不能是绝对路径或含 ..：\"{raw}\""
+        ));
+    }
+    let actual = raw.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase());
+    if actual.as_deref() != Some(extension) {
+        return Err(format!(
+            "surface.skin.{field} 扩展名必须是 .{extension}：\"{raw}\""
+        ));
+    }
+    Ok(raw.to_string())
+}
+
+/// 皮肤声明摘要：契约版本 + 规范化路径。
+///
+/// 只覆盖声明，不覆盖字节；字节变化由包内容摘要（`content_hash`）体现。
+pub fn skin_declaration_digest(script: Option<&str>, style: Option<&str>) -> String {
+    let mut text = String::from(SKIN_CONTRACT);
+    text.push('\n');
+    text.push_str("script=");
+    text.push_str(script.unwrap_or(""));
+    text.push('\n');
+    text.push_str("style=");
+    text.push_str(style.unwrap_or(""));
+    text.push('\n');
+    sha2::Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|value| format!("{value:02x}"))
+        .collect()
+}
+
+/// 读包后校验皮肤资源：必须存在且不超过单文件上限。
+fn validate_skin_assets(
+    manifest: &PluginManifest,
+    files: &BTreeMap<String, Vec<u8>>,
+) -> Result<(), String> {
+    let Some(skin) = &manifest.skin else {
+        return Ok(());
+    };
+    for path in [skin.script.as_deref(), skin.style.as_deref()]
+        .into_iter()
+        .flatten()
+    {
+        let Some(bytes) = files.get(path) else {
+            return Err(format!("manifest 声明的皮肤资源缺失：{path}"));
+        };
+        if bytes.len() > MAX_SKIN_BYTES {
+            return Err(format!(
+                "皮肤资源 {path} 超过 {} KiB 上限",
+                MAX_SKIN_BYTES / 1024
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// 本机 / 私网判定。刻意**不含** 169.254.*（链路本地，云上常是元数据端点）。
-fn is_private_host(host: &str) -> bool {
+pub(crate) fn is_private_host(host: &str) -> bool {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     if host == "localhost" || host.ends_with(".localhost") {
         return true;
     }
-    match host.parse::<std::net::IpAddr>() {
+    // `Url::host_str()` 对 IPv6 返回带方括号的形式（`[::1]`），直接 parse 会失败
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    match bare.parse::<std::net::IpAddr>() {
         Ok(std::net::IpAddr::V4(v4)) => v4.is_loopback() || v4.is_private(),
         Ok(std::net::IpAddr::V6(v6)) => v6.is_loopback(),
         Err(_) => false,
@@ -301,6 +439,7 @@ pub fn load_dir(root: &Path) -> Result<PluginPackage, String> {
     let mut files = BTreeMap::new();
     collect_dir(root, root, &mut files)?;
     files.insert("manifest.json".to_string(), manifest_text.into_bytes());
+    validate_skin_assets(&manifest, &files)?;
 
     Ok(build_package(manifest, files))
 }
@@ -328,20 +467,23 @@ pub fn load_zip(path: &Path) -> Result<PluginPackage, String> {
         entry
             .read_to_end(&mut bytes)
             .map_err(|error| format!("读取 ZIP 条目 {name} 失败：{error}"))?;
-        files.insert(name, bytes);
+        if files.insert(name.clone(), bytes).is_some() {
+            return Err(format!("插件包存在重复条目：{name}"));
+        }
     }
     let manifest_text = files
         .get("manifest.json")
         .ok_or_else(|| "插件包缺少 manifest.json".to_string())?;
     let manifest_text = String::from_utf8_lossy(manifest_text).into_owned();
     let manifest = PluginManifest::parse(&manifest_text)?;
+    validate_skin_assets(&manifest, &files)?;
     Ok(build_package(manifest, files))
 }
 
 fn build_package(manifest: PluginManifest, files: BTreeMap<String, Vec<u8>>) -> PluginPackage {
     let mut modules = Vec::new();
     for (name, bytes) in &files {
-        if !name.ends_with(".js") || name.starts_with("web/") {
+        if !name.ends_with(".js") || name.starts_with("web/") || name.starts_with(SURFACE_DIR) {
             continue;
         }
         modules.push((name.clone(), String::from_utf8_lossy(bytes).into_owned()));
@@ -385,15 +527,23 @@ const WEB_ASSET_EXTENSIONS: [&str; 14] = [
     "woff2", "json",
 ];
 
-/// 是否属于随包保留的条目：manifest、包根脚本与 `web/**` 静态资源。
+/// 是否属于随包保留的条目：manifest、包根脚本、`web/**` 静态资源与 `surface/**` 皮肤。
 ///
 /// 与 Kotlin `PluginFileSystem.isPackagedEntry` 逐条对应；安装、加载与哈希共用。
 pub fn is_packaged_entry(name: &str) -> bool {
     if name == "manifest.json" {
         return true;
     }
-    if name.ends_with(".js") && !name.starts_with("web/") {
+    if name.ends_with(".js") && !name.starts_with("web/") && !name.starts_with(SURFACE_DIR) {
         return true;
+    }
+    if name.starts_with(SURFACE_DIR) {
+        // 皮肤只保留脚本与样式：浏览器资源，不进 QuickJS 模块图
+        let extension = name
+            .rsplit_once('.')
+            .map(|(_, ext)| ext.to_lowercase())
+            .unwrap_or_default();
+        return matches!(extension.as_str(), "js" | "css");
     }
     if !name.starts_with("web/") {
         return false;
@@ -589,6 +739,10 @@ mod tests {
         assert!(is_packaged_entry("web/index.html"));
         assert!(is_packaged_entry("web/app.JS"));
         assert!(is_packaged_entry("web/img/logo.PNG"));
+        assert!(is_packaged_entry("surface/skin.js"));
+        assert!(is_packaged_entry("surface/css/skin.CSS"));
+        assert!(!is_packaged_entry("surface/skin.png"));
+        assert!(!is_packaged_entry("surface/readme.md"));
         assert!(!is_packaged_entry("README.md"));
         assert!(!is_packaged_entry("main.ts"));
         assert!(!is_packaged_entry("web/run.exe"));
@@ -597,6 +751,81 @@ mod tests {
         for bad in ["", " ", "/abs.js", "\\abs.js", "../x.js", "a/../b.js", "C:x.js"] {
             assert!(!is_safe_entry_name(bad), "{bad:?} 不应通过");
         }
+    }
+
+    #[test]
+    fn 皮肤声明校验路径与摘要() {
+        let parsed = |json: &str| PluginManifest::parse(json).map(|m| m.skin);
+        // 至少一项；script/style 分别限定扩展名
+        assert!(parsed(r#"{"id":"a","surface":{"skin":{}}}"#).is_err());
+        assert!(parsed(r#"{"id":"a","surface":{"skin":{"script":"surface/a.css"}}}"#).is_err());
+        assert!(parsed(r#"{"id":"a","surface":{"skin":{"style":"surface/a.js"}}}"#).is_err());
+        // 必须位于 surface/ 下，不能绝对/穿越
+        assert!(parsed(r#"{"id":"a","surface":{"skin":{"script":"main.js"}}}"#).is_err());
+        assert!(parsed(r#"{"id":"a","surface":{"skin":{"script":"/surface/a.js"}}}"#).is_err());
+        assert!(parsed(r#"{"id":"a","surface":{"skin":{"script":"surface/../a.js"}}}"#).is_err());
+        // surface 不是对象：明确拒载
+        assert!(parsed(r#"{"id":"a","surface":[]}"#).is_err());
+
+        let skin = parsed(
+            r#"{"id":"a","surface":{"skin":{"script":"surface/skin.js","style":"surface/skin.css"}}}"#,
+        )
+        .unwrap()
+        .expect("应解析出皮肤");
+        assert_eq!(skin.script.as_deref(), Some("surface/skin.js"));
+        assert_eq!(skin.style.as_deref(), Some("surface/skin.css"));
+        assert_eq!(
+            skin.digest,
+            skin_declaration_digest(Some("surface/skin.js"), Some("surface/skin.css"))
+        );
+        // 仅声明路径变化也必须改变摘要（授权可据此失效）
+        assert_ne!(
+            skin.digest,
+            skin_declaration_digest(Some("surface/other.js"), Some("surface/skin.css"))
+        );
+        // 入口不能指向 surface/
+        assert!(parsed(r#"{"id":"a","entry":"surface/skin.js"}"#).is_err());
+    }
+
+    #[test]
+    fn 读包校验皮肤资源存在与大小() {
+        let manifest = r#"{"id":"demo","surface":{"skin":{"script":"surface/skin.js"}}}"#;
+        let dir = temp_dir("skin-missing");
+        std::fs::write(dir.join("manifest.json"), manifest).unwrap();
+        assert!(load_dir(&dir).unwrap_err().contains("皮肤资源缺失"));
+
+        std::fs::create_dir_all(dir.join("surface")).unwrap();
+        std::fs::write(dir.join("surface/skin.js"), b"console.log(1)").unwrap();
+        let package = load_dir(&dir).unwrap();
+        assert_eq!(package.manifest.skin.as_ref().unwrap().script.as_deref(), Some("surface/skin.js"));
+        // 皮肤不进入 QuickJS 模块图
+        assert!(package.modules.iter().all(|(name, _)| name != "surface/skin.js"));
+        // 但字节计入内容摘要（与“没有任何皮肤文件”的摘要不同）
+        let empty = BTreeMap::new();
+        assert_ne!(package.content_hash, content_hash(&empty));
+
+        std::fs::write(dir.join("surface/skin.js"), vec![b'x'; MAX_SKIN_BYTES + 1]).unwrap();
+        assert!(load_dir(&dir).unwrap_err().contains("上限"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn zip_正常包可加载() {
+        // 重复条目由 `load_zip` 的 `files.insert(...).is_some()` 分支拒绝；
+        // zip crate 写入器不允许构造重复项，这里只验证正常路径。
+        use std::io::Write;
+        let dir = temp_dir("skin-dup");
+        let path = dir.join("demo.jsplugin");
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        writer.start_file("main.js", options).unwrap();
+        writer.write_all(b"export {}").unwrap();
+        writer.start_file("manifest.json", options).unwrap();
+        writer.write_all(br#"{"id":"demo"}"#).unwrap();
+        writer.finish().unwrap();
+        let package = load_zip(&path).unwrap();
+        assert!(package.modules.iter().any(|(name, _)| name == "main.js"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// 已知答案：与 Kotlin `computeContentHash` 同一拼接方式，

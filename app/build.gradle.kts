@@ -163,6 +163,9 @@ dependencies {
     // WebShellActivity 只需要 ComponentActivity / ActivityResult / OnBackPressed，
     // activity-ktx 就够了；activity-compose 随 Compose 壳一起删除
     implementation(libs.androidx.activity.ktx)
+    // M4：沉浸页皮肤用 WebViewCompat 的 document-start 注入；
+    // 只有这一处用到，不引入额外 UI 依赖
+    implementation(libs.androidx.webkit)
 
     // 以下三项随原 :server 一并并进来：
     // - work-runtime-ktx：DailyAggregateWorker 等后台聚合

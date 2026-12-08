@@ -488,6 +488,7 @@ object JsTypeConverter {
                 tone = tone,
                 actionId = headerClean(o.optString("actionId"), 64),
                 actionValue = headerClean(o.optString("actionValue"), 128),
+                launch = o.optString("launch").takeIf { it == "surface" },
             )
         }.take(4)
     }

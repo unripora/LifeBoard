@@ -83,9 +83,29 @@
 | 数量与长度 | 单插件最多 4 张；`title ≤ 40`、`value ≤ 16`、`caption ≤ 24`；超出或非法项被丢弃 |
 | 图标 | 只能是宿主内置图标名（book / weather / steps / star / dot 等），未知回退 `dot` |
 | 点击 | 有 `actionId` 时回传 `onAction`；没有则打开插件详情 |
+| 沉浸页入口 | `launch: 'surface'`：点击进入沉浸页，不回调 `onAction`；地址改由可选导出 `webPage({ budgetMs })` 按账号实例返回（`{ external }` 或 `null`）。入口不再携带 `launchUrl`；宿主有 2500ms 解析截止，非法地址回退 manifest/包内页面 |
 | 性能 | 宿主会定时刷新；不要在 `headerUi` 里做重网络请求，失败返回空数组 |
 
 **旧宿主会怎样**：不会调用 `headerUi`，插件顶栏卡片不显示，但采集、详情页等既有能力不受影响。
+
+### v5 同代增补 — 包内皮肤（`surface.skin`）
+
+纯增量，**不递增 `apiVersion`**：没声明 `surface.skin` 的插件行为完全不变。
+
+| 变化 | 说明 |
+|---|---|
+| manifest `surface.skin` | `{ script?, style? }`，至少一项；路径必须在包内 `surface/` 下，扩展名分别为 `.js` / `.css`，单文件 ≤ 256 KiB；非法声明整包拒载 |
+| 解析快照 | `plugin.web.page` 的 `surface` 结果新增 `resolutionId`、`origin` 与 `skin.declarationDigest`；`view` 不登记快照、不返回这些字段 |
+| 桥方法 `surface.skin.set` / `surface.skin.clear` | 只有壳层调用，插件页面拿不到。返回 `{ state: 'active' \| 'inactive' \| 'cleanup-pending', safeToNavigate, reason? }`；`cleanup-pending` 时前端不得挂目标页面 |
+| 授权桥方法 | `surface.skin.auth.status` / `grant` / `list` / `revoke`，记录绑定 pluginId、包摘要、声明摘要与**具体 origin** |
+| 运行范围 | 只对本次解析出的具体 origin 的文档（含同源子 frame）生效；跨域重定向与宿主自身页面不注入 |
+| 平台差异 | 桌面 WebView2 有 200ms 激活等待，超时返回 `cleanup-pending` 并由后续 clear 收口；Android 用 `WebViewCompat` 的 document-start 同步注册，无该预算，不支持时返回 `inactive` |
+| 清理时机 | 主文档刷新 / 关闭、撤销授权、停用、卸载、清数据、覆盖安装前，均使会话失效并移除注册；晚到的注册完成后立即移除 |
+| 已知限制 | Android 宿主页已改为回环 `http://127.0.0.1:18412`（仍是安全上下文），并允许明文网络，沉浸页可直接加载局域网 http；https 站点仍由站点自身证书校验 |
+
+**旧宿主会怎样**：不读 `surface.skin`，皮肤不生效，页面仍按普通沉浸页打开。若 manifest 的
+`requires` 声明了 `contract.surfaceSkin.v1`，旧宿主会因能力不满足而拒载该插件，发布说明里
+应提示用户升级。
 
 ### v5 同代增补 — 滑块与条件/网格布局
 

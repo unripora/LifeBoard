@@ -280,11 +280,19 @@ class AndroidHostPluginWeb(
     private val backend: PluginWebBackend,
 ) : HostPluginWeb {
 
-    override fun pageJson(pluginId: String): String? = guarded("webPage", { null }) {
-        backend.page(pluginId)?.let { page ->
+    override fun pageJson(
+        pluginId: String,
+        instanceId: String,
+        purpose: String,
+        budgetMs: UInt,
+    ): String? = guarded("webPage", { null }) {
+        backend.page(pluginId, instanceId, purpose, budgetMs.toLong())?.let { page ->
             buildJsonObject {
                 put("entry", page.entry)
                 put("html", page.html)
+                page.external?.let { put("external", it) }
+                page.packageFingerprint?.let { put("packageFingerprint", it) }
+                page.skinDeclarationDigest?.let { put("skinDeclarationDigest", it) }
             }.toString()
         }
     }

@@ -10,9 +10,10 @@
 
 use super::plugin_json as json;
 use crate::platform::plugin::{
-    ActionResult, AuthState, CollectOutcome, LoginResult, PendingPlugin, PluginDetailStore,
-    PluginHealth, PluginHost, PluginInstanceInfo, PluginInstallResult, PluginInvoker, PluginRawPage,
-    PluginScope, PluginSummary, PluginWeb, PluginWebPage, PluginWebRequest, PluginWebResult,
+    ActionResult, AuthState, CollectOutcome, LoginResult, PagePurpose, PendingPlugin,
+    PluginDetailStore, PluginHealth, PluginHost, PluginInstanceInfo, PluginInstallResult,
+    PluginInvoker, PluginRawPage, PluginScope, PluginSummary, PluginWeb, PluginWebPage,
+    PluginWebRequest, PluginWebResult,
     PluginWidgetEntry, PluginWidgets,
 };
 use std::collections::BTreeMap;
@@ -94,8 +95,17 @@ pub trait HostPluginDetail: Send + Sync {
 /// 插件网页与受控网络（对应 Kotlin `PluginWebBackend`）。
 #[uniffi::export(with_foreign)]
 pub trait HostPluginWeb: Send + Sync {
-    /// `null` 表示没有网页入口。
-    fn page_json(&self, plugin_id: String) -> Option<String>;
+    /// 按用途与实例读取网页入口；`null` 表示没有网页入口。
+    ///
+    /// `purpose` 为 `surface` 时才允许调用插件运行时钩子，
+    /// `budget_ms` 是该次运行时解析的剩余预算（毫秒）。
+    fn page_json(
+        &self,
+        plugin_id: String,
+        instance_id: String,
+        purpose: String,
+        budget_ms: u32,
+    ) -> Option<String>;
     /// `request_json` 字段与 `PluginWebRequest` 一致。
     fn fetch_json(&self, plugin_id: String, instance_id: String, request_json: String) -> String;
 }
@@ -298,7 +308,27 @@ pub(crate) struct PluginWebAdapter(pub Arc<dyn HostPluginWeb>);
 
 impl PluginWeb for PluginWebAdapter {
     fn page(&self, plugin_id: &str) -> Option<PluginWebPage> {
-        json::parse_web_page(self.0.page_json(plugin_id.to_string()))
+        json::parse_web_page(self.0.page_json(
+            plugin_id.to_string(),
+            String::new(),
+            PagePurpose::View.as_str().to_string(),
+            0,
+        ))
+    }
+
+    fn page_for(
+        &self,
+        plugin_id: &str,
+        instance_id: &str,
+        purpose: PagePurpose,
+        budget_ms: u32,
+    ) -> Option<PluginWebPage> {
+        json::parse_web_page(self.0.page_json(
+            plugin_id.to_string(),
+            instance_id.to_string(),
+            purpose.as_str().to_string(),
+            budget_ms,
+        ))
     }
 
     fn fetch(&self, scope: &PluginScope, request: &PluginWebRequest) -> PluginWebResult {

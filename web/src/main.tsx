@@ -2,6 +2,7 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { App } from './App'
+import { bridge } from './bridge'
 import './theme/theme.css'
 
 /**
@@ -41,6 +42,10 @@ window.addEventListener('unhandledrejection', (event) => {
 
 // 消息里不再自带 `web:` 前缀：宿主统一加，避免出现 `web: web: ...`
 reportToHost('INFO', `boot tauri=${isTauri()} hash=${location.hash || '(none)'}`)
+
+// 主文档刷新/热更新不会自动撤销上次的 document-start 注册：启动后先清一次。
+// 不支持该方法的端（老宿主/浏览器调试）会拒绝，忽略即可。
+void bridge.call('surface.skin.clear', {}).catch(() => {})
 
 const container = document.getElementById('root')
 if (!container) throw new Error('找不到 #root 挂载点')

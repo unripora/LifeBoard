@@ -1885,13 +1885,38 @@ const mockBridge: NativeBridge = {
         const { pluginId } = params as { pluginId: string }
         return { accepted: true, pluginId, state: 'ACCEPTED_SURFACE_PENDING' }
       }
+      case 'surface.skin.auth.status': {
+        const { pluginId } = params as { pluginId: string }
+        return { pluginId, granted: false, origin: null, records: [] }
+      }
+      case 'surface.skin.auth.grant':
+        return { granted: true, pluginId: 'demo', origin: '' }
+      case 'surface.skin.auth.list': {
+        const { pluginId } = params as { pluginId: string }
+        return { pluginId, records: [] }
+      }
+      case 'surface.skin.auth.revoke': {
+        const { pluginId } = params as { pluginId: string }
+        return { pluginId, revoked: 0, remaining: 0 }
+      }
       case 'plugin.session.submit': {
         const { text } = params as { pluginId: string; key: string; text: string }
         mockWidgetActionCount += 1
         return { ok: true, message: `已发送：${text}` }
       }
       case 'plugin.web.page': {
-        const { pluginId } = params as { pluginId: string }
+        const { pluginId, instanceId, purpose } = params as {
+          pluginId: string
+          instanceId?: string
+          purpose?: 'view' | 'surface'
+        }
+        const base = {
+          purpose: purpose ?? 'view',
+          instanceId: instanceId ?? '',
+          resolutionId: null,
+          origin: null,
+          skin: null,
+        }
         if (pluginId !== 'demo') {
           return {
             available: false,
@@ -1899,6 +1924,7 @@ const mockBridge: NativeBridge = {
             html: null,
             external: null,
             message: '示例插件没有网页入口',
+            ...base,
           }
         }
         return {
@@ -1907,6 +1933,7 @@ const mockBridge: NativeBridge = {
           html: MOCK_PLUGIN_WEB_HTML,
           external: null,
           message: null,
+          ...base,
         }
       }
       case 'http.fetch': {

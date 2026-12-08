@@ -95,7 +95,9 @@ object RustCoreRuntime {
                     AndroidHostPluginHost(deps.plugins),
                     AndroidHostPluginInvoker(deps.pluginInvoker),
                     AndroidHostPluginDetail(deps.pluginDetailStore),
-                    AndroidHostPluginWeb(PluginWebRuntime.backend(appContext, deps.plugins)),
+                    AndroidHostPluginWeb(
+                        PluginWebRuntime.backend(appContext, deps.plugins, deps.pluginInvoker),
+                    ),
                     deps.pluginWidgets?.let(::AndroidHostPluginWidgets),
                 )
                 handle = CoreHandle.open(

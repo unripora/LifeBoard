@@ -7,10 +7,11 @@ use super::http_codec::host_allowed;
 use super::PluginRegistry;
 use crate::platform::files;
 use lifeboard_core::platform::plugin::{
-    PluginScope, PluginWeb, PluginWebPage, PluginWebRequest, PluginWebResult,
+    PagePurpose, PluginScope, PluginWeb, PluginWebPage, PluginWebRequest, PluginWebResult,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 const MAX_RESPONSE_BYTES: usize = 10 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS: u64 = 15_000;
@@ -310,9 +311,61 @@ impl DesktopWeb {
     }
 }
 
+impl DesktopWeb {
+    /// 调插件运行时 `webPage({ budgetMs })`，返回它给出的 external。
+    ///
+    /// 运行时只允许在 `surface` 用途下调用；失败、超时与未实现都返回 `None`，
+    /// 由调用方回退到 manifest/包内页面。超时会由 worker 隔离该实例本代运行时。
+    fn runtime_external(
+        &self,
+        plugin_id: &str,
+        instance_id: &str,
+        budget_ms: u32,
+    ) -> Option<String> {
+        let started = Instant::now();
+        let scope = PluginScope::new(plugin_id, instance_id);
+        let worker = match self.registry.worker_for(&scope) {
+            Ok(worker) => worker,
+            Err(error) => {
+                crate::log_line(&format!("plugin webPage {plugin_id}: {error}"));
+                return None;
+            }
+        };
+        if worker.is_poisoned() {
+            return None;
+        }
+        let elapsed = started.elapsed().as_millis() as u32;
+        if elapsed >= budget_ms {
+            return None;
+        }
+        let remaining = budget_ms - elapsed;
+        let args = serde_json::json!([{ "budgetMs": remaining }]).to_string();
+        match worker.call_with_deadline("webPage", &args, u64::from(remaining)) {
+            Ok(output) => {
+                let trimmed = output.trim();
+                if trimmed.is_empty() || trimmed == "null" || trimmed == "undefined" {
+                    return None;
+                }
+                let value: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+                value
+                    .get("external")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|url| !url.is_empty())
+                    .map(str::to_string)
+            }
+            Err(error) => {
+                crate::log_line(&format!("plugin webPage {plugin_id}: {error}"));
+                None
+            }
+        }
+    }
+}
+
 impl PluginWeb for DesktopWeb {
     fn page(&self, plugin_id: &str) -> Option<PluginWebPage> {
         let entry = self.registry.find_trusted(plugin_id)?;
+        let skin_digest = entry.package.manifest.skin.as_ref().map(|skin| skin.digest.clone());
         // manifest 显式声明的外部网址优先：它不在插件包里，由 iframe 直接加载
         // （不挂 sandbox，因此没有引导脚本、也没有桥）。校验已在 manifest 解析时做完。
         if let Some(external) = entry.package.manifest.web_external.clone() {
@@ -320,6 +373,8 @@ impl PluginWeb for DesktopWeb {
                 entry: String::new(),
                 html: String::new(),
                 external: Some(external),
+                package_fingerprint: Some(entry.package.content_hash.clone()),
+                skin_declaration_digest: skin_digest,
             });
         }
         let archive = files::read_archive(&entry.archive_name).ok()?;
@@ -345,9 +400,38 @@ impl PluginWeb for DesktopWeb {
                 entry: candidate.to_string(),
                 html: String::new(),
                 external: None,
+                package_fingerprint: Some(entry.package.content_hash.clone()),
+                skin_declaration_digest: skin_digest,
             });
         }
         None
+    }
+
+    fn page_for(
+        &self,
+        plugin_id: &str,
+        instance_id: &str,
+        purpose: PagePurpose,
+        budget_ms: u32,
+    ) -> Option<PluginWebPage> {
+        if purpose == PagePurpose::Surface {
+            // `surface` 才调用运行时钩子；结果不在这里做信任判断之外的处理，
+            // 地址合法性由核心统一校验并按 view 优先级回退。
+            if let Some(entry) = self.registry.find_trusted(plugin_id) {
+                let skin_digest =
+                    entry.package.manifest.skin.as_ref().map(|skin| skin.digest.clone());
+                if let Some(external) = self.runtime_external(plugin_id, instance_id, budget_ms) {
+                    return Some(PluginWebPage {
+                        entry: String::new(),
+                        html: String::new(),
+                        external: Some(external),
+                        package_fingerprint: Some(entry.package.content_hash.clone()),
+                        skin_declaration_digest: skin_digest,
+                    });
+                }
+            }
+        }
+        self.page(plugin_id)
     }
 
     fn fetch(&self, scope: &PluginScope, request: &PluginWebRequest) -> PluginWebResult {

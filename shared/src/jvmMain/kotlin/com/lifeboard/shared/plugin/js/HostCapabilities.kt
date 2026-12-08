@@ -23,6 +23,13 @@ object HostCapabilities {
     /** 登录意图（open/submit/restart/abandon） */
     const val CONTRACT_LOGIN_INTENT = "contract.loginIntent"
 
+    /**
+     * 页面查询区分 view/surface，并允许插件运行时 `webPage({budgetMs})` 决定地址。
+     *
+     * 只有双端调用链与 2500ms 截止实际接通后才列入 [ALL]。
+     */
+    const val CONTRACT_SURFACE_PAGE_V1 = "contract.surfacePage.v1"
+
     /** 结构化错误码与错误信封 */
     const val CONTRACT_ERROR_CODE = "contract.errorCode"
 
@@ -51,6 +58,7 @@ object HostCapabilities {
     val ALL: Set<String> = setOf(
         CONTRACT_ERROR_CODE,
         CONTRACT_LOGIN_INTENT,
+        CONTRACT_SURFACE_PAGE_V1,
         CTX_FILES_WRITE,
         CTX_CREDENTIALS,
         CTX_NOTIFY,

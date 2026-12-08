@@ -400,6 +400,10 @@ struct WebPageJson {
     html: String,
     #[serde(default)]
     external: Option<String>,
+    #[serde(default, rename = "packageFingerprint")]
+    package_fingerprint: Option<String>,
+    #[serde(default, rename = "skinDeclarationDigest")]
+    skin_declaration_digest: Option<String>,
 }
 
 pub fn parse_web_page(text: Option<String>) -> Option<PluginWebPage> {
@@ -408,6 +412,8 @@ pub fn parse_web_page(text: Option<String>) -> Option<PluginWebPage> {
         entry: raw.entry,
         html: raw.html,
         external: raw.external,
+        package_fingerprint: raw.package_fingerprint,
+        skin_declaration_digest: raw.skin_declaration_digest,
     })
 }
 

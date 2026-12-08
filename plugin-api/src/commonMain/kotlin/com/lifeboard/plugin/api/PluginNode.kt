@@ -402,6 +402,11 @@ data class ButtonNode(
     val primary: Boolean = false,
     val enabled: Boolean = true,
     val payload: String? = null,
+    /**
+     * 宿主级入口：`surface` 表示点击后由宿主按实例解析地址并打开沉浸页，
+     * 不回调 onAction。适合「详情页放概览、完整功能去自己的网页」的插件。
+     */
+    val launch: String? = null,
     override val id: String? = null,
     override val locked: Boolean = true,
 ) : NodeInteractive

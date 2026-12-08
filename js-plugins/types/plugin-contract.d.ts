@@ -530,6 +530,12 @@ export type UiNode =
           enabled?: boolean;
           /** 点击时回传给 `onAction` 的固定 value，多个按钮共用一个 actionId 时用它区分 */
           payload?: string;
+          /**
+           * 宿主级入口：`'surface'` 表示点击后直接打开沉浸式网页，不回调 `onAction`。
+           *
+           * 适合「详情页放概览、完整功能去网页」的插件；地址由 `webPage({ budgetMs })` 给出。
+           */
+          launch?: 'surface';
           id?: string;
           locked?: boolean;
       }
@@ -719,6 +725,37 @@ export type ActionResult =
     /** 请求宿主立刻跑一次完整采集并落库。 */
     | { type: 'triggerSync' }
     | { type: 'noop' };
+
+// ---------------------------------------------------------------------------
+// 沉浸页（surface）
+// ---------------------------------------------------------------------------
+
+/**
+ * `webPage(options)` 的入参。
+ *
+ * 只在 `purpose: 'surface'` 时调用；`budgetMs` 是宿主剩余预算，
+ * 整次解析受 2500ms 硬截止约束，超时按 manifest / 包内页面回退。
+ */
+export interface WebPageOptions {
+    budgetMs?: number;
+}
+
+/** `webPage` 的返回值：给出本次沉浸页地址，返回 `null` 表示回退。 */
+export interface WebPageResult {
+    /** 本机 / 私网 http(s) 地址；公网、宿主 origin 与带凭据的地址会被拒绝。 */
+    external?: string | null;
+}
+
+/**
+ * 插件包内皮肤（manifest 的 `surface.skin`）。
+ *
+ * 只调整展示层：脚本在目标站点的 document-start 运行，拿不到 `ctx`。
+ * 路径必须在包内 `surface/` 下，扩展名分别为 `.js` / `.css`，单文件 ≤ 256 KiB。
+ */
+export interface SurfaceSkinSpec {
+    script?: string;
+    style?: string;
+}
 
 // ---------------------------------------------------------------------------
 // 媒体播放（P2）

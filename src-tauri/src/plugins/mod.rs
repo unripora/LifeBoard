@@ -19,6 +19,7 @@ pub mod repository;
 #[cfg(test)]
 mod repository_tests;
 pub mod session;
+pub mod skin;
 pub mod trust;
 pub mod web;
 pub mod widgets;
@@ -156,6 +157,11 @@ impl PluginRegistry {
         self.sessions.clone()
     }
 
+    /// 宿主设置：skin 授权记录等需要与核心共享同一份设置存储。
+    pub fn settings(&self) -> Arc<dyn SettingsStore> {
+        self.settings.clone()
+    }
+
     /// 插件 Cookie 会话：网页入口与本地代理共用同一份，按插件隔离。
     pub fn cookies(&self) -> Arc<PluginCookieJars> {
         self.cookies.clone()
@@ -244,7 +250,18 @@ impl PluginRegistry {
             .ok()
             .and_then(|guard| guard.get(&worker_key).cloned())
         {
-            return Ok(existing);
+            if !existing.is_poisoned() {
+                return Ok(existing);
+            }
+            // 超时隔离：只有确认旧代线程已退出，才允许丢掉句柄重新创建。
+            if !existing.is_shutdown_done() {
+                return Err(format!(
+                    "插件 {plugin_id} 的运行时正在退出，请稍后再打开"
+                ));
+            }
+            if let Ok(mut guard) = self.workers.lock() {
+                guard.remove(&worker_key);
+            }
         }
 
         let collect_date = Arc::new(Mutex::new(String::new()));
@@ -291,6 +308,7 @@ impl PluginRegistry {
             .lock()
             .ok()
             .and_then(|mut guard| guard.remove(&scope.key()));
+        lifeboard_core::services::plugin_page::invalidate_plugin(&scope.plugin_id);
         if let Some(worker) = worker {
             worker.shutdown();
         }
@@ -298,6 +316,7 @@ impl PluginRegistry {
 
     /// 停掉该插件的全部实例运行时（撤销信任、卸载、清数据时用）。
     pub fn drop_worker(&self, plugin_id: &str) {
+        lifeboard_core::services::plugin_page::invalidate_plugin(plugin_id);
         let workers: Vec<Arc<RuntimeWorker>> = self
             .workers
             .lock()

@@ -277,6 +277,7 @@ internal object JsUiNodeParser {
                     primary = o.optBoolean("primary", false),
                     enabled = o.optBoolean("enabled", true),
                     payload = payload,
+                    launch = o.optMachineString("launch")?.takeIf { it == "surface" },
                 )
             }
             "input" -> o.optMachineString("actionId")?.takeIf { it.isNotBlank() }?.let { actionId ->

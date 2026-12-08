@@ -339,6 +339,8 @@ data class PluginHeaderCardDto(
     val tone: String = "DEFAULT",
     val actionId: String? = null,
     val actionValue: String? = null,
+    /** 宿主级入口动作（目前仅 `surface`）与目标地址 */
+    val launch: String? = null,
     val error: String? = null,
 )
 

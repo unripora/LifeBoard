@@ -20,10 +20,19 @@ interface PluginWebBackend {
     /**
      * 读取插件的网页入口。
      *
+     * @param instanceId 账号实例；空串表示默认实例。
+     * @param purpose `view` 保持旧行为（manifest/包内页面），`surface` 才允许
+     *   调用插件运行时钩子并按具体地址返回。
+     * @param budgetMs 运行时解析预算（毫秒），仅 `surface` 使用。
      * @return null 表示没有网页入口（未安装、未信任或包内没有 `web/index.html`），
      *   调用方应回落到节点协议。
      */
-    suspend fun page(pluginId: String): PluginWebPage?
+    suspend fun page(
+        pluginId: String,
+        instanceId: String = "",
+        purpose: String = "view",
+        budgetMs: Long = 0,
+    ): PluginWebPage?
 
     /**
      * 以插件身份发一次网络请求。
@@ -38,10 +47,19 @@ interface PluginWebBackend {
     ): PluginWebFetchResult
 }
 
-/** 一次网页入口读取的结果；[html] 已内联同包资源 */
+/** 一次网页入口读取的结果；包内页面的 [html] 已内联同包资源 */
 data class PluginWebPage(
     val entry: String,
     val html: String,
+    /**
+     * 非空表示页面是外部网址（manifest `web.external` 或 surface 运行时钩子）：
+     * 由宿主 iframe 直接加载，不挂 sandbox、没有桥。
+     */
+    val external: String? = null,
+    /** 包内容摘要：解析快照与 skin 授权绑定使用 */
+    val packageFingerprint: String? = null,
+    /** skin 声明摘要（M3 起使用） */
+    val skinDeclarationDigest: String? = null,
 )
 
 /** iframe 转上来的请求；字段与 `http.fetch` 参数一一对应 */

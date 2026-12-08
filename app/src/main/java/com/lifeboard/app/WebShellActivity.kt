@@ -13,6 +13,7 @@ import android.os.Debug
 import android.os.Process
 import android.os.SystemClock
 import android.view.ViewGroup
+import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -31,6 +32,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import com.lifeboard.app.platform.AndroidAppIconProvider
 import com.lifeboard.app.platform.AndroidCapabilities
+import com.lifeboard.app.platform.AndroidSkinInjector
 import com.lifeboard.app.platform.AndroidTextFileExporter
 import com.lifeboard.app.platform.BridgeAccessGuard
 import com.lifeboard.app.rust.PluginWebRuntime
@@ -51,6 +53,7 @@ import com.lifeboard.shared.log.AppLogger
 import com.lifeboard.shared.platform.BarcodeScanException
 import com.lifeboard.shared.platform.FilePicker
 import com.lifeboard.shared.platform.TextFileExporter
+import com.lifeboard.shared.plugin.web.SharedPluginWebBackend
 import com.lifeboard.shared.proxy.PluginProxyServer
 import com.lifeboard.shared.service.ApplicationServices
 import com.lifeboard.shared.web.WebAssetPath
@@ -63,6 +66,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonNull
@@ -78,10 +82,11 @@ import kotlinx.serialization.json.putJsonArray
  *
  * ## 资源从哪来
  *
- * `web/dist` 由 Gradle 拷进 `assets/web/`，通过拦截 `https://appassets.lifeboard.local/...`
+ * `web/dist` 由 Gradle 拷进 `assets/web/`，通过拦截 `http://127.0.0.1:18412/...`
  * 返回（而不是 `file://`）：`file://` 下 ES 模块被当作跨域直接拒绝，Vite 产物是
- * `<script type="module">`，用文件协议必然白屏。用 https 源还顺带拿到安全上下文
- * （`localStorage`、`crypto` 等按预期可用）。
+ * `<script type="module">`，用文件协议必然白屏。回环 http 仍是安全上下文
+ * （`localStorage`、`crypto` 等按预期可用），同时避免 https 宿主页把插件局域网
+ * http 页面按混合内容拦掉。
  *
  * ## 为什么不用 `WebViewAssetLoader`
  *
@@ -97,6 +102,12 @@ class WebShellActivity : ComponentActivity() {
 
     private var webView: WebView? = null
     private var bridge: ApplicationBridge? = null
+
+    /** 沉浸页皮肤的原生注入器（M4）；随 WebView 实例生灭 */
+    private var skinInjector: AndroidSkinInjector? = null
+
+    /** 皮肤资源读取：与 Rust 核心共用同一个网页后端（同一份 filesDir 与插件扫描） */
+    private var skinBackend: SharedPluginWebBackend? = null
 
     /** 多设备同步：壳层拦截 `sync.*`，网络在 OkHttp、合并与落地在 Rust 核心（M3） */
     @Volatile
@@ -371,7 +382,10 @@ class WebShellActivity : ComponentActivity() {
         // 与 Activity 必须共用同一份 CookieJar 与白名单，否则插件登录态会在
         // `http.fetch` 与本地代理端口之间割裂。
         val proxyStore = PluginWebRuntime.proxyStore(this)
-        val webBackend = PluginWebRuntime.backend(this, deps.plugins)
+        val webBackend = PluginWebRuntime.backend(this, deps.plugins, deps.pluginInvoker)
+        // 皮肤注入需要读包内 surface/ 资源：与核心共用同一个后端实例，
+        // 避免在 Activity 里另建一份 filesDir 访问与插件扫描
+        skinBackend = webBackend
         // 默认 Rust 核心（Phase 8.6）。应用启动时已尝试过一次；这里调用是幂等的，
         // 显式 `ui_core=kotlin` 或核心启动失败时自动回落 Kotlin 桥。
         // 用户明确选择 Kotlin 时不启动/等待 Rust，保持原桥立即可用；否则放 IO 线程，
@@ -475,8 +489,20 @@ class WebShellActivity : ComponentActivity() {
             // 前端资源随 APK 一起发版：命中 HTTP 缓存只会让升级后仍跑旧页面，
             // 因此强制不读缓存。资源走内存拦截，关掉缓存不会带来网络开销。
             cacheMode = WebSettings.LOAD_NO_CACHE
+            // 入口页走 http://127.0.0.1:18412（回环仍是安全上下文）；沉浸页里的插件
+            // 外部站点多是局域网 http（如 QCBookLog）。如果宿主页是 https，这类子框架
+            // 会被当混合内容拦掉，表现为一片空白。这里放开混合内容作为兜底，
+            // 页面只由插件声明的私网地址进入。
+            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
         }
         web.addJavascriptInterface(JsBridge(), "lifeboardNative")
+        // 皮肤注入器绑定当前 WebView：Activity 重建时旧实例随 onDestroy 清理，
+        // 新实例由前端重新进入 Surface 时再激活（不能把旧 WebView 的注册带过来）
+        skinInjector = AndroidSkinInjector(web)
+        // 沉浸页会以 iframe 加载插件自带的外部站点（如局域网里的 QCBookLog）。
+        // 那是第三方上下文，WebView 从 Lollipop 起默认拒绝第三方 Cookie，
+        // 站点自己的登录态会立刻丢；这里统一放开，桥与代理仍按插件隔离。
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
         web.webViewClient = AssetClient()
         // HTML <input type=file> 必须由 WebChromeClient 接管，否则 Android 下点击不会弹选择器
         web.webChromeClient = object : WebChromeClient() {
@@ -710,6 +736,10 @@ class WebShellActivity : ComponentActivity() {
         // 桥的放行材料先作废，再停代理与销毁 WebView
         bridgeToken = null
         documentTrusted = false
+        // 皮肤注册绑定在这个 WebView 上：销毁前先确认移除，避免旧会话记录与新实例混淆
+        skinInjector?.clearAll()
+        skinInjector = null
+        skinBackend = null
         // 停代理会关 socket 并 join 端口线程（可能等插件 fetch 返回），不能卡主线程（D.2）：
         // 交给代理专用的串行线程执行，lifecycleScope 此时已取消，不能用它
         bridge?.proxy?.let { proxy -> PROXY_EXECUTOR.execute { runCatching { proxy.stop() } } }
@@ -831,6 +861,14 @@ class WebShellActivity : ComponentActivity() {
                     withContext(Dispatchers.Main) { deliver(id, response, expectedToken) }
                     return@launch
                 }
+                // 沉浸页皮肤（M4）：document-start 注册在平台壳，核心只提供快照校验
+                if (method == "surface.skin.set" || method == "surface.skin.clear") {
+                    val response = withContext(Dispatchers.IO) {
+                        handleSkinCall(method, paramsJson)
+                    }
+                    withContext(Dispatchers.Main) { deliver(id, response, expectedToken) }
+                    return@launch
+                }
                 // `plugin.proxy.*` 固定走 Kotlin（代理监听与持久化在 Kotlin）；
                 // 另一组是 Rust 侧尚未实现的业务方法（见 KOTLIN_FALLBACK_METHODS），
                 // 在补齐前继续由 Kotlin 实现承载，避免切默认后界面读数退化。
@@ -857,12 +895,120 @@ class WebShellActivity : ComponentActivity() {
                         application.handle(method, parseParams(paramsJson))
                     }
                 }
+                // 插件卸载/清数据/启停，以及撤销皮肤授权后，旧皮肤注册不能再对同 origin 生效（M4/M5）；
+                // 与核心的快照失效同一时机清理，不解析响应内容，失败也无副作用
+                if (method == "plugin.uninstall" ||
+                    method == "plugin.clearData" ||
+                    method == "plugin.enabled" ||
+                    method == "surface.skin.auth.revoke"
+                ) {
+                    withContext(Dispatchers.Main) { skinInjector?.clearAll() }
+                }
                 // 回包 evaluateJavascript 必须在主线程；若期间发生导航，丢弃旧页面结果
                 withContext(Dispatchers.Main) {
                     deliver(id, response, expectedToken)
                 }
             }
         }
+
+        /**
+         * `surface.skin.set/clear` 的平台实现（M4）。
+         *
+         * 流程刻意与桌面 `skin.rs` 对齐：
+         * 1. 核心 `surface.skin.plan` 校验快照、信任、包摘要与逐 origin 授权；
+         * 2. 本层用 manifest 重新算出的声明摘要复核，并读取包内 `surface/` 资源；
+         * 3. 通过 `WebViewCompat` 按具体 origin 注册 document-start 脚本。
+         *
+         * 任何一步不成立都返回 `inactive + safeToNavigate=true`，页面按普通沉浸页打开；
+         * 注册失败也不阻断导航——没有脚本落地就不存在需要清理的旧注册。
+         */
+        private suspend fun handleSkinCall(method: String, paramsJson: String?): String {
+            val resolutionId = (parseParams(paramsJson) as? JsonObject)
+                ?.get("resolutionId")
+                ?.let { (it as? JsonPrimitive)?.contentOrNull }
+                ?.trim()
+                .orEmpty()
+            val injector = skinInjector
+
+            if (method == "surface.skin.clear") {
+                val outcome = if (injector == null) {
+                    AndroidSkinInjector.ClearOutcome(true, true, null)
+                } else {
+                    withContext(Dispatchers.Main) {
+                        injector.clear(resolutionId.ifEmpty { null })
+                    }
+                }
+                return buildJsonObject {
+                    put("ok", true)
+                    put("result", buildJsonObject {
+                        put("cleared", outcome.cleared)
+                        put("safeToNavigate", outcome.safeToNavigate)
+                        outcome.reason?.let { put("reason", it) }
+                    })
+                }.toString()
+            }
+
+            if (resolutionId.isEmpty()) {
+                return skinError("SKIN_BAD_REQUEST", "缺少 resolutionId")
+            }
+            if (injector == null || !injector.supported) {
+                return skinInactive("当前 WebView 不支持 document-start 注入，已按普通页面打开")
+            }
+            if (!rustCoreEnabled.await()) {
+                return skinInactive("当前内核不支持皮肤注入，已按普通页面打开")
+            }
+            val planEnvelope = RustCoreRuntime.call(
+                "surface.skin.plan",
+                buildJsonObject { put("resolutionId", resolutionId) }.toString(),
+            ) ?: return skinInactive("核心不可用，已按普通页面打开")
+            val plan = (runCatching { Json.parseToJsonElement(planEnvelope) }.getOrNull() as? JsonObject)
+                ?.get("result") as? JsonObject
+                ?: return skinInactive("页面解析已失效，请重新进入")
+            if ((plan["state"] as? JsonPrimitive)?.contentOrNull != "ready") {
+                // 核心已给出可展示原因（未授权/包变化/快照失效），原样透传
+                return buildJsonObject {
+                    put("ok", true)
+                    put("result", plan)
+                }.toString()
+            }
+            val pluginId = (plan["pluginId"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val origin = (plan["origin"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val digest = (plan["skinDeclarationDigest"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val assets = skinBackend?.surfaceSkin(pluginId)
+                ?: return skinInactive("皮肤资源不可读，已按普通页面打开")
+            if (assets.digest != digest) {
+                return skinInactive("皮肤声明已变化，请重新进入")
+            }
+            if (origin.isEmpty()) {
+                return skinInactive("页面 origin 缺失，已按普通页面打开")
+            }
+            val outcome = withContext(Dispatchers.Main) {
+                injector.activate(resolutionId, origin, assets.script, assets.style)
+            }
+            return skinSetResult(outcome)
+        }
+
+        private fun skinSetResult(outcome: AndroidSkinInjector.SetOutcome): String =
+            buildJsonObject {
+                put("ok", true)
+                put("result", buildJsonObject {
+                    put("state", outcome.state)
+                    put("safeToNavigate", outcome.safeToNavigate)
+                    outcome.reason?.let { put("reason", it) }
+                })
+            }.toString()
+
+        private fun skinInactive(reason: String): String =
+            skinSetResult(AndroidSkinInjector.SetOutcome("inactive", true, reason))
+
+        private fun skinError(code: String, message: String): String =
+            buildJsonObject {
+                put("ok", false)
+                put("error", buildJsonObject {
+                    put("code", code)
+                    put("message", message)
+                })
+            }.toString()
 
         /**
          * 能力快照的同步入口（D10）。
@@ -980,9 +1126,9 @@ class WebShellActivity : ComponentActivity() {
     }
 
     /**
-     * 把 `https://appassets.lifeboard.local/...` 映射到 `assets/web/...`。
+     * 把 `http://127.0.0.1:18412/...` 映射到 `assets/web/...`。
      *
-     * 只处理这个 host，其它请求（比如插件自己发起的）原样放行。
+     * 只处理这个 host+port，其它请求（比如插件自己发起的）原样放行。
      */
     private inner class AssetClient : WebViewClient() {
 
@@ -991,6 +1137,9 @@ class WebShellActivity : ComponentActivity() {
             // 每次导航都重置就绪标记；只有入口页（host + path 精确匹配）才是可信文档
             if (isEntryUrl(url)) {
                 pageReady = false
+                // 主文档换代：旧皮肤注册必须清掉，否则刷新后同 origin 仍会执行旧脚本。
+                // 这里只动 document-start 注册，不碰页面里的 DOM。
+                skinInjector?.clearAll()
                 documentTrusted = true
                 bridgeToken = BridgeAccessGuard.newToken()
                 injectBridgeToken(view)
@@ -1015,7 +1164,7 @@ class WebShellActivity : ComponentActivity() {
             request: WebResourceRequest,
         ): Boolean {
             if (!request.isForMainFrame) return false
-            if (request.url.host == HOST) return false
+            if (request.url.host == HOST && request.url.port == PORT) return false
             return true
         }
 
@@ -1037,7 +1186,7 @@ class WebShellActivity : ComponentActivity() {
             request: WebResourceRequest,
         ): WebResourceResponse? {
             val url = request.url
-            if (url.host != HOST) return null
+            if (url.scheme != "http" || url.host != HOST || url.port != PORT) return null
 
             val path = WebAssetPath.normalizePath(url.toString())
             if (path.contains("..")) return notFound(path)
@@ -1083,9 +1232,13 @@ class WebShellActivity : ComponentActivity() {
         /** 资源卡换算：字节 → MB */
         const val MB = 1024L * 1024L
 
-        /** 与桌面壳 `lifeboard://app` 对应的安卓侧源，仅本地拦截，不联网 */
-        const val HOST = "appassets.lifeboard.local"
-        const val START_URL = "https://$HOST/index.html"
+        /**
+         * 宿主页固定为回环 http：`127.0.0.1` 属安全上下文，且不会把插件的局域网 http
+         * 子框架判成混合内容；端口固定以保证 origin 稳定（localStorage 与 Cookie 归属不变）。
+         */
+        const val HOST = "127.0.0.1"
+        const val PORT = 18412
+        const val START_URL = "http://$HOST:$PORT/index.html"
         const val JS_OBJECT = "lifeboardNative"
 
         /**
@@ -1157,13 +1310,13 @@ class WebShellActivity : ComponentActivity() {
             Thread(runnable, "lifeboard-proxy-lifecycle").apply { isDaemon = true }
         }
 
-        /** 只认 `https://appassets.lifeboard.local/index.html`（忽略 query 与 hash） */
+        /** 只认 `http://127.0.0.1:18412/index.html`（忽略 query 与 hash） */
         fun isEntryUrl(url: String?): Boolean {
             if (url == null) return false
             val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return false
-            return uri.scheme == "https" &&
+            return uri.scheme == "http" &&
                 uri.host == HOST &&
-                uri.port == -1 &&
+                uri.port == PORT &&
                 uri.userInfo == null &&
                 uri.path == ENTRY_PATH
         }

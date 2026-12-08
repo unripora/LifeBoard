@@ -16,6 +16,8 @@ import com.lifeboard.shared.platform.PluginInvoker
 import com.lifeboard.shared.platform.PluginSummary
 import com.lifeboard.shared.service.ActionResultDto
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 
@@ -69,7 +71,12 @@ class PluginPageService(
         pendingSnapshot = pending
 
         val rows = ArrayList<PluginRowDto>(installed.size)
-        for (summary in installed) rows.add(summary.toRow())
+        // 每行的健康度/登录态都要跑一次插件代码，个别插件会在 health() 里发网络请求。
+        // 串行执行会把整页等到最慢的那个插件；并行 + 单行超时，最坏只牺牲该行文案。
+        coroutineScope {
+            val pendingRows = installed.map { summary -> async { summary.toRow() } }
+            pendingRows.forEach { rows.add(it.await()) }
+        }
         return PluginPageDto(
             engineUnavailable = false,
             installed = rows,
@@ -258,7 +265,12 @@ class PluginPageService(
                 .firstOrNull { it.pluginId == pluginId }
             ?: return PluginDetailDto(info = null, root = null)
         val root = if (summary.trusted) {
-            invoker?.let { runCatching { it.detailUi(pluginId) }.getOrNull() }
+            // detailUi 可能带网络请求（例如直连本机服务），没有上限就会让详情页一直转圈
+            invoker?.let {
+                withTimeoutOrNull(DETAIL_TIMEOUT_MS) {
+                    runCatching { it.detailUi(pluginId) }.getOrNull()
+                }
+            }
         } else {
             null
         }
@@ -287,7 +299,12 @@ class PluginPageService(
     private suspend fun PluginSummary.toRow(): PluginRowDto {
         // 未信任时不去碰插件：读健康度/登录态都会让未受信代码跑起来
         val health = if (trusted) {
-            invoker?.let { runCatching { it.health(pluginId) }.getOrNull() }
+            invoker?.let {
+                // 与登录态同样设上限：health() 里可能带网络请求，不能让它拖住整页
+                withTimeoutOrNull(HEALTH_TIMEOUT_MS) {
+                    runCatching { it.health(pluginId) }.getOrNull()
+                }
+            }
         } else {
             null
         }
@@ -343,6 +360,12 @@ class PluginPageService(
     companion object {
         /** 单行「读登录态」的等待上限，与 Compose 列表页一致 */
         private const val AUTH_STATE_TIMEOUT_MS = 800L
+
+        /** 单行「读健康度」的等待上限：health() 也可能发网络请求 */
+        private const val HEALTH_TIMEOUT_MS = 1_200L
+
+        /** 详情页首次出内容的上限；超时先出信息与空内容，用户可重试 */
+        private const val DETAIL_TIMEOUT_MS = 6_000L
 
         const val INSTALLED = "INSTALLED"
         const val CONFLICT = "CONFLICT"

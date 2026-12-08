@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react'
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
 import { bridge } from '../bridge'
 import type { PluginNodeDto } from '../bridge/types'
 import { Card } from '../components/Card'
 import { PluginFrame } from '../plugin-iframe/PluginFrame'
-import { usePluginWeb } from '../store/pluginWeb'
+import { pluginWebKey, usePluginWeb } from '../store/pluginWeb'
 import { useSurface } from '../store/surface'
 import { useWidgets, widgetCacheKey } from '../store/widgets'
 import { InputNodeView, SelectNodeView, SliderNodeView } from './NodeControls'
@@ -14,6 +14,47 @@ import { PluginChart } from './PluginChart'
 
 /** 一次交互的提交函数；值只对按钮/开关/滑块等有载荷的节点有意义 */
 type ActionHandler = (actionId: string, value?: string) => void
+
+/**
+ * 节点树所属插件。
+ *
+ * 节点里的 `launch: 'surface'` 需要知道打开哪个插件；把 pluginId 逐层透传会
+ * 污染所有 Children/Sheet 调用，这里用一个最小上下文只在根处声明一次。
+ */
+interface NodePluginScopeValue {
+  pluginId: string
+  /** 节点所属账号实例；空串表示默认实例 */
+  instanceId: string
+}
+
+const NodePluginContext = createContext<NodePluginScopeValue | null>(null)
+
+export function PluginNodeScope({
+  pluginId,
+  instanceId = '',
+  children,
+}: {
+  pluginId: string
+  instanceId?: string
+  children: ReactNode
+}) {
+  return (
+    <NodePluginContext.Provider value={{ pluginId, instanceId }}>
+      {children}
+    </NodePluginContext.Provider>
+  )
+}
+
+/** 打开插件沉浸页；地址由宿主按实例向运行时解析，节点不再携带 URL */
+async function openImmersive(pluginId: string | null, instanceId: string) {
+  if (!pluginId) return
+  try {
+    await bridge.call('surface.enter', { pluginId, instanceId })
+  } catch {
+    return
+  }
+  await useSurface.getState().enter(pluginId, { instanceId })
+}
 
 /**
  * 插件节点渲染子集（M5b-E）。
@@ -44,6 +85,9 @@ export function NodeView({
   /** 根节点：页签卡片外层已有边框，根节点不再画第二层卡片 */
   isRoot?: boolean
 }) {
+  const scope = useContext(NodePluginContext)
+  const pluginId = scope?.pluginId ?? null
+  const instanceId = scope?.instanceId ?? ''
   switch (node.type) {
     case 'column':
       return (
@@ -252,14 +296,16 @@ export function NodeView({
         </div>
       )
     case 'button': {
-      const disabled = busy || node.enabled === false || !node.actionId
+      const launch = node.launch === 'surface'
+      const disabled = busy || node.enabled === false || (!node.actionId && !launch)
       return (
         <button
           className={`lb-btn${node.primary ? ' lb-btn-primary' : ''}`}
           disabled={disabled}
           onClick={(event) => {
             event.stopPropagation()
-            if (node.actionId) onAction(node.actionId, node.payload ?? undefined)
+            if (launch) void openImmersive(pluginId, instanceId)
+            else if (node.actionId) onAction(node.actionId, node.payload ?? undefined)
           }}
         >
           {node.label ?? '按钮'}
@@ -331,9 +377,10 @@ export function WidgetCard({
 }) {
   const key = widgetCacheKey(pluginId, widgetId, instanceId)
   // M7：先问宿主有没有网页入口。有就用 iframe 渲染整页，没有才回落到节点树。
-  const page = usePluginWeb((s) => s.pages[pluginId])
-  const pageChecked = usePluginWeb((s) => s.checked[pluginId])
-  const pageError = usePluginWeb((s) => s.errors[pluginId])
+  const pageKey = pluginWebKey(pluginId, instanceId, 'view')
+  const page = usePluginWeb((s) => s.pages[pageKey])
+  const pageChecked = usePluginWeb((s) => s.checked[pageKey])
+  const pageError = usePluginWeb((s) => s.errors[pageKey])
   const loadPage = usePluginWeb((s) => s.load)
   // 网页入口查询失败时暂时回落到节点树（下次挂载或缓存失效后会重试）
   const pageSettled = pageChecked || !!pageError
@@ -355,8 +402,8 @@ export function WidgetCard({
   // 挂载时、以及缓存被失效（插件安装/启停/变更）后 checked 回到 false 时重新拉取；
   // 上次失败（只记 errors 不标 checked）的插件在卡片重新挂载时也会重试
   useEffect(() => {
-    if (!pageChecked) void loadPage(pluginId)
-  }, [pluginId, pageChecked, loadPage])
+    if (!pageChecked) void loadPage(pluginId, instanceId)
+  }, [pluginId, instanceId, pageChecked, loadPage])
 
   useEffect(() => {
     if (!useTree) return
@@ -430,12 +477,12 @@ export function WidgetCard({
           onClick={() => {
             void (async () => {
               try {
-                await bridge.call('surface.enter', { pluginId })
+                await bridge.call('surface.enter', { pluginId, instanceId })
               } catch {
                 // 宿主未实现 Surface 时不硬闯：保持卡片状态，用户可再试
                 return
               }
-              await useSurface.getState().enter(pluginId)
+              await useSurface.getState().enter(pluginId, { instanceId })
             })()
           }}
         >
@@ -456,13 +503,15 @@ export function WidgetCard({
   return (
     <Card>
       {tree ? (
-        <NodeView
-          node={tree}
-          isRoot
-          onAction={(id, value) => void handleAction(id, value)}
-          onSessionSubmit={(key, text) => void handleSessionSubmit(key, text)}
-          busy={busy}
-        />
+        <PluginNodeScope pluginId={pluginId} instanceId={instanceId}>
+          <NodeView
+            node={tree}
+            isRoot
+            onAction={(id, value) => void handleAction(id, value)}
+            onSessionSubmit={(key, text) => void handleSessionSubmit(key, text)}
+            busy={busy}
+          />
+        </PluginNodeScope>
       ) : loading ? (
         <div className="lb-card-muted">正在读取插件卡片…</div>
       ) : (

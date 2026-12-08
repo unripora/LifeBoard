@@ -20,6 +20,8 @@
     "verify:nte-b": "node scripts/verify-bundle.mjs nte-b/main.js",
     "package:nte-b": "npm run build:nte-b && node scripts/package-plugin.mjs nte-b",
     "package:nte-all": "npm run package:nte && npm run package:nte-b",
+    "build:qcbooklog": "esbuild qcbooklog/src/main.js --bundle --format=esm --target=es2020 --outfile=qcbooklog/main.js --log-level=warning",
+    "package:qcbooklog": "npm run build:qcbooklog && node scripts/package-plugin.mjs qcbooklog",
     "mock:mihealth": "node _mockhost/smoke.mjs mihealth/main.js",
     "mock:dsh": "node _mockhost/smoke.mjs dsh/main.js",
     "mock:nte": "node _debug/nte-smoke.mjs",

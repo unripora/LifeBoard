@@ -156,13 +156,18 @@ pub fn is_safe_entry_name(name: &str) -> bool {
         && !name.contains(':')
 }
 
-/// 是否属于随包保留的条目：manifest、包根脚本与 `web/**` 静态资源。
+/// 是否属于随包保留的条目：manifest、包根脚本、`web/**` 静态资源与 `surface/**` 皮肤。
 pub fn is_packaged_entry(name: &str) -> bool {
     if name == "manifest.json" {
         return true;
     }
-    if name.ends_with(".js") && !name.starts_with("web/") {
+    if name.ends_with(".js") && !name.starts_with("web/") && !name.starts_with("surface/") {
         return true;
+    }
+    if name.starts_with("surface/") {
+        // 皮肤只保留脚本与样式：浏览器资源，不进 QuickJS 模块图
+        let extension = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+        return matches!(extension.as_str(), "js" | "css");
     }
     is_web_asset(name)
 }

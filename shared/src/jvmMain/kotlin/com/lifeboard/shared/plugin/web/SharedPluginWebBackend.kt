@@ -1,6 +1,7 @@
 package com.lifeboard.shared.plugin.web
 
 import com.lifeboard.shared.platform.PluginHost
+import com.lifeboard.shared.platform.PluginSummary
 import com.lifeboard.shared.platform.PluginWebBackend
 import com.lifeboard.shared.platform.PluginWebFetchRequest
 import com.lifeboard.shared.platform.PluginWebFetchResult
@@ -56,15 +57,64 @@ class SharedPluginWebBackend(
      * 用同一份生效白名单，但不应该把持久化细节渗进这一层。
      */
     private val allowlistOverride: (String) -> List<String>? = { null },
+    /**
+     * surface 运行时钩子（插件 `webPage(options)`）。
+     *
+     * 做成 provider 而不是直接依赖 PluginInvoker：网页后端只关心「拿到一个地址」，
+     * 不应该把运行时加载细节渗进来。null 表示当前端没有接入运行时钩子。
+     */
+    private val webPageHook: (suspend (pluginId: String, instanceId: String, budgetMs: Long) -> String?)? = null,
 ) : PluginWebBackend, ProxyFetchBackend {
 
     /** 每个插件一份派生 client 与独立 CookieJar，复用基 client 的连接池与线程池 */
     private val pluginClients = ConcurrentHashMap<String, OkHttpClient>()
 
-    override suspend fun page(pluginId: String): PluginWebPage? {
-        val archive = archiveNameOf(pluginId) ?: return null
+    override suspend fun page(
+        pluginId: String,
+        instanceId: String,
+        purpose: String,
+        budgetMs: Long,
+    ): PluginWebPage? {
+        val summary = summaryOf(pluginId) ?: return null
+        val fingerprint = summary.signatureHashes.firstOrNull()
+        val isSurface = purpose == "surface"
+        // 皮肤声明摘要是解析快照的一部分（M3）：hook 路径同样需要，
+        // 否则核心登记快照时拿不到 digest，Android 侧永远无法授权注入。
+        val manifest = manifestOf(summary.archiveName)
+        val skinDigest = manifest?.surfaceSkin?.digest
+
+        if (isSurface && webPageHook != null) {
+            // 宿主硬截止：冷启动、排队与钩子执行都算在内。超时只丢弃结果并回退，
+            // 不承诺能立刻终止 JS 续体——这一点在计划里已列为已知缺口。
+            val deadline = if (budgetMs > 0) budgetMs else SURFACE_BUDGET_MS
+            val raw = withTimeoutOrNull(deadline) {
+                runCatching { webPageHook(pluginId, instanceId, deadline) }.getOrNull()
+            }
+            val external = raw?.let(PluginWebUrl::validate)
+            if (external != null) {
+                return PluginWebPage(
+                    entry = "",
+                    html = "",
+                    external = external,
+                    packageFingerprint = fingerprint,
+                    skinDeclarationDigest = skinDigest,
+                )
+            }
+        }
+
+        // manifest 外部网址优先：它不在插件包里，由 iframe 直接加载（不挂 sandbox）。
+        if (manifest?.webExternal != null) {
+            return PluginWebPage(
+                entry = "",
+                html = "",
+                external = manifest.webExternal,
+                packageFingerprint = fingerprint,
+                skinDeclarationDigest = skinDigest,
+            )
+        }
+
         val files = withContext(Dispatchers.IO) {
-            runCatching { fileSystem.readArchive(archive) }.getOrNull()
+            runCatching { fileSystem.readArchive(summary.archiveName) }.getOrNull()
         } ?: return null
         val entry = WEB_ENTRY
         val source = files[entry]?.toString(Charsets.UTF_8) ?: return null
@@ -75,7 +125,36 @@ class SharedPluginWebBackend(
                 "插件页面内联后 ${bytes / 1024} KB，超过 ${MAX_PAGE_BYTES / 1024} KB 上限",
             )
         }
-        return PluginWebPage(entry = entry, html = html)
+        return PluginWebPage(
+            entry = entry,
+            html = html,
+            packageFingerprint = fingerprint,
+        )
+    }
+
+    /**
+     * 读取已安装插件的皮肤资源（M3）。
+     *
+     * 调用方（Android 壳）先向核心确认快照/信任/授权，再用这里返回的
+     * [SurfaceSkinAssets.digest] 复核，最后把脚本与样式交给 document-start 注入。
+     * 声明或资源缺失时返回 null：宁可当作没有皮肤，也不注入半份内容。
+     */
+    suspend fun surfaceSkin(pluginId: String): SurfaceSkinAssets? {
+        val summary = summaryOf(pluginId) ?: return null
+        val files = withContext(Dispatchers.IO) {
+            runCatching { fileSystem.readArchive(summary.archiveName) }.getOrNull()
+        } ?: return null
+        val manifest = files[JsPluginManifest.MANIFEST_NAME]
+            ?.let { JsPluginManifest.parse(it.toString(Charsets.UTF_8)) }
+            ?: return null
+        val skin = manifest.surfaceSkin ?: return null
+        val script = skin.script?.let { path ->
+            files[path]?.toString(Charsets.UTF_8) ?: return null
+        }
+        val style = skin.style?.let { path ->
+            files[path]?.toString(Charsets.UTF_8) ?: return null
+        }
+        return SurfaceSkinAssets(skin.digest, script, style)
     }
 
     override suspend fun fetch(
@@ -123,13 +202,22 @@ class SharedPluginWebBackend(
 
     // ───────── 页面 ─────────
 
-    private suspend fun archiveNameOf(pluginId: String): String? {
-        // 冷启动时盘面可能还没就绪；等 3 秒，不为了打开一张卡触发全量重扫
+    /** 冷启动时盘面可能还没就绪；等 3 秒，不为了打开一张卡触发全量重扫 */
+    private suspend fun summaryOf(pluginId: String): PluginSummary? {
         val snapshot = withTimeoutOrNull(3_000) { plugins.snapshots().first { it.ready } }
             ?: return null
-        return snapshot.installed
-            .firstOrNull { it.pluginId == pluginId && it.trusted }
-            ?.archiveName
+        return snapshot.installed.firstOrNull { it.pluginId == pluginId && it.trusted }
+    }
+
+    private suspend fun archiveNameOf(pluginId: String): String? =
+        summaryOf(pluginId)?.archiveName
+
+    /** 读 manifest；失败返回 null（与「没有 manifest」同样按不可用处理） */
+    private suspend fun manifestOf(archiveName: String): JsPluginManifest? {
+        val bytes = runCatching { fileSystem.readArchive(archiveName) }.getOrNull()
+            ?.get(JsPluginManifest.MANIFEST_NAME)
+            ?: return null
+        return JsPluginManifest.parse(bytes.toString(Charsets.UTF_8))
     }
 
     /**
@@ -204,10 +292,7 @@ class SharedPluginWebBackend(
     /** manifest 声明的白名单；null 表示插件未安装或 manifest 不可读 */
     override suspend fun manifestAllowlist(pluginId: String): List<String>? {
         val archive = archiveNameOf(pluginId) ?: return null
-        val bytes = runCatching { fileSystem.readArchive(archive) }.getOrNull()
-            ?.get(JsPluginManifest.MANIFEST_NAME)
-            ?: return null
-        return JsPluginManifest.parse(bytes.toString(Charsets.UTF_8))?.httpAllowlist
+        return manifestOf(archive)?.httpAllowlist
     }
 
     /** 生效白名单：覆盖值优先，其次 manifest；与本地代理端口共用同一判定 */
@@ -338,6 +423,8 @@ class SharedPluginWebBackend(
         const val WEB_ENTRY = "web/index.html"
         const val MAX_PAGE_BYTES = 1_536 * 1024L
         const val MAX_BODY_BYTES = 1024 * 1024L
+        /** surface 运行时解析预算：与 Rust Core 的 2500ms 保持同一口径 */
+        const val SURFACE_BUDGET_MS = 2_500L
         const val DEFAULT_TIMEOUT_MS = 15_000L
         const val MIN_TIMEOUT_MS = 1_000L
         const val MAX_TIMEOUT_MS = 60_000L
@@ -398,3 +485,14 @@ class SharedPluginWebBackend(
             .build()
     }
 }
+
+/**
+ * 一次皮肤读取的结果：声明摘要 + 包内脚本/样式源码。
+ *
+ * 只给壳层注入使用，不经过桥回包，也不含地址——地址来自核心解析快照。
+ */
+data class SurfaceSkinAssets(
+    val digest: String,
+    val script: String?,
+    val style: String?,
+)

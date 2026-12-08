@@ -29,6 +29,7 @@ class AndroidPluginCallbacksTest {
     fun `登录回调异常返回 FAILURE 而不是 SUCCESS`() {
         val json = AndroidHostPluginInvoker(ThrowingInvoker).loginJson(
             pluginId = "demo",
+            instanceId = "",
             intent = "SUBMIT",
             valuesJson = "{}",
         )
@@ -41,6 +42,7 @@ class AndroidPluginCallbacksTest {
     fun `动作回调取消返回 done false`() {
         val json = AndroidHostPluginInvoker(CancellingInvoker).actionJson(
             pluginId = "demo",
+            instanceId = "",
             actionId = "refresh",
             value = null,
         )
@@ -53,6 +55,7 @@ class AndroidPluginCallbacksTest {
     fun `网页回调异常返回 ok false`() {
         val json = AndroidHostPluginWeb(ThrowingWeb).fetchJson(
             pluginId = "demo",
+            instanceId = "",
             requestJson = "{\"url\":\"https://example.com\"}",
         )
         val result = Json.parseToJsonElement(json).jsonObject
@@ -138,11 +141,17 @@ class AndroidPluginCallbacksTest {
     }
 
     private object ThrowingWeb : PluginWebBackend {
-        override suspend fun page(pluginId: String) = null
+        override suspend fun page(
+            pluginId: String,
+            instanceId: String,
+            purpose: String,
+            budgetMs: Long,
+        ) = null
 
         override suspend fun fetch(
             pluginId: String,
             request: PluginWebFetchRequest,
+            instanceId: String,
         ): PluginWebFetchResult = error("fetch failed")
     }
 }

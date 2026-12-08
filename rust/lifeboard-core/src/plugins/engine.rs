@@ -7,10 +7,10 @@
 #![allow(clippy::missing_safety_doc)]
 
 #[cfg(windows)]
-pub use windows_impl::JsEngine;
+pub use windows_impl::{InterruptHandle, JsEngine};
 
 #[cfg(not(windows))]
-pub use stub_impl::JsEngine;
+pub use stub_impl::{InterruptHandle, JsEngine};
 
 #[cfg(windows)]
 mod windows_impl {
@@ -18,7 +18,7 @@ mod windows_impl {
     use std::ffi::{c_char, c_void, CStr, CString};
     use std::marker::PhantomData;
     use std::path::{Path, PathBuf};
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     type CreateFn = unsafe extern "C" fn() -> i64;
     type DestroyFn = unsafe extern "C" fn(i64);
@@ -83,8 +83,8 @@ mod windows_impl {
     /// **绑定到创建它的线程**：C 侧 `JSRuntime` 不是线程安全的，`PhantomData`
     /// 让类型层面拒绝跨线程移动，比运行期偶发崩溃更容易定位。
     pub struct JsEngine {
-        /// 持有库句柄保证函数指针有效；字段本身不直接读取
-        _library: Library,
+        /// 持有库句柄保证函数指针有效；中断句柄会共享同一份 Arc
+        _library: Arc<Library>,
         handle: i64,
         evaluate: EvaluateFn,
         set_modules: SetModulesFn,
@@ -103,14 +103,46 @@ mod windows_impl {
         _not_send: PhantomData<*const ()>,
     }
 
+    /// 可跨线程使用的中断句柄。
+    ///
+    /// `JsEngine` 本身有线程亲和，但 `lb_request_interrupt` 只置中断标志，
+    /// 可以从超时看门狗线程调用；句柄持有库的 Arc，保证中断前库不会被卸载。
+    #[derive(Clone)]
+    pub struct InterruptHandle {
+        handle: i64,
+        request: InterruptFn,
+        _library: Arc<Library>,
+    }
+
+    // SAFETY: 只调用 C 侧线程安全的中断置位函数，不触碰 JSContext。
+    unsafe impl Send for InterruptHandle {}
+    unsafe impl Sync for InterruptHandle {}
+
+    impl InterruptHandle {
+        pub fn request(&self) {
+            unsafe { (self.request)(self.handle) };
+        }
+    }
+
     impl JsEngine {
+        /// 取得可跨线程的中断句柄；运行时销毁前调用方必须停止使用。
+        pub fn interrupt_handle(&self) -> InterruptHandle {
+            InterruptHandle {
+                handle: self.handle,
+                request: self.request_interrupt,
+                _library: self._library.clone(),
+            }
+        }
+
         pub fn new() -> Result<Self, String> {
             let path = locate_library().ok_or_else(|| {
                 "找不到 lifeboard-js 动态库；可设置 LIFEBOARD_JS_ENGINE 指向 dll".to_string()
             })?;
             // SAFETY: 库与符号的 ABI 由同一仓库的 C 桥定义，生命周期由 Self 持有
-            let library = unsafe { Library::new(&path) }
-                .map_err(|error| format!("加载 {} 失败：{error}", path.display()))?;
+            let library = Arc::new(
+                unsafe { Library::new(&path) }
+                    .map_err(|error| format!("加载 {} 失败：{error}", path.display()))?,
+            );
             let create: CreateFn = unsafe { load(&library, b"lb_create\0")? };
             let evaluate: EvaluateFn = unsafe { load(&library, b"lb_evaluate\0")? };
             let set_modules: SetModulesFn = unsafe { load(&library, b"lb_set_modules\0")? };
@@ -440,7 +472,19 @@ mod stub_impl {
         _private: (),
     }
 
+    /// 桩句柄：需与真实实现一样可克隆（运行时按调用分发会复制一份）
+    #[derive(Clone)]
+    pub struct InterruptHandle;
+
+    impl InterruptHandle {
+        pub fn request(&self) {}
+    }
+
     impl JsEngine {
+        pub fn interrupt_handle(&self) -> InterruptHandle {
+            InterruptHandle
+        }
+
         pub fn new() -> Result<Self, String> {
             Err("当前平台尚未接入 quickjs-ng（Phase 6）".to_string())
         }

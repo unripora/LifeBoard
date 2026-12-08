@@ -1,6 +1,6 @@
 import { Fragment } from 'react'
 import type { PluginNodeDto } from '../bridge/types'
-import { NodeView } from './NodeView'
+import { NodeView, PluginNodeScope } from './NodeView'
 
 type ActionHandler = (actionId: string, value?: string) => void
 
@@ -39,11 +39,15 @@ function isStructural(node: PluginNodeDto): boolean {
 }
 
 export function PluginSections({
+  pluginId,
+  instanceId = '',
   root,
   busy,
   onAction,
   onSessionSubmit,
 }: {
+  pluginId: string
+  instanceId?: string
   root: PluginNodeDto
   busy: boolean
   onAction: ActionHandler
@@ -61,12 +65,14 @@ export function PluginSections({
       {sections.map((node, index) => {
         const key = node.id ?? `${node.type}-${index}`
         const body = (
-          <NodeView
-            node={node}
-            busy={busy}
-            onAction={onAction}
-            onSessionSubmit={onSessionSubmit}
-          />
+          <PluginNodeScope pluginId={pluginId} instanceId={instanceId}>
+            <NodeView
+              node={node}
+              busy={busy}
+              onAction={onAction}
+              onSessionSubmit={onSessionSubmit}
+            />
+          </PluginNodeScope>
         )
 
         if (isStructural(node) || drawsOwnCard(node)) {

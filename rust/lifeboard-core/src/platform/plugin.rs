@@ -171,16 +171,47 @@ pub struct PluginRawPage {
     pub available: Option<(String, String)>,
 }
 
+/// 页面查询用途。
+///
+/// `view` 是历史行为：manifest `web.external` → 包内页面，不调用插件运行时；
+/// `surface` 才允许插件在运行时决定地址（后端地址随用户配置变化）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PagePurpose {
+    View,
+    Surface,
+}
+
+impl PagePurpose {
+    /// 缺省与未知值都按 `view` 处理，保证旧调用方行为不变。
+    pub fn parse(value: Option<&str>) -> Self {
+        match value {
+            Some("surface") => PagePurpose::Surface,
+            _ => PagePurpose::View,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            PagePurpose::View => "view",
+            PagePurpose::Surface => "surface",
+        }
+    }
+}
+
 /// 插件网页入口。
 ///
-/// `external` 非空表示 manifest 声明的外部网址（`web.external`）：它不属于插件包，
-/// 由宿主用**不挂 sandbox** 的 iframe 直接加载，因此没有引导脚本、也没有桥。
-/// 两个字段互斥：有 `external` 时不看 `entry`。
+/// `external` 非空表示外部网址（manifest `web.external` 或 surface 运行时钩子）：
+/// 它不属于插件包，由宿主用**不挂 sandbox** 的 iframe 直接加载，因此没有引导脚本、
+/// 也没有桥。两个字段互斥：有 `external` 时不看 `entry`。
 #[derive(Debug, Clone)]
 pub struct PluginWebPage {
     pub entry: String,
     pub html: String,
     pub external: Option<String>,
+    /// 包内容摘要：解析快照与 skin 授权绑定使用；平台未提供时为空。
+    pub package_fingerprint: Option<String>,
+    /// skin 声明摘要（M3 起使用）；平台未提供时为空。
+    pub skin_declaration_digest: Option<String>,
 }
 
 /// `http.fetch` 请求；字段与桥参数一一对应。
@@ -314,7 +345,23 @@ pub trait FilePicker: Send + Sync {
 
 /// 插件网页入口与受控网络。
 pub trait PluginWeb: Send + Sync {
+    /// 旧式查询：等价于 `page_for(plugin_id, "", PagePurpose::View, 0)`。
     fn page(&self, plugin_id: &str) -> Option<PluginWebPage>;
+
+    /// 按用途与实例查询页面。
+    ///
+    /// 默认实现只认旧式 `page`，让尚未接入运行时钩子的端保持原行为；
+    /// 支持 surface 的端必须覆盖本方法，不能以同名默认实现冒充支持。
+    fn page_for(
+        &self,
+        plugin_id: &str,
+        _instance_id: &str,
+        _purpose: PagePurpose,
+        _budget_ms: u32,
+    ) -> Option<PluginWebPage> {
+        self.page(plugin_id)
+    }
+
     /// 受控请求：Cookie 会话按作用域隔离，两个账号互不可见。
     fn fetch(&self, scope: &PluginScope, request: &PluginWebRequest) -> PluginWebResult;
 }

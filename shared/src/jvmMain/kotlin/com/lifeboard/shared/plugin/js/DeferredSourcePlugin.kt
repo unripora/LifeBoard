@@ -117,6 +117,9 @@ internal class DeferredSourcePlugin(
     ): List<com.lifeboard.plugin.api.HeaderCard>? =
         loader.withStarted(id) { it.headerUi(context) }
 
+    override suspend fun webPage(context: PluginContext, budgetMs: Long): String? =
+        loader.withStarted(id) { it.webPage(context, budgetMs) }
+
     override suspend fun onAction(
         context: PluginContext,
         actionId: String,

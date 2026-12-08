@@ -82,6 +82,20 @@ data class JsPluginManifest(
      * 不接受协议、端口或路径——那些会让「这个域名能不能访问」变得含糊。
      */
     val httpAllowlist: List<String> = emptyList(),
+    /**
+     * manifest 声明的外部网页（`web.external`）。
+     *
+     * 用于 `purpose:'view'` 的旧行为：普通卡片/详情页直接加载该地址。
+     * 地址必须是本机/私网 http(s)，且不能是宿主自身 origin。
+     */
+    val webExternal: String? = null,
+    /**
+     * manifest 声明的沉浸页皮肤（`surface.skin`，M3）。
+     *
+     * 未声明时为 null；声明了就必须合法，否则整个包拒载——
+     * 与 Rust `parse_surface_skin` 同一口径，避免同一份包两端装得上/装不上。
+     */
+    val surfaceSkin: JsSurfaceSkin? = null,
 ) {
 
     /**
@@ -138,6 +152,75 @@ data class JsPluginManifest(
             }
             if (domain.startsWith('.') || domain.endsWith('.')) return null
             return normalized
+        }
+
+        /**
+         * 皮肤契约版本：参与声明摘要，修改注入/授权语义时必须升级。
+         * 与 Rust `plugins::package::SKIN_CONTRACT` 必须一致。
+         */
+        const val SKIN_CONTRACT = "contract.surfaceSkin.v1"
+
+        /** 皮肤资源目录；路径必须落在这里 */
+        const val SURFACE_DIR = "surface/"
+
+        /**
+         * 规范化皮肤路径；非法时通过 [onError] 回传原因并返回 null。
+         *
+         * 与 Rust `normalize_skin_path` 逐条对齐：长度、反斜杠、结尾斜杠、
+         * 安全相对路径、目录前缀与扩展名。
+         */
+        private fun normalizeSkinPath(
+            raw: String,
+            extension: String,
+            field: String,
+            onError: (String) -> Unit,
+        ): String? {
+            if (raw.length > 512) {
+                onError("surface.skin.$field 路径过长")
+                return null
+            }
+            if (raw.contains('\\') || raw.endsWith('/')) {
+                onError("surface.skin.$field 必须是规范相对路径：\"$raw\"")
+                return null
+            }
+            val safe = raw.isNotBlank() &&
+                !raw.startsWith("/") &&
+                !raw.startsWith("\\") &&
+                !raw.contains("..") &&
+                !raw.contains(':')
+            if (!safe || !raw.startsWith(SURFACE_DIR)) {
+                onError("surface.skin.$field 必须位于 $SURFACE_DIR 下且不能是绝对路径或含 ..：\"$raw\"")
+                return null
+            }
+            if (raw.substringAfterLast('.', "").lowercase() != extension) {
+                onError("surface.skin.$field 扩展名必须是 .$extension：\"$raw\"")
+                return null
+            }
+            return raw
+        }
+
+        /**
+         * 皮肤声明摘要：契约版本 + 规范化路径。
+         *
+         * **字节级算法与 Rust `skin_declaration_digest` 完全一致**，
+         * 否则 Android 端算出的摘要与核心快照对不上，皮肤会被误判为「声明已变化」。
+         */
+        fun surfaceSkinDigest(script: String?, style: String?): String {
+            val text = buildString {
+                append(SKIN_CONTRACT)
+                append('\n')
+                append("script=")
+                append(script ?: "")
+                append('\n')
+                append("style=")
+                append(style ?: "")
+                append('\n')
+            }
+            return MessageDigest.getInstance("SHA-256")
+                .digest(text.toByteArray(Charsets.UTF_8))
+                .joinToString("") { byte ->
+                    (byte.toInt() and 0xFF).toString(16).padStart(2, '0')
+                }
         }
 
         /**
@@ -208,6 +291,47 @@ data class JsPluginManifest(
                 }
             }
 
+            // web.external：旧行为的外部页面入口；非法值必须让包加载失败，
+            // 不能静默退化成「没有网页」，否则用户会以为插件坏了
+            val webRaw = o.optJSONObject("web")?.optString("external")?.trim().orEmpty()
+            val webExternal = if (webRaw.isEmpty()) {
+                null
+            } else {
+                com.lifeboard.shared.plugin.web.PluginWebUrl.validate(webRaw)
+                    ?: return ParseResult.Failure(
+                        "web.external 只接受本机/私网 http(s) 且不能是宿主 origin，当前为 \"$webRaw\""
+                    )
+            }
+
+            // surface.skin：与 Rust 逐字段对齐；写错必须让包加载失败，
+            // 不能静默退化成「没有皮肤」，否则作者以为样式生效了
+            val surfaceObject = o.optJSONObject("surface")
+            var skinError: String? = null
+            val surfaceSkin: JsSurfaceSkin? = if (surfaceObject == null || !surfaceObject.has("skin")) {
+                null
+            } else {
+                val skin = surfaceObject.optJSONObject("skin").also {
+                    if (it == null) skinError = "manifest 的 surface.skin 必须是对象"
+                }
+                if (skin == null) {
+                    null
+                } else {
+                    val script = skin.optString("script").trim().takeIf { it.isNotEmpty() }
+                        ?.let { raw -> normalizeSkinPath(raw, "js", "script") { skinError = it } }
+                    val style = skin.optString("style").trim().takeIf { it.isNotEmpty() }
+                        ?.let { raw -> normalizeSkinPath(raw, "css", "style") { skinError = it } }
+                    if (skinError == null && script == null && style == null) {
+                        skinError = "surface.skin 至少需要 script 或 style 之一"
+                    }
+                    if (skinError != null) {
+                        null
+                    } else {
+                        JsSurfaceSkin(script, style, surfaceSkinDigest(script, style))
+                    }
+                }
+            }
+            skinError?.let { return ParseResult.Failure(it) }
+
             val pinnedCa = o.optString("pinnedCaSha256").ifBlank { null }?.let { raw ->
                 if (raw.equals(PINNED_CA_RUNTIME, ignoreCase = true)) {
                     PINNED_CA_RUNTIME
@@ -246,6 +370,8 @@ data class JsPluginManifest(
                         }
                         .orEmpty(),
                     httpAllowlist = allowlist,
+                    webExternal = webExternal,
+                    surfaceSkin = surfaceSkin,
                 )
             )
         }
@@ -272,6 +398,18 @@ data class JsPluginManifest(
         }
     }
 }
+
+/**
+ * manifest 的 `surface.skin` 声明（M3）。
+ *
+ * 只描述包内 `surface/` 下的脚本与样式，不含地址；授权按每次解析的具体 origin 发放。
+ * [digest] 是路径与契约版本的规范化摘要，必须与 Rust 侧逐字节一致。
+ */
+data class JsSurfaceSkin(
+    val script: String?,
+    val style: String?,
+    val digest: String,
+)
 
 /**
  * [JsPluginManifest.parseDetailed] 的结果。

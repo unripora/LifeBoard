@@ -25,6 +25,26 @@ fn ensure_main(webview: &Webview) -> Result<(), String> {
     }
 }
 
+/// 会改变 skin 授权或插件包的方法：调用核心前先结束原生皮肤会话。
+///
+/// `plugin.enabled` 只在停用时算；重新启用不需要打断当前会话。
+fn invalidates_skin(method: &str, params: Option<&Value>) -> bool {
+    match method {
+        "surface.skin.auth.revoke"
+        | "plugin.uninstall"
+        | "plugin.install"
+        | "plugin.overwrite"
+        | "plugin.clearData" => true,
+        "plugin.enabled" => {
+            params
+                .and_then(|value| value.get("enabled"))
+                .and_then(Value::as_bool)
+                == Some(false)
+        }
+        _ => false,
+    }
+}
+
 #[tauri::command]
 pub async fn bridge_call(
     app: AppHandle,
@@ -43,7 +63,19 @@ pub async fn bridge_call(
             .state::<HostState>()
             .wait_ready(CORE_READY_TIMEOUT)?;
         let started = std::time::Instant::now();
-        let value = host.call(&method, params.as_ref());
+        // 撤销授权、卸载、停用、覆盖安装与清数据会改变皮肤授权或包内容：
+        // 原生注入会话必须先失效并移除，不能等下一次进入才处理。
+        if invalidates_skin(&method, params.as_ref()) {
+            crate::plugins::skin::retire_all(&app);
+        }
+        // skin 注入/清理需要 WebView2 所有权，由桌面壳在核心之外分流；
+        // 来源验证（仅主窗口）已在上方完成，与核心方法共用同一信封。
+        let value = if crate::plugins::skin::handles(&method) {
+            let registry = host.plugin_registry();
+            crate::plugins::skin::dispatch(&app, registry.as_deref(), &method, params.as_ref())
+        } else {
+            host.call(&method, params.as_ref())
+        };
         Ok::<_, String>((value, started.elapsed()))
     })
     .await

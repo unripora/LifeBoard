@@ -3,10 +3,12 @@
 //! 与 Kotlin `SharedPluginWebBackend.isHostAllowed` / `PluginProxyServer.isIpAllowed`
 //! 同一套规则，确保「桥里拦、端口里放」不会发生。
 
-/// 沙箱 iframe 的 origin 是字面量 `null`；两个自定义 scheme 对应桌面/安卓壳。
-pub const ALLOWED_ORIGINS: [&str; 3] = [
+/// 沙箱 iframe 的 origin 是字面量 `null`；两个自定义 scheme 对应桌面/安卓壳，
+/// 回环 http 是 Android 新版宿主页。
+pub const ALLOWED_ORIGINS: [&str; 4] = [
     "null",
     "lifeboard://app",
+    "http://127.0.0.1:18412",
     "https://appassets.lifeboard.local",
 ];
 

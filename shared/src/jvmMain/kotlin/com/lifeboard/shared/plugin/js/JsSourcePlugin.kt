@@ -245,6 +245,25 @@ class JsSourcePlugin(
         return JsTypeConverter.toHeaderCards(raw)
     }
 
+    /**
+     * 沉浸页运行时地址。
+     *
+     * 约定返回 `{ external }` 或 `null`；未实现/抛错/超时都由 [invoke] 折成 `null`。
+     * 地址合法性由宿主在落盘前统一校验，这里不做第二套规则。
+     */
+    override suspend fun webPage(context: PluginContext, budgetMs: Long): String? {
+        val safeBudget = budgetMs.coerceIn(0L, 60_000L)
+        val raw = invoke(context, "webPage", "[{\"budgetMs\":$safeBudget}]") ?: return null
+        val obj = runCatching {
+            kotlinx.serialization.json.Json.parseToJsonElement(raw)
+        }.getOrNull() as? kotlinx.serialization.json.JsonObject ?: return null
+        return (obj["external"] as? kotlinx.serialization.json.JsonPrimitive)
+            ?.takeIf { it.isString }
+            ?.content
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+    }
+
     override suspend fun onAction(
         context: PluginContext,
         actionId: String,

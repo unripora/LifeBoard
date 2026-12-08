@@ -59,6 +59,12 @@ class AndroidPluginInvoker(
     override suspend fun headerUi(pluginId: String, instanceId: String): List<HeaderCard>? =
         PluginManager.headerUi(appContext, pluginId, instanceId)
 
+    override suspend fun webPage(
+        pluginId: String,
+        instanceId: String,
+        budgetMs: Long,
+    ): String? = PluginManager.webPage(appContext, pluginId, instanceId, budgetMs)
+
     override suspend fun onAction(
         pluginId: String,
         actionId: String,

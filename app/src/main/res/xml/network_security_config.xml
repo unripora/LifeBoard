@@ -1,12 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  targetSdk 28+ 默认禁止明文流量。插件本地代理端口（M7b）走 http://127.0.0.1，
-  是唯一需要放行的场景；其余域名保持禁止，避免把「仅本机」放宽成全局明文。
+  targetSdk 28+ 默认禁止明文流量。插件沉浸页需要直接加载局域网内的 http 服务
+  （如 QCBookLog 的 192.168.x.x:3000），而 Android 的网络安全配置不支持按 IP 段
+  放行，只能逐 IP 或全局允许；私网地址由用户在插件配置里填写，属于产品能力，
+  因此这里放开明文。TLS 仍由站点自身决定，宿主不降级 https 校验。
+  本配置只影响平台网络栈（含 WebView）；Rust 核心的 HTTP 客户端不走此策略。
 -->
 <network-security-config>
-    <base-config cleartextTrafficPermitted="false" />
-    <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="false">127.0.0.1</domain>
-        <domain includeSubdomains="false">localhost</domain>
-    </domain-config>
+    <base-config cleartextTrafficPermitted="true" />
 </network-security-config>

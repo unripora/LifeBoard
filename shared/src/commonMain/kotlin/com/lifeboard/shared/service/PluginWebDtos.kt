@@ -14,6 +14,22 @@ data class PluginWebPageDto(
     val entry: String? = null,
     val html: String? = null,
     val message: String? = null,
+    /** 非空表示外部网址：iframe 直接加载，不挂 sandbox */
+    val external: String? = null,
+    /** 查询用途：`view` / `surface` */
+    val purpose: String = "view",
+    val instanceId: String = "",
+    /** surface 解析快照 ID；view 与无页面时为 null */
+    val resolutionId: String? = null,
+    /** 解析出的具体 origin；surface 无页面时为 null */
+    val origin: String? = null,
+    /** skin 元数据（M3 起使用） */
+    val skin: PluginWebSkinDto? = null,
+)
+
+@Serializable
+data class PluginWebSkinDto(
+    val declarationDigest: String? = null,
 )
 
 /**

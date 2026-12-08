@@ -1119,8 +1119,12 @@ class JsPluginLoader(
 
         // 只把 .js 文件作为模块注册；manifest 已在上面消费掉
         val sources = files
-            // 只把包根脚本当模块；web/** 下的 JS 是网页资源，不进 QuickJS 模块图
-            .filterKeys { it.endsWith(".js") && !it.startsWith(PluginFileSystem.WEB_DIR) }
+            // 只把包根脚本当模块；web/** 与 surface/** 是浏览器资源，不进 QuickJS 模块图
+            .filterKeys {
+                it.endsWith(".js") &&
+                    !it.startsWith(PluginFileSystem.WEB_DIR) &&
+                    !it.startsWith(PluginFileSystem.SURFACE_DIR)
+            }
             .mapValues { it.value.toString(Charsets.UTF_8) }
 
         // 桥接需要访问「本次调用的 PluginContext」，由适配器在调用时注入，

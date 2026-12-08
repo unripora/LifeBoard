@@ -80,7 +80,11 @@ internal fun BridgeDispatcher.registerPluginMethods(
     register(BridgeContract.PLUGIN_WEB_PAGE) { params ->
         BridgeJson.encodeToJsonElement(
             PluginWebPageDto.serializer(),
-            services.pluginWebPage(params.requireString("pluginId")),
+            services.pluginWebPage(
+                pluginId = params.requireString("pluginId"),
+                instanceId = params.optionalString("instanceId").orEmpty(),
+                purpose = params.optionalString("purpose") ?: "view",
+            ),
         )
     }
 

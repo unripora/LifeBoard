@@ -7,11 +7,11 @@ import { PluginNetworkBlock } from '../components/settings/PluginNetworkBlock'
 import { PluginSections } from '../plugin-node/PluginSections'
 import { PluginFrame } from '../plugin-iframe/PluginFrame'
 import { bridge } from '../bridge'
-import type { PluginNodeDto } from '../bridge/types'
+import type { PluginNodeDto, SkinAuthRecordDto } from '../bridge/types'
 import { disambiguateInstanceLabels } from '../instanceLabels'
 import { usePluginDetail, type RawRangeKey } from '../store/pluginDetail'
 import { usePlugins } from '../store/plugins'
-import { usePluginWeb } from '../store/pluginWeb'
+import { pluginWebKey, usePluginWeb } from '../store/pluginWeb'
 import { readSurfaceAuth, writeSurfaceAuth, useSurface } from '../store/surface'
 
 /** 树上是否有宿主托管值（会话消息/状态/输入开关）：有就需要轮询等快照 */
@@ -99,14 +99,15 @@ export function PluginDetailPage() {
   const customFrom = usePluginDetail((s) => s.customFrom)
   const customTo = usePluginDetail((s) => s.customTo)
 
-  // M7：详情页的「插件自定义」同样优先用插件自己的网页
-  const page = usePluginWeb((s) => s.pages[pluginId])
-  const pageChecked = usePluginWeb((s) => s.checked[pluginId])
+  // M7：详情页的「插件自定义」同样优先用插件自己的网页（按实例隔离）
+  const pageKey = pluginWebKey(pluginId, storeInstanceId, 'view')
+  const page = usePluginWeb((s) => s.pages[pageKey])
+  const pageChecked = usePluginWeb((s) => s.checked[pageKey])
   const loadPage = usePluginWeb((s) => s.load)
   // 缓存失效（启停/覆盖安装等）后 checked 回到 false，随之重新拉取
   useEffect(() => {
-    if (!pageChecked) void loadPage(pluginId)
-  }, [pluginId, pageChecked, loadPage])
+    if (!pageChecked) void loadPage(pluginId, storeInstanceId)
+  }, [pluginId, storeInstanceId, pageChecked, loadPage])
 
   const load = usePluginDetail((s) => s.load)
   const refresh = usePluginDetail((s) => s.refresh)
@@ -136,6 +137,8 @@ export function PluginDetailPage() {
   const [orderDragging, setOrderDragging] = useState(false)
   // 沉浸式权限：首次进入由确认面板授予，这里只展示状态并允许撤销
   const [surfaceAuth, setSurfaceAuth] = useState(false)
+  // 皮肤授权（M5）：按具体站点记忆，可在这里整体撤销
+  const [skinRecords, setSkinRecords] = useState<SkinAuthRecordDto[]>([])
 
   useEffect(() => {
     if (!pluginId) {
@@ -146,6 +149,26 @@ export function PluginDetailPage() {
     void readSurfaceAuth(pluginId).then((granted) => {
       if (!cancelled) setSurfaceAuth(granted)
     })
+    return () => {
+      cancelled = true
+    }
+  }, [pluginId])
+
+  useEffect(() => {
+    if (!pluginId) {
+      setSkinRecords([])
+      return
+    }
+    let cancelled = false
+    void bridge
+      .call('surface.skin.auth.list', { pluginId })
+      .then((res) => {
+        if (!cancelled) setSkinRecords(res.records)
+      })
+      .catch(() => {
+        // 老宿主没有该能力：按未授权展示，不影响详情页其余内容
+        if (!cancelled) setSkinRecords([])
+      })
     return () => {
       cancelled = true
     }
@@ -583,11 +606,16 @@ export function PluginDetailPage() {
                         onClick={() => {
                           void (async () => {
                             try {
-                              await bridge.call('surface.enter', { pluginId })
+                              await bridge.call('surface.enter', {
+                                pluginId,
+                                instanceId: storeInstanceId,
+                              })
                             } catch {
                               return
                             }
-                            await useSurface.getState().enter(pluginId)
+                            await useSurface.getState().enter(pluginId, {
+                              instanceId: storeInstanceId,
+                            })
                           })()
                         }}
                       >
@@ -603,6 +631,8 @@ export function PluginDetailPage() {
                   )
                 ) : root ? (
                   <PluginSections
+                    pluginId={pluginId}
+                    instanceId={storeInstanceId}
                     root={root}
                     busy={busy}
                     onAction={(actionId, value) => void runAction(pluginId, actionId, value)}
@@ -641,6 +671,24 @@ export function PluginDetailPage() {
                   }}
                 >
                   撤销沉浸式权限
+                </button>
+                <button
+                  className="lb-btn"
+                  disabled={skinRecords.length === 0}
+                  title={
+                    skinRecords.length
+                      ? `已授权站点：\n${skinRecords.map((item) => item.origin).join('\n')}`
+                      : '尚未授予皮肤权限'
+                  }
+                  onClick={() => {
+                    void bridge
+                      .call('surface.skin.auth.revoke', { pluginId })
+                      .then(() => setSkinRecords([]))
+                      .catch(() => undefined)
+                  }}
+                >
+                  撤销皮肤权限
+                  {skinRecords.length ? `（${skinRecords.length} 个站点）` : ''}
                 </button>
                 <button className="lb-btn" onClick={() => setConfirmClear(true)}>
                   清除数据

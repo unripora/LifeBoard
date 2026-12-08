@@ -279,8 +279,12 @@ class ApplicationServices(
         pluginRuntimeService.headerList(pluginIds)
 
     /** 对应桥方法 `plugin.web.page` */
-    suspend fun pluginWebPage(pluginId: String): PluginWebPageDto =
-        pluginRuntimeService.pluginWebPage(pluginId)
+    suspend fun pluginWebPage(
+        pluginId: String,
+        instanceId: String = "",
+        purpose: String = "view",
+    ): PluginWebPageDto =
+        pluginRuntimeService.pluginWebPage(pluginId, instanceId, purpose)
 
     /** 对应桥方法 `http.fetch` */
     suspend fun httpFetch(pluginId: String, request: PluginWebFetchRequest): HttpFetchResultDto =

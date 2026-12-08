@@ -93,6 +93,20 @@ interface PluginInvoker {
     suspend fun headerUi(pluginId: String, instanceId: String = ""): List<HeaderCard>? = null
 
     /**
+     * 插件运行时给出的沉浸页地址（`webPage(options)`）。
+     *
+     * 只有 `purpose:'surface'` 才会走到这里；`null` 表示未实现、失败或超时，
+     * 调用方应回退到 manifest/包内页面。地址合法性由宿主统一校验。
+     *
+     * @param budgetMs 剩余预算；钩子应在此时间内返回，宿主另有硬截止。
+     */
+    suspend fun webPage(
+        pluginId: String,
+        instanceId: String = "",
+        budgetMs: Long = 0,
+    ): String? = null
+
+    /**
      * 执行详情页上某个交互。
      *
      * @param actionId 来自节点树里交互节点的 action 标识

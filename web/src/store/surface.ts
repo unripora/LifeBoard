@@ -1,5 +1,10 @@
 import { create } from 'zustand'
 import { bridge } from '../bridge'
+import type {
+  PluginWebPageDto,
+  SurfaceSkinClearDto,
+  SurfaceSkinSetDto,
+} from '../bridge/types'
 import {
   restore as restoreMedia,
   stop as stopMedia,
@@ -22,6 +27,17 @@ import {
  * 首次进入先弹确认、按插件记忆到宿主设置，详情页可撤销。
  */
 export type SurfacePhase = 'closed' | 'foreground' | 'collapsed'
+
+/**
+ * 本次 surface 解析的皮肤门状态（M3）。
+ *
+ * - `idle`：尚未解析；
+ * - `active`：原生注入已激活；
+ * - `inactive`：无皮肤/未授权，但旧注册已确认清理，可以安全导航；
+ * - `cleanup-pending`：旧注册尚未确认移除，不得创建 iframe；
+ * - `blocked`：清理失败或声明了皮肤但宿主不支持，安全失败。
+ */
+export type SkinGate = 'idle' | 'active' | 'inactive' | 'cleanup-pending' | 'blocked'
 
 /** 浮标位置：以视口右侧、顶部为基准，避免受侧栏宽度变化影响 */
 export interface SurfaceBadgePos {
@@ -68,13 +84,28 @@ interface SurfaceStore {
   /** 入口卡带来的展示名与图标，供浮标与顶栏复用；缺失时按 pluginId 兜底 */
   pluginLabel: string | null
   pluginIcon: string | null
+  /** 当前沉浸页所属账号实例；空串表示默认实例 */
+  instanceId: string
+  /** 本次 surface 解析的 resolutionId；无外部页面时为空 */
+  resolutionId: string | null
+  /** 皮肤门状态；未声明皮肤时也会走一次 set 检查导航门 */
+  skinGate: SkinGate
+  skinReason: string | null
+  /**
+   * 皮肤授权弹层（M5）：本次快照声明了皮肤且尚未授权时出现。
+   * 只展示插件与具体 origin，不做任何注入；拒绝后页面照常但安全降级。
+   */
+  skinPrompt: { resolutionId: string; origin: string | null } | null
   /** 首次进入的前台门：true 时只渲染授权确认，不加载页面 */
   needsAuth: boolean
   metrics: SurfaceMetrics
   /** 折叠态浮标位置（右侧/顶部为基准），拖动时实时更新并夹进视口 */
   badgePos: SurfaceBadgePos
   /** 顶栏入口卡点击：进入前台并记录基线，不 trim */
-  enter: (pluginId: string, meta?: { label?: string; icon?: string }) => Promise<void>
+  enter: (
+    pluginId: string,
+    meta?: { label?: string; icon?: string; instanceId?: string },
+  ) => Promise<void>
   /** 用户在确认面板点「允许」：写记忆、采样基线、放行页面 */
   grant: () => Promise<void>
   /** 用户点「取消」：拒绝只作用于本次，不记忆 */
@@ -87,6 +118,14 @@ interface SurfaceStore {
   setBadgePos: (pos: SurfaceBadgePos) => void
   /** 拖动结束：把位置写进宿主设置 */
   rememberBadge: () => Promise<void>
+  /** 解析结果就绪后激活皮肤注入（M3）；是否允许挂 iframe 由 skinGate 表达 */
+  prepareSkin: (page: PluginWebPageDto | null) => Promise<void>
+  /** 允许当前快照在该站点运行皮肤：写入逐字段授权后再激活（M5） */
+  allowSkin: () => Promise<void>
+  /** 拒绝本次皮肤授权：不写记录，页面照常，注入安全降级 */
+  denySkin: () => Promise<void>
+  /** 失效并清理本次皮肤的注册；不阻塞调用方 */
+  releaseSkin: () => Promise<void>
   /** 长按浮标：停止后台任务后关闭；P2 接媒体后先停播放再走这里 */
   stop: () => Promise<void>
   /** 关闭：释放 iframe、trim、采样落回 */
@@ -174,17 +213,108 @@ async function loadBadgeOnce(): Promise<SurfaceBadgePos | null> {
   }
 }
 
-/**
- * 异步动作的操作序号。折叠/关闭过程中的采样是异步的，
+/** 异步动作的操作序号。折叠/关闭过程中的采样是异步的，
  * 若用户中途又点了进入或关闭，旧结果不能覆盖新状态。
  */
 let operation = 0
+
+/** 桥错误转可展示文案 */
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/**
+ * 读取当前快照是否已有皮肤授权。
+ *
+ * 返回 `null` 表示宿主没有这个能力（老宿主）：此时不阻止流程，
+ * 交给 `surface.skin.set` 返回安全的 inactive，避免前端自行放行。
+ */
+async function readSkinGranted(
+  pluginId: string,
+  resolutionId: string,
+): Promise<boolean | null> {
+  try {
+    const status = await bridge.call('surface.skin.auth.status', { pluginId, resolutionId })
+    return Boolean(status.granted)
+  } catch {
+    return null
+  }
+}
+
+/** 本次快照对应的 store 写入接口（供抽出的激活流程复用） */
+interface SkinContext {
+  get: () => SurfaceStore
+  set: (partial: Partial<SurfaceStore>) => void
+}
+
+/** 调用原生 set，并按返回状态更新皮肤门；清理失败时保持 blocked。 */
+async function applySkin(
+  { get, set }: SkinContext,
+  ticket: number,
+  resolutionId: string,
+  hasSkin: boolean,
+): Promise<void> {
+  let result: SurfaceSkinSetDto
+  try {
+    result = await bridge.call('surface.skin.set', { resolutionId })
+  } catch (error) {
+    if (ticket !== operation) return
+    // 老宿主/未接入该能力的端：声明了皮肤也不能阻断页面——宿主没有注入能力，
+    // 也就不可能存在需要清理的旧注册；按普通页面安全打开。
+    if (hasSkin && messageOf(error).startsWith('METHOD_NOT_FOUND')) {
+      set({
+        resolutionId: null,
+        skinGate: 'inactive',
+        skinReason: '当前宿主不支持皮肤注入，已按普通页面打开',
+      })
+      return
+    }
+    // 其余失败无法确认清理：没有皮肤声明时直接导航；声明了皮肤则安全失败
+    set({
+      resolutionId: null,
+      skinGate: hasSkin ? 'blocked' : 'inactive',
+      skinReason: hasSkin ? messageOf(error) : null,
+    })
+    return
+  }
+  if (ticket !== operation) {
+    // 本次进入流程已作废：注册不能留给下一次
+    void bridge.call('surface.skin.clear', { resolutionId }).catch(() => {})
+    return
+  }
+  if (result.state === 'cleanup-pending') {
+    set({ resolutionId, skinGate: 'cleanup-pending', skinReason: result.reason ?? null })
+    try {
+      const clear: SurfaceSkinClearDto = await bridge.call('surface.skin.clear', { resolutionId })
+      if (ticket !== operation) return
+      set(
+        clear.safeToNavigate
+          ? { skinGate: 'inactive', skinReason: result.reason ?? null }
+          : { skinGate: 'blocked', skinReason: clear.reason ?? '皮肤清理未确认' },
+      )
+    } catch (error) {
+      if (ticket !== operation) return
+      set({ skinGate: 'blocked', skinReason: messageOf(error) })
+    }
+    return
+  }
+  const gate: SkinGate =
+    result.state === 'active' ? 'active' : result.safeToNavigate ? 'inactive' : 'blocked'
+  set({ resolutionId, skinGate: gate, skinReason: result.reason ?? null })
+  // 只有本次进入仍然有效时才保留结果；旧的 pending 提示一并清掉
+  if (get().skinPrompt) set({ skinPrompt: null })
+}
 
 export const useSurface = create<SurfaceStore>((set, get) => ({
   phase: 'closed',
   pluginId: null,
   pluginLabel: null,
   pluginIcon: null,
+  instanceId: '',
+  resolutionId: null,
+  skinGate: 'idle',
+  skinReason: null,
+  skinPrompt: null,
   needsAuth: false,
   metrics: EMPTY_METRICS,
   badgePos: DEFAULT_BADGE_POS,
@@ -196,7 +326,11 @@ export const useSurface = create<SurfaceStore>((set, get) => ({
     // 那两步都是 await，晚一步就会出现「画面已经切到 B、A 还在响」的空窗。
     // 被暂停的会话记住位置，回到原插件时由 restoreMedia 续播。
     const previous = get().pluginId
-    if (previous && previous !== pluginId) suspendMediaOwner(pluginId)
+    if (previous && previous !== pluginId) {
+      // 换插件：先清掉上一个会话的皮肤注册，再切状态
+      void get().releaseSkin()
+      suspendMediaOwner(pluginId)
+    }
     // 授权与浮标位置并行读，避免进入路径上串行等待两次桥调用
     const [granted, savedPos] = await Promise.all([readSurfaceAuth(pluginId), loadBadgeOnce()])
     if (ticket !== operation) return
@@ -208,6 +342,11 @@ export const useSurface = create<SurfaceStore>((set, get) => ({
         pluginId,
         pluginLabel: meta?.label ?? null,
         pluginIcon: meta?.icon ?? null,
+        instanceId: meta?.instanceId ?? '',
+        resolutionId: null,
+        skinGate: 'idle',
+        skinReason: null,
+        skinPrompt: null,
         needsAuth: true,
         metrics: EMPTY_METRICS,
       })
@@ -221,6 +360,11 @@ export const useSurface = create<SurfaceStore>((set, get) => ({
       pluginId,
       pluginLabel: meta?.label ?? null,
       pluginIcon: meta?.icon ?? null,
+      instanceId: meta?.instanceId ?? '',
+      resolutionId: null,
+      skinGate: 'idle',
+      skinReason: null,
+      skinPrompt: null,
       needsAuth: false,
       metrics: { ...EMPTY_METRICS, baselineMb },
     })
@@ -248,8 +392,10 @@ export const useSurface = create<SurfaceStore>((set, get) => ({
     if (get().phase !== 'foreground' || get().needsAuth) return
     const ticket = ++operation
     // 先切状态让 SurfaceHost 卸载 iframe，再等卸载完成
-    set({ phase: 'collapsed' })
+    set({ phase: 'collapsed', skinPrompt: null })
     await afterUnmount()
+    // iframe 已卸载，再请求移除未来注册；不阻塞折叠后的内存采样
+    void get().releaseSkin()
     if (ticket !== operation) return
     const trimFreedMb = await trimOnce()
     const afterCollapseMb = await sampleMb()
@@ -278,7 +424,6 @@ export const useSurface = create<SurfaceStore>((set, get) => ({
   setBadgePos(pos) {
     set({ badgePos: clampBadgePos(pos) })
   },
-
   async rememberBadge() {
     const { right, top } = get().badgePos
     try {
@@ -288,6 +433,78 @@ export const useSurface = create<SurfaceStore>((set, get) => ({
       })
     } catch {
       // 位置存不下只影响下次落点，不打断当前操作
+    }
+  },
+
+  async prepareSkin(page) {
+    const pluginId = get().pluginId
+    if (!pluginId) return
+    const ticket = operation
+    // 每次进入都从干净的门状态开始，旧弹层不能串到新流程
+    if (get().skinPrompt) set({ skinPrompt: null })
+    const resolutionId = page?.resolutionId ?? null
+    if (!resolutionId) {
+      // 包内页面/无外部地址：不产生快照，也就没有可注入的皮肤。
+      set({
+        resolutionId: null,
+        skinGate: page?.skin ? 'blocked' : 'inactive',
+        skinReason: page?.skin ? '缺少页面解析快照' : null,
+      })
+      return
+    }
+    const hasSkin = Boolean(page?.skin)
+    if (hasSkin) {
+      // 授权绑定具体站点：未授权时先弹层，用户确认后再写入并注入。
+      const granted = await readSkinGranted(pluginId, resolutionId)
+      if (ticket !== operation) {
+        void bridge.call('surface.skin.clear', { resolutionId }).catch(() => {})
+        return
+      }
+      if (granted === false) {
+        set({
+          resolutionId,
+          skinGate: 'idle',
+          skinReason: null,
+          skinPrompt: { resolutionId, origin: page?.origin ?? null },
+        })
+        return
+      }
+    }
+    await applySkin({ get, set }, ticket, resolutionId, hasSkin)
+  },
+
+  async allowSkin() {
+    const prompt = get().skinPrompt
+    if (!prompt) return
+    const ticket = operation
+    try {
+      await bridge.call('surface.skin.auth.grant', { resolutionId: prompt.resolutionId })
+    } catch {
+      // 写不进授权时按拒绝处理：set 会返回安全的 inactive，页面照常
+    }
+    if (ticket !== operation) return
+    set({ skinPrompt: null })
+    await applySkin({ get, set }, ticket, prompt.resolutionId, true)
+  },
+
+  async denySkin() {
+    const prompt = get().skinPrompt
+    if (!prompt) return
+    const ticket = operation
+    set({ skinPrompt: null })
+    // 拒绝不写记录：仍然走一次 set，由原生确认旧注册已清理后安全放行
+    await applySkin({ get, set }, ticket, prompt.resolutionId, true)
+  },
+
+  async releaseSkin() {
+    const resolutionId = get().resolutionId
+    if (!resolutionId) return
+    // 先让 UI 认为门已关闭，再异步请求原生移除
+    set({ resolutionId: null, skinGate: 'idle', skinReason: null, skinPrompt: null })
+    try {
+      await bridge.call('surface.skin.clear', { resolutionId })
+    } catch {
+      // 移除失败不能复活注册：下次启动的自检会再清一次
     }
   },
 
@@ -303,8 +520,18 @@ export const useSurface = create<SurfaceStore>((set, get) => ({
     // 放在 set 之前是同步的，避免关闭动画期间还有声音在响。
     const playing = get().pluginId
     if (playing) stopMedia(playing)
-    set({ phase: 'closed', pluginId: null, pluginLabel: null, pluginIcon: null, needsAuth: false })
+    set({
+      phase: 'closed',
+      pluginId: null,
+      pluginLabel: null,
+      pluginIcon: null,
+      instanceId: '',
+      skinPrompt: null,
+      needsAuth: false,
+    })
     await afterUnmount()
+    // iframe 已卸载后再失效注册；不等待其完成，用户不必等清理 Promise
+    void get().releaseSkin()
     if (ticket !== operation) return
     await trimOnce()
     const afterClose = await sampleMb()

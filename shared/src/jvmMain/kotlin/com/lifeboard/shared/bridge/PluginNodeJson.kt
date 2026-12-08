@@ -226,6 +226,8 @@ object PluginNodeJson {
             put("primary", node.primary)
             put("enabled", node.enabled)
             putNullable("payload", node.payload)
+            // 宿主级入口：Web 壳据此直接打开沉浸页，不回调 onAction
+            putNullable("launch", node.launch)
         }
 
         is InputNode -> obj("input", node) {

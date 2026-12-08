@@ -5,27 +5,38 @@ import type { PluginWebPageDto } from '../bridge/types'
 /**
  * 插件网页入口缓存（M7）。
  *
- * 一张页签里同一个插件的多张卡共用一次 `plugin.web.page`：
- * 页面 HTML 动辄几十 KB，按卡各拉一次没有意义。`checked` 用来区分
- * 「还没问」与「问了但没有网页入口」，后者才回落到节点协议。
+ * - `view`：卡片/详情页使用的静态入口，可缓存；键包含 `{pluginId, instanceId, purpose}`。
+ * - `surface`：沉浸页每次进入/恢复都重新查询，只合并在途请求，不命中永久缓存；
+ *   180s 缓存属于插件自己的测速结果，不在前端复用。
  *
- * - 并发：同一插件的在途请求共用一个 Promise，多张卡同时挂载只问一次。
- * - 失败：只记 `errors`、不标 `checked`，下次 `load` 会重试；
- *   调用方可把「有错误」当作暂时回落到节点协议。
- * - 失效：插件安装 / 覆盖 / 启停 / 卸载成功后调用 `invalidate`，下次挂载重新拉取。
+ * - 并发：同一键的在途请求共用一个 Promise。
+ * - 失败：只记 `errors`、不标 `checked`，下次 `load` 会重试。
+ * - 失效：插件安装/覆盖/启停/卸载、配置变化后调用 `invalidate`。
  */
 interface PluginWebStore {
   pages: Record<string, PluginWebPageDto | null>
   checked: Record<string, boolean>
   errors: Record<string, string | null>
-  load: (pluginId: string) => Promise<void>
+  /** 读取 view 页面；同一实例只问一次 */
+  load: (pluginId: string, instanceId?: string) => Promise<void>
+  /** 重新解析 surface 页面；不读 checked 缓存 */
+  resolveSurface: (pluginId: string, instanceId?: string) => Promise<PluginWebPageDto | null>
   /** 让某个插件（不传则全部）的缓存失效 */
   invalidate: (pluginId?: string) => void
   reset: () => void
 }
 
-/** 在途请求：pluginId → Promise */
-const inflight = new Map<string, Promise<void>>()
+/** 页面缓存键：用途 + 插件 + 实例 */
+export function pluginWebKey(
+  pluginId: string,
+  instanceId = '',
+  purpose: 'view' | 'surface' = 'view',
+): string {
+  return `${purpose}\u0000${pluginId}\u0000${instanceId}`
+}
+
+/** 在途请求：缓存键 → Promise */
+const inflight = new Map<string, Promise<unknown>>()
 
 /** 失效代数（按插件）：invalidate 后该插件在途请求的结果作废，不写回旧页面 */
 const generations = new Map<string, number>()
@@ -51,41 +62,79 @@ function ensureChangeSubscription() {
   })
 }
 
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
 export const usePluginWeb = create<PluginWebStore>((set, get) => ({
   pages: {},
   checked: {},
   errors: {},
 
-  async load(pluginId) {
+  async load(pluginId, instanceId = '') {
     if (!pluginId) return
     ensureChangeSubscription()
-    if (get().checked[pluginId]) return
-    const running = inflight.get(pluginId)
-    if (running) return running
+    const key = pluginWebKey(pluginId, instanceId, 'view')
+    if (get().checked[key]) return
+    const running = inflight.get(key)
+    if (running) return running as Promise<void>
     const gen = genOf(pluginId)
     const task = (async () => {
       try {
-        const page = await bridge.call('plugin.web.page', { pluginId })
+        const page = await bridge.call('plugin.web.page', { pluginId, instanceId, purpose: 'view' })
         if (gen !== genOf(pluginId)) return
         set((state) => ({
-          pages: { ...state.pages, [pluginId]: page },
-          checked: { ...state.checked, [pluginId]: true },
-          errors: { ...state.errors, [pluginId]: null },
+          pages: { ...state.pages, [key]: page },
+          checked: { ...state.checked, [key]: true },
+          errors: { ...state.errors, [key]: null },
         }))
       } catch (error) {
         if (gen !== genOf(pluginId)) return
-        // 失败不标记 checked：允许后续重试，不把一次偶发错误永久缓存
         set((state) => ({
-          errors: {
-            ...state.errors,
-            [pluginId]: error instanceof Error ? error.message : String(error),
-          },
+          errors: { ...state.errors, [key]: errorMessage(error) },
         }))
       }
     })().finally(() => {
-      if (inflight.get(pluginId) === task) inflight.delete(pluginId)
+      if (inflight.get(key) === task) inflight.delete(key)
     })
-    inflight.set(pluginId, task)
+    inflight.set(key, task)
+    return task
+  },
+
+  async resolveSurface(pluginId, instanceId = '') {
+    if (!pluginId) return null
+    ensureChangeSubscription()
+    const key = pluginWebKey(pluginId, instanceId, 'surface')
+    // surface 不合并跨进入流程的请求：每次进入/恢复都必须拿到本次解析结果，
+    // 旧请求只在它自己的代数内写回（gen 检查），不能当作下一次的结果返回。
+    // 先清掉上一次展示结果，避免恢复时先闪一下旧地址。
+    set((state) => {
+      const pages = { ...state.pages }
+      delete pages[key]
+      return { pages }
+    })
+    const gen = genOf(pluginId)
+    const task = (async () => {
+      try {
+        const page = await bridge.call('plugin.web.page', {
+          pluginId,
+          instanceId,
+          purpose: 'surface',
+        })
+        if (gen !== genOf(pluginId)) return null
+        set((state) => ({
+          pages: { ...state.pages, [key]: page },
+          errors: { ...state.errors, [key]: null },
+        }))
+        return page
+      } catch (error) {
+        if (gen !== genOf(pluginId)) return null
+        set((state) => ({
+          errors: { ...state.errors, [key]: errorMessage(error) },
+        }))
+        return null
+      }
+    })()
     return task
   },
 
@@ -97,14 +146,23 @@ export const usePluginWeb = create<PluginWebStore>((set, get) => ({
       return
     }
     generations.set(pluginId, (generations.get(pluginId) ?? 0) + 1)
-    inflight.delete(pluginId)
+    const prefix = `\u0000${pluginId}\u0000`
+    for (const key of [...inflight.keys()]) {
+      if (key.includes(prefix)) inflight.delete(key)
+    }
     set((state) => {
       const pages = { ...state.pages }
       const checked = { ...state.checked }
       const errors = { ...state.errors }
-      delete pages[pluginId]
-      delete checked[pluginId]
-      delete errors[pluginId]
+      for (const key of Object.keys(pages)) {
+        if (key.includes(prefix)) delete pages[key]
+      }
+      for (const key of Object.keys(checked)) {
+        if (key.includes(prefix)) delete checked[key]
+      }
+      for (const key of Object.keys(errors)) {
+        if (key.includes(prefix)) delete errors[key]
+      }
       return { pages, checked, errors }
     })
   },

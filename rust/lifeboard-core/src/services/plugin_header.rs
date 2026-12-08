@@ -252,6 +252,8 @@ fn parse_card(
         .and_then(Value::as_str)
         .filter(|name| LAUNCHES.contains(name))
         .map(str::to_string);
+    // 沉浸页地址不再由入口携带：`surface` 由宿主按实例向运行时解析，
+    // 入口只声明「要点开沉浸页」，避免同一地址在顶栏/详情/节点三处各写一份。
 
     Some(json!({
         "pluginId": scope.plugin_id,

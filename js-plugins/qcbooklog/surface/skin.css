@@ -1,0 +1,37 @@
+/* QCBookLog 示例皮肤：导航栏移到右侧 + 轻度配色。
+ *
+ * 皮肤样式在宿主文档之外的目标站点里生效，只覆盖展示层；
+ * 需要 !important 是因为站点样式可能在 document-start 之后才加载。
+ */
+
+/* 导航侧栏：从左侧固定改为右侧固定，并改成更柔和的底色 */
+.sidebar-nav {
+  left: auto !important;
+  right: 0 !important;
+  border-right: 0 !important;
+  border-left: 1px solid var(--border-light) !important;
+  background-color: #fffaf6 !important;
+}
+
+/* 主内容让出右侧栏的宽度 */
+.main-content {
+  margin-left: 0 !important;
+  margin-right: var(--sidebar-width) !important;
+}
+
+/* 顶部标题条与卡头轻微暖色，避免整页纯白 */
+.app-container {
+  background-color: #fbf7f4 !important;
+}
+
+.reading-header,
+.card-header {
+  background: linear-gradient(90deg, #fff1e6, #fffaf6) !important;
+  border-radius: 10px !important;
+}
+
+/* 当前导航项使用略柔和的高亮色 */
+.nav-item.active {
+  color: #ff7a45 !important;
+  background-color: #ff7a451f !important;
+}

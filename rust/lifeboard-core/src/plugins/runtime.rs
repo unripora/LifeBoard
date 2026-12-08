@@ -7,7 +7,7 @@
 //! Promise 落地后必须立刻推进 job queue。
 
 use crate::plugins::ctx::{is_async, AsyncCompletion, AsyncHost, AsyncQueue, CtxBackend, CtxDispatcher, CTX_FUNCTIONS};
-use crate::plugins::engine::JsEngine;
+use crate::plugins::engine::{InterruptHandle, JsEngine};
 use crate::plugins::lifecycle::PluginRuntimePolicy;
 use crate::plugins::package::PluginPackage;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,6 +30,8 @@ pub struct PluginRuntime {
     exports: Vec<String>,
     policy: PluginRuntimePolicy,
     engine: JsEngine,
+    /// 跨线程中断句柄：宿主超时看门狗用它请求解释器退出同步死循环。
+    interrupt: InterruptHandle,
     async_queue: AsyncQueue,
     cancel: Arc<AtomicBool>,
 }
@@ -64,12 +66,14 @@ impl PluginRuntime {
         // 先注册再设模块：set_modules 会重建上下文并重新安装宿主函数
         engine.set_modules(&package.modules)?;
         let exports = engine.evaluate_module(&package.manifest.entry)?;
+        let interrupt = engine.interrupt_handle();
         let runtime = Self {
             plugin_id: package.manifest.id.clone(),
             entry: package.manifest.entry.clone(),
             exports,
             policy,
             engine,
+            interrupt,
             async_queue,
             cancel: Arc::new(AtomicBool::new(false)),
         };
@@ -80,6 +84,11 @@ impl PluginRuntime {
     /// 取消标记：宿主关闭插件时置位，让正在等待异步结果的调用尽快退出。
     pub fn cancel_handle(&self) -> Arc<AtomicBool> {
         self.cancel.clone()
+    }
+
+    /// 跨线程中断句柄；调用方必须保证在运行时销毁前停止使用。
+    pub fn interrupt_handle(&self) -> InterruptHandle {
+        self.interrupt.clone()
     }
 
     pub fn plugin_id(&self) -> &str {

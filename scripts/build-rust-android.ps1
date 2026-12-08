@@ -63,6 +63,8 @@ function Resolve-Ndk {
 $abiMap = @{
     "arm64-v8a"   = @{ Triple = "aarch64-linux-android"; Clang = "aarch64-linux-android" }
     "armeabi-v7a" = @{ Triple = "armv7-linux-androideabi"; Clang = "armv7a-linux-androideabi" }
+    # x86_64 只用于模拟器/真机测试镜像，不进内测分发
+    "x86_64"      = @{ Triple = "x86_64-linux-android"; Clang = "x86_64-linux-android" }
 }
 
 $ndk = Resolve-Ndk
