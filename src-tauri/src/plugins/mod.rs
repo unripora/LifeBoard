@@ -29,7 +29,8 @@ pub mod ws;
 use crate::platform::files;
 use lifeboard_core::db::Db;
 use lifeboard_core::platform::plugin::{
-    PendingPlugin, PluginInstanceInfo, PluginInvoker, PluginScope, PluginSummary,
+    PendingPlugin, PluginActionInfo, PluginDatasetConsumptionSummary,
+    PluginDatasetDeclarationSummary, PluginInstanceInfo, PluginInvoker, PluginScope, PluginSummary,
 };
 use lifeboard_core::platform::{SecretCodec, SettingsStore};
 use lifeboard_core::plugins::lifecycle::PluginRuntimePolicy;
@@ -68,6 +69,43 @@ impl LoadedPlugin {
             trusted: self.trusted,
             signature_hashes: self.package_info().signature_hashes,
             needs_login: self.needs_login,
+            datasets: self
+                .package
+                .manifest
+                .datasets
+                .iter()
+                .map(|item| PluginDatasetDeclarationSummary {
+                    key: item.key.clone(),
+                    schema: item.schema,
+                    display_name: item.display_name.clone(),
+                })
+                .collect(),
+            consumes: self
+                .package
+                .manifest
+                .consumes
+                .iter()
+                .map(|item| PluginDatasetConsumptionSummary {
+                    provider: item.provider.clone(),
+                    key: item.key.clone(),
+                    schema: item.schema,
+                })
+                .collect(),
+            actions: self
+                .package
+                .manifest
+                .actions
+                .iter()
+                .map(|item| PluginActionInfo { id: item.id.clone(), name: item.name.clone() })
+                .collect(),
+            logo: self.package.logo_data_uri.clone(),
+            surface_available: self.package.manifest.web_external.is_some()
+                || self
+                    .package
+                    .manifest
+                    .requires
+                    .iter()
+                    .any(|item| item == "contract.surfacePage.v1"),
         }
     }
 
@@ -113,6 +151,8 @@ pub struct PluginRegistry {
     /// `ctx.backfill` 需要它逐日调 `fetch`；由 `core_host` 在装配时把
     /// 同一个 `DesktopInvoker` 注册进来。
     invoker: Mutex<Option<std::sync::Weak<dyn PluginInvoker>>>,
+    /// 自引用弱指针：数据集授权校验要按 provider 的**当前** manifest 重算声明摘要。
+    this: std::sync::Weak<PluginRegistry>,
 }
 
 impl PluginRegistry {
@@ -134,6 +174,7 @@ impl PluginRegistry {
             sessions: session::SessionHub::new(weak.clone()),
             cookies: Arc::new(PluginCookieJars::new()),
             invoker: Mutex::new(None),
+            this: weak.clone(),
         })
     }
 
@@ -276,6 +317,7 @@ impl PluginRegistry {
             ws_hub.clone(),
             self.sessions.clone(),
             self.invoker_arc(),
+            self.this.clone(),
         ));
         let async_host = Box::new(http::ReqwestHost::new(
             entry.package.clone(),
@@ -303,6 +345,8 @@ impl PluginRegistry {
 
     /// 停掉某个插件实例的运行时。
     pub fn drop_scope_worker(&self, scope: &PluginScope) {
+        // 先请求取消后台任务，避免线程被 shutdown 卡在当前批
+        lifeboard_core::services::plugin_task::cancel_scope(scope);
         let worker = self
             .workers
             .lock()
@@ -316,6 +360,7 @@ impl PluginRegistry {
 
     /// 停掉该插件的全部实例运行时（撤销信任、卸载、清数据时用）。
     pub fn drop_worker(&self, plugin_id: &str) {
+        lifeboard_core::services::plugin_task::cancel_plugin(plugin_id);
         lifeboard_core::services::plugin_page::invalidate_plugin(plugin_id);
         let workers: Vec<Arc<RuntimeWorker>> = self
             .workers

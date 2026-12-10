@@ -12,6 +12,8 @@ import { RulesPage } from './pages/RulesPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { TaskEditPage } from './pages/TaskEditPage'
 import { TrendPage } from './pages/TrendPage'
+import { WorkflowEditPage } from './pages/WorkflowEditPage'
+import { WorkflowsPage } from './pages/WorkflowsPage'
 import { Shell } from './shell/Shell'
 import { useCapabilities } from './bridge/capabilities'
 import { applyAppearance, useAppearance } from './store/appearance'
@@ -32,6 +34,9 @@ const router = createHashRouter([
       { path: 'panel/:tabId', element: <PanelPage /> },
       { path: 'task/new', element: <TaskEditPage /> },
       { path: 'task/:id', element: <TaskEditPage /> },
+      { path: 'tasks', element: <WorkflowsPage /> },
+      { path: 'tasks/new', element: <WorkflowEditPage /> },
+      { path: 'tasks/:id', element: <WorkflowEditPage /> },
       { path: 'rules', element: <RulesPage /> },
       { path: 'rules/:ruleId', element: <RuleEditPage /> },
       { path: 'trend', element: <TrendPage /> },

@@ -12,7 +12,8 @@ export interface BarcodeScanResultDto {
   code: string | null
 }
 
-export interface AppInfoDto {  packageId: string
+export interface AppInfoDto {
+  packageId: string
   versionName: string
   appLabel: string
   buildNumber: number
@@ -302,6 +303,29 @@ export interface SurfaceEnterResultDto {
   state: string
 }
 
+/** 沉浸页地址配置（`surface.config.get/set`） */
+export interface SurfaceConfigDto {
+  pluginId: string
+  urls: string[]
+  preferFastest: boolean
+  /** 地址数量上限；`get` 会带，`set` 可不带 */
+  maxUrls?: number
+}
+
+/** 一个候选地址的探活结果 */
+export interface SurfaceProbeCandidateDto {
+  url: string
+  ok: boolean
+  ms: number
+}
+
+/** `surface.probe`：全部候选的探活明细与最终选中地址 */
+export interface SurfaceProbeDto {
+  candidates: SurfaceProbeCandidateDto[]
+  pickedUrl: string | null
+  note: string | null
+}
+
 /** `surface.skin.set`：原生 document-start 注入的激活结果（M3） */
 export interface SurfaceSkinSetDto {
   state: 'active' | 'inactive' | 'cleanup-pending'
@@ -352,6 +376,65 @@ export interface SkinAuthRevokeDto {
   remaining: number
 }
 
+/** 一条消费授权：某个 consumer 被允许读取 provider 某个账号实例的数据集 */
+export interface DatasetGrantDto {
+  consumerPluginId: string
+  consumerName: string | null
+  providerInstanceId: string
+  grantedAt: number
+}
+
+/** provider 侧某个账号实例的占用情况 */
+export interface DatasetUsageDto {
+  instanceId: string
+  recordCount: number
+  totalBytes: number
+}
+
+/** provider 视角：当前插件声明的数据集与已授权的消费方 */
+export interface DatasetProviderRowDto {
+  key: string
+  schema: number
+  displayName: string | null
+  /** 已发布过数据的账号实例 */
+  instances: string[]
+  /** 与 instances 对应的记录数/占用字节 */
+  usage: DatasetUsageDto[]
+  grants: DatasetGrantDto[]
+}
+
+/** consumer 视角：当前插件声明要读取的数据集及授权状态 */
+export interface DatasetConsumerRowDto {
+  providerPluginId: string
+  providerName: string | null
+  datasetKey: string
+  schemaVersion: number
+  displayName: string | null
+  /** 提供方当前声明里的 schema；null 表示未安装或未声明 */
+  declarationSchema: number | null
+  /** 提供方已发布过数据的账号实例 */
+  instances: string[]
+  usage: DatasetUsageDto[]
+  grants: { providerInstanceId: string; grantedAt: number }[]
+}
+
+/** `plugin.dataset.auth.list`：数据共享授权总览 */
+export interface DatasetAuthListDto {
+  pluginId: string
+  provider: DatasetProviderRowDto[]
+  consumer: DatasetConsumerRowDto[]
+}
+
+/** `plugin.dataset.auth.grant`：写入一条授权后回显的绑定信息 */
+export interface DatasetAuthGrantResultDto {
+  consumerPluginId: string
+  providerPluginId: string
+  providerInstanceId: string
+  datasetKey: string
+  schemaVersion: number
+  declarationDigest: string
+}
+
 /** `plugin.action` 的结果；message 只在插件希望提示用户时有值 */
 export interface ActionResultDto {
   ok: boolean
@@ -369,6 +452,18 @@ export interface PluginKeyValueDto {
   key: string
   value: string
   tone: string
+}
+
+/** 信息流条目（`feed` 节点）；缩略图只接受 https 与 data:image，见 `feedItemsOf` */
+export interface PluginFeedItemDto {
+  id?: string | null
+  title?: string
+  subtitle?: string
+  /** Unix 毫秒 */
+  timestamp?: number
+  thumbnailUri?: string
+  actionId?: string | null
+  payload?: string | null
 }
 
 export interface PluginSelectOptionDto {
@@ -489,6 +584,8 @@ export interface PluginNodeDto {
   code?: string
   items?: PluginNodeDto[][]
   itemsBound?: boolean
+  /** feed 节点的条目；与 `list.items` 分开，避免二维节点归一化误伤对象条目 */
+  feedItems?: PluginFeedItemDto[]
   dense?: boolean
   separator?: boolean
   maxHeightDp?: number
@@ -584,6 +681,10 @@ export interface PluginRowDto {
   loginText: string
   needsLoginAction: boolean
   authStateUnknown: boolean
+  /** manifest `logo` 的 data URI；未声明或读取失败为 null */
+  logo?: string | null
+  /** 是否声明了沉浸式页面能力；列表据此显示显示器图标 */
+  surfaceAvailable?: boolean
 }
 
 export interface PluginPageDto {
@@ -736,7 +837,33 @@ export interface PluginWebPageDto {
   origin: string | null
   /** skin 元数据（M3 起使用） */
   skin: { declarationDigest: string | null } | null
+  /** 沉浸页声明（M8）：宿主外框视觉与控件位置；未声明或非 surface 时为 null */
+  surface: SurfaceDeclarationDto | null
 }
+
+/** `surface.effects` / `surface.chrome` 的下发形态，字段全部可选 */
+export interface SurfaceDeclarationDto {
+  effects?: {
+    /** 控件背景模糊（px），0–24 */
+    blur?: number | null
+    /** 页面外框圆角（px），0–32 */
+    radius?: number | null
+    /** 控件主题色，`#RRGGBB` */
+    accent?: string | null
+  } | null
+  chrome?: {
+    collapse?: SurfacePlacementDto | null
+    close?: SurfacePlacementDto | null
+  } | null
+}
+
+/** 控件位置；`hidden` 表示不渲染该按钮 */
+export type SurfacePlacementDto =
+  | 'top-right'
+  | 'top-left'
+  | 'bottom-right'
+  | 'bottom-left'
+  | 'hidden'
 
 /** 宿主代理网络请求的结果（M7）；非 2xx 仍是 ok=true，HTTP 状态是业务信息 */
 export interface HttpFetchResultDto {
@@ -1102,6 +1229,8 @@ export interface SyncStatusDto {
   lastAt: string
   lastResult: string
   lastStats: unknown
+  /** 本机同步范围，逗号分隔：core / pluginConfig / pluginData / pluginPackages / pluginDatasets */
+  scopes: string
 }
 
 /** 写配置 / 测试连接的入参；省略字段表示沿用已保存值。 */
@@ -1117,6 +1246,8 @@ export interface SyncConfigPatch {
   cfToken?: string
   auto?: boolean
   intervalHours?: number
+  /** 本机同步范围，逗号分隔；不传表示不改 */
+  scopes?: string
 }
 
 /** 备份条目（不含快照本体，只用于列表展示）。 */
@@ -1145,6 +1276,95 @@ export interface SyncRestoreResultDto {
   size?: number
 }
 
+/** 任务编排（Workflow）的触发条件 */
+export interface WorkflowTriggerDto {
+  /** 触发序号（保存时按数组下标重排），「且」模式用它记录本轮满足情况 */
+  id: number
+  /** TIME 指定时间 / JOB_START 某任务开始 / JOB_END 某任务结束 */
+  type: string
+  /** 当日第几分钟（0..1439） */
+  timeMinute: number
+  /** ONCE / DAILY / WORKDAY / HOLIDAY / CUSTOM_WEEKDAYS */
+  repeatType: string
+  /** 自定义星期：1=周一 … 7=周日 */
+  weekdays: number[]
+  /** 只执行一次时的日期 yyyy-MM-dd */
+  date: string
+  /** 事件触发引用的任务 id */
+  refJobId: number
+}
+
+/** 任务编排的执行项：插件采集/同步 或 调用插件动作 */
+export interface WorkflowActionDto {
+  /** COLLECT 采集/同步 / ACTION 调用插件动作 */
+  type: string
+  pluginId: string
+  instanceId: string
+  actionId: string
+  value: string
+  title: string
+}
+
+export interface WorkflowJobDto {
+  id: number
+  name: string
+  enabled: boolean
+  /** ANY 任一触发 / ALL 全部触发 */
+  matchMode: string
+  triggers: WorkflowTriggerDto[]
+  actions: WorkflowActionDto[]
+  /** 开始提醒档位，与 RemindLevel.code 一致 */
+  remindLevel: number
+  finishRemindLevel: number
+}
+
+export interface WorkflowRunDto {
+  id: number
+  jobId: number
+  jobName: string
+  triggerKind: string
+  startedAt: number
+  finishedAt: number | null
+  status: string
+  message: string
+}
+
+export interface WorkflowPluginActionDto {
+  id: string
+  name: string
+}
+
+export interface WorkflowInstanceOptionDto {
+  instanceId: string
+  label: string
+}
+
+export interface WorkflowPluginOptionDto {
+  pluginId: string
+  displayName: string
+  trusted: boolean
+  instances: WorkflowInstanceOptionDto[]
+  /** manifest `actions` 声明的动作目录；为空时编辑页允许手填动作 ID */
+  actions: WorkflowPluginActionDto[]
+}
+
+export interface WorkflowPageDto {
+  jobs: WorkflowJobDto[]
+  runs: WorkflowRunDto[]
+  plugins: WorkflowPluginOptionDto[]
+}
+
+export interface WorkflowSaveResultDto {
+  ok: boolean
+  jobId: number
+  message: string
+}
+
+export interface WorkflowRunResultDto {
+  ok: boolean
+  message: string
+}
+
 /** 方法名 → 参数 / 返回值。新增桥方法时先改这里，再改 Kotlin 侧。 */
 export interface BridgeMethods {
   'app.info': { params: undefined; result: AppInfoDto }
@@ -1154,6 +1374,31 @@ export interface BridgeMethods {
   'app.task.cancel': { params: { taskId: number }; result: { ok: boolean } }
   'settings.get': { params: { key: string }; result: string | null }
   'settings.set': { params: { key: string; value: string }; result: void }
+  /**
+   * 系统级后台音频（Android）：播放真源在原生 Media3 前台服务。
+   *
+   * 桌面壳没有这些方法，前端探测失败后回落到 `HTMLAudioElement`。
+   * `media.state` 事件以 `{status,positionMs,durationMs,title,artist,artworkUrl,error}`
+   * 的形式推给 Web，浮标与卡片只读同一份 store。
+   */
+  'media.native.available': { params: undefined; result: boolean }
+  'media.native.play': {
+    params: {
+      /** 原生侧按插件白名单复核地址，缺失会被拒绝 */
+      pluginId: string
+      url: string
+      title: string
+      artist?: string
+      artworkUrl?: string
+      startAtMs?: number
+      autoplay?: boolean
+    }
+    result: boolean
+  }
+  'media.native.pause': { params: undefined; result: boolean }
+  'media.native.resume': { params: undefined; result: boolean }
+  'media.native.stop': { params: undefined; result: boolean }
+  'media.native.seek': { params: { positionMs: number }; result: boolean }
   /** 多设备同步：读取配置与上次结果 */
   'sync.config.get': { params: undefined; result: SyncStatusDto }
   /** 多设备同步：写配置；password/cfToken 为空串表示清除 */
@@ -1258,6 +1503,20 @@ export interface BridgeMethods {
     params: { pluginId: string; instanceId?: string }
     result: SurfaceEnterResultDto
   }
+  /** 沉浸页地址配置（宿主统一）：读写用户填写的局域网地址与测速开关 */
+  'surface.config.get': {
+    params: { pluginId: string }
+    result: SurfaceConfigDto
+  }
+  'surface.config.set': {
+    params: { pluginId: string; urls: string[]; preferFastest: boolean }
+    result: SurfaceConfigDto
+  }
+  /** 立即探测全部候选地址（TCP 连接，不发送应用层请求） */
+  'surface.probe': {
+    params: { pluginId: string }
+    result: SurfaceProbeDto
+  }
   /** Android 常驻通知开关：由 Web 壳拦截处理，桌面不调用 */
   'app.statusNotification.set': {
     params: { enabled: boolean }
@@ -1310,6 +1569,43 @@ export interface BridgeMethods {
   'surface.skin.auth.revoke': {
     params: { pluginId: string; origin?: string }
     result: SkinAuthRevokeDto
+  }
+  /** 数据共享授权总览：当前插件的 provider 声明与 consumer 依赖 */
+  'plugin.dataset.auth.list': {
+    params: { pluginId: string }
+    result: DatasetAuthListDto
+  }
+  /** 用户确认后写入一条读取授权（绑定 provider 声明摘要与账号实例） */
+  'plugin.dataset.auth.grant': {
+    params: {
+      consumerPluginId: string
+      providerPluginId: string
+      providerInstanceId?: string
+      datasetKey: string
+      schemaVersion: number
+    }
+    result: DatasetAuthGrantResultDto
+  }
+  /** 撤销一条具体授权 */
+  'plugin.dataset.auth.revoke': {
+    params: {
+      consumerPluginId: string
+      providerPluginId: string
+      providerInstanceId?: string
+      datasetKey: string
+      schemaVersion: number
+    }
+    result: { revoked: number }
+  }
+  /** 撤销该插件作为 consumer / provider 的全部授权 */
+  'plugin.dataset.auth.revokeAll': {
+    params: { pluginId: string }
+    result: { asConsumer: number; asProvider: number }
+  }
+  /** 清空某个 provider 的单个数据集（不影响其他数据集/插件） */
+  'plugin.dataset.clear': {
+    params: { providerPluginId: string; datasetKey: string }
+    result: { cleared: number }
   }
   /** 代 iframe 发请求（M7）；pluginId 由宿主前端强制填写 */
   'http.fetch': {
@@ -1471,6 +1767,13 @@ export interface BridgeMethods {
    * 权限被拒时宿主抛错，错误信息以 PERMISSION_DENIED: 开头。
    */
   'barcode.scan': { params: { continuous?: boolean }; result: BarcodeScanResultDto }
+  /** 任务编排：列表 + 最近运行 + 可选插件 */
+  'workflow.page': { params: undefined; result: WorkflowPageDto }
+  'workflow.get': { params: { id: number }; result: WorkflowJobDto | null }
+  'workflow.save': { params: { job: WorkflowJobDto }; result: WorkflowSaveResultDto }
+  'workflow.delete': { params: { id: number }; result: boolean }
+  'workflow.enabled': { params: { id: number; enabled: boolean }; result: boolean }
+  'workflow.run': { params: { id: number }; result: WorkflowRunResultDto }
 }
 
 export type BridgeMethod = keyof BridgeMethods

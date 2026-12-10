@@ -12,10 +12,28 @@ CREATE TABLE `plugin_credential` (
     `updatedAt` INTEGER NOT NULL,
     -- 账号实例：同一个插件可以有多个账号各自持有凭据。默认账号为空串。
     `instanceId` TEXT NOT NULL DEFAULT '',
+    -- 1 = 密文（禁止跨设备同步）；0 = 非敏感配置，明文存储并允许同步。
+    -- 旧行必须按 1 处理：历史密文由本机密钥加密，搬走也解不开。
+    `secret` INTEGER NOT NULL DEFAULT 1,
     PRIMARY KEY(`pluginId`, `instanceId`, `slot`)
 );
 
 CREATE INDEX IF NOT EXISTS `index_plugin_credential_pluginId` ON `plugin_credential` (`pluginId`);
+
+-- 「需重登」提示。
+--
+-- 密文凭据不跨设备同步（换机解不开），但另一台设备应当知道
+-- 「这个插件的这个槽位需要重新登录」，而不是表现为从未配置。
+CREATE TABLE `plugin_credential_hint` (
+    `pluginId` TEXT NOT NULL,
+    `instanceId` TEXT NOT NULL DEFAULT '',
+    `slot` TEXT NOT NULL,
+    `updatedAt` INTEGER NOT NULL,
+    PRIMARY KEY(`pluginId`, `instanceId`, `slot`)
+);
+
+CREATE INDEX IF NOT EXISTS `index_plugin_credential_hint_pluginId`
+    ON `plugin_credential_hint` (`pluginId`);
 
 -- 插件上报的原始条目（「上次同步的快照」）。
 --
@@ -61,19 +79,206 @@ CREATE TABLE `plugin_metric_query` (
 CREATE INDEX IF NOT EXISTS `index_plugin_metric_query_pluginId_date`
     ON `plugin_metric_query` (`pluginId`, `instanceId`, `date`);
 
+-- ============ 数据集总线（ctx.dataset） ============
+--
+-- provider 发布、consumer 按 seq 游标读取（见 docs/tasks/feature_plugin_dataset_bus）。
+-- 内容寻址 upsert：同一 (provider, instance, key, recordId) 内容未变时不写库、不分配新 seq。
+-- 主键用组合键而非自增 id + 唯一索引：Rust 的结构提取只识别 CREATE TABLE/CREATE INDEX，
+-- 且用例约定「除 sync_uid 外不出现唯一索引」。
+CREATE TABLE `plugin_dataset` (
+    `providerPluginId` TEXT NOT NULL,
+    `providerInstanceId` TEXT NOT NULL DEFAULT '',
+    `datasetKey` TEXT NOT NULL,
+    `schemaVersion` INTEGER NOT NULL,
+    `seq` INTEGER NOT NULL,
+    `recordId` TEXT NOT NULL,
+    `timestamp` INTEGER NOT NULL,
+    `payload` TEXT NOT NULL,
+    `bytes` INTEGER NOT NULL,
+    `createdAt` INTEGER NOT NULL,
+    `updatedAt` INTEGER NOT NULL,
+    PRIMARY KEY (`providerPluginId`, `providerInstanceId`, `datasetKey`, `recordId`)
+);
+
+CREATE INDEX IF NOT EXISTS `index_plugin_dataset_seq`
+    ON `plugin_dataset` (`providerPluginId`, `providerInstanceId`, `datasetKey`, `seq`);
+
+CREATE TABLE `plugin_dataset_state` (
+    `providerPluginId` TEXT NOT NULL,
+    `providerInstanceId` TEXT NOT NULL DEFAULT '',
+    `datasetKey` TEXT NOT NULL,
+    `schemaVersion` INTEGER NOT NULL,
+    `cursor` TEXT NOT NULL DEFAULT '',
+    `lastSeq` INTEGER NOT NULL DEFAULT 0,
+    `updatedAt` INTEGER NOT NULL,
+    PRIMARY KEY (`providerPluginId`, `providerInstanceId`, `datasetKey`)
+);
+
+CREATE TABLE `plugin_dataset_grant` (
+    `consumerPluginId` TEXT NOT NULL,
+    `providerPluginId` TEXT NOT NULL,
+    `providerInstanceId` TEXT NOT NULL DEFAULT '',
+    `datasetKey` TEXT NOT NULL,
+    `schemaVersion` INTEGER NOT NULL,
+    `declarationDigest` TEXT NOT NULL,
+    `grantedAt` INTEGER NOT NULL,
+    PRIMARY KEY (`consumerPluginId`, `providerPluginId`, `providerInstanceId`, `datasetKey`, `schemaVersion`)
+);
+
+-- ============ 数据集查询 ============
+
+selectDatasetState:
+SELECT * FROM `plugin_dataset_state`
+WHERE `providerPluginId` = ? AND `providerInstanceId` = ? AND `datasetKey` = ?;
+
+upsertDatasetState:
+INSERT OR REPLACE INTO `plugin_dataset_state`(
+    `providerPluginId`, `providerInstanceId`, `datasetKey`, `schemaVersion`, `cursor`, `lastSeq`, `updatedAt`
+) VALUES (?, ?, ?, ?, ?, ?, ?);
+
+selectDatasetRecord:
+SELECT * FROM `plugin_dataset`
+WHERE `providerPluginId` = ? AND `providerInstanceId` = ? AND `datasetKey` = ? AND `recordId` = ?;
+
+insertDatasetRecord:
+INSERT OR REPLACE INTO `plugin_dataset`(
+    `providerPluginId`, `providerInstanceId`, `datasetKey`, `schemaVersion`, `seq`,
+    `recordId`, `timestamp`, `payload`, `bytes`, `createdAt`, `updatedAt`
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+-- 记录数、总字节与最早游标，用于配额判定与 gap 检测。
+-- MIN(seq) 在空集上是 NULL，调用方按「无记录」处理。
+selectDatasetStats:
+SELECT COUNT(*) AS `recordCount`,
+       COALESCE(SUM(`bytes`), 0) AS `totalBytes`,
+       MIN(`seq`) AS `earliestSeq`,
+       MAX(`seq`) AS `latestSeq`
+FROM `plugin_dataset`
+WHERE `providerPluginId` = ? AND `providerInstanceId` = ? AND `datasetKey` = ?;
+
+selectDatasetRecordsAfterSeq:
+SELECT * FROM `plugin_dataset`
+WHERE `providerPluginId` = ? AND `providerInstanceId` = ? AND `datasetKey` = ? AND `seq` > ?
+ORDER BY `seq` ASC LIMIT ?;
+
+-- 淘汰最旧的若干条。子查询按 seq 排序，不依赖组合主键的隐含顺序。
+deleteOldestDatasetRecords:
+DELETE FROM `plugin_dataset`
+WHERE `providerPluginId` = ? AND `providerInstanceId` = ? AND `datasetKey` = ?
+  AND `recordId` IN (
+      SELECT `recordId` FROM `plugin_dataset`
+      WHERE `providerPluginId` = ? AND `providerInstanceId` = ? AND `datasetKey` = ?
+      ORDER BY `seq` ASC LIMIT ?
+  );
+
+deleteDatasetRecords:
+DELETE FROM `plugin_dataset`
+WHERE `providerPluginId` = ? AND `providerInstanceId` = ? AND `datasetKey` = ?;
+
+-- 卸载/清数据级联：provider 卸下后其数据集与游标不应残留
+deleteDatasetByProvider:
+DELETE FROM `plugin_dataset` WHERE `providerPluginId` = ?;
+
+deleteDatasetStateByProvider:
+DELETE FROM `plugin_dataset_state` WHERE `providerPluginId` = ?;
+
+deleteDatasetByProviderInstance:
+DELETE FROM `plugin_dataset` WHERE `providerPluginId` = ? AND `providerInstanceId` = ?;
+
+deleteDatasetStateByProviderInstance:
+DELETE FROM `plugin_dataset_state` WHERE `providerPluginId` = ? AND `providerInstanceId` = ?;
+
+-- 清空某 provider 的单个数据集（跨全部账号实例），只影响这一份数据。
+deleteDatasetByProviderKey:
+DELETE FROM `plugin_dataset` WHERE `providerPluginId` = ? AND `datasetKey` = ?;
+
+deleteDatasetStateByProviderKey:
+DELETE FROM `plugin_dataset_state` WHERE `providerPluginId` = ? AND `datasetKey` = ?;
+
+-- 保留期淘汰：只删该数据集内 timestamp 早于截止时间的记录。
+countExpiredDatasetRecords:
+SELECT COUNT(*) FROM `plugin_dataset`
+WHERE `providerPluginId` = ? AND `providerInstanceId` = ? AND `datasetKey` = ? AND `timestamp` < ?;
+
+deleteExpiredDatasetRecords:
+DELETE FROM `plugin_dataset`
+WHERE `providerPluginId` = ? AND `providerInstanceId` = ? AND `datasetKey` = ? AND `timestamp` < ?;
+
+-- provider 有哪些账号实例发布过某数据集，用于 consumer 省略 instanceId 时消歧。
+-- 以 state 表为准：即使记录被清空，实例仍然存在。
+selectDatasetInstances:
+SELECT DISTINCT `providerInstanceId` FROM `plugin_dataset_state`
+WHERE `providerPluginId` = ? AND `datasetKey` = ?
+ORDER BY `providerInstanceId` ASC;
+
+-- ============ 数据集授权查询 ============
+
+selectDatasetGrant:
+SELECT * FROM `plugin_dataset_grant`
+WHERE `consumerPluginId` = ? AND `providerPluginId` = ? AND `providerInstanceId` = ?
+  AND `datasetKey` = ? AND `schemaVersion` = ?;
+
+selectDatasetGrantsByConsumer:
+SELECT * FROM `plugin_dataset_grant`
+WHERE `consumerPluginId` = ? ORDER BY `grantedAt` DESC;
+
+selectDatasetGrantsByProvider:
+SELECT * FROM `plugin_dataset_grant`
+WHERE `providerPluginId` = ? ORDER BY `grantedAt` DESC;
+
+upsertDatasetGrant:
+INSERT OR REPLACE INTO `plugin_dataset_grant`(
+    `consumerPluginId`, `providerPluginId`, `providerInstanceId`, `datasetKey`,
+    `schemaVersion`, `declarationDigest`, `grantedAt`
+) VALUES (?, ?, ?, ?, ?, ?, ?);
+
+deleteDatasetGrant:
+DELETE FROM `plugin_dataset_grant`
+WHERE `consumerPluginId` = ? AND `providerPluginId` = ? AND `providerInstanceId` = ?
+  AND `datasetKey` = ? AND `schemaVersion` = ?;
+
+deleteDatasetGrantsByConsumer:
+DELETE FROM `plugin_dataset_grant` WHERE `consumerPluginId` = ?;
+
+deleteDatasetGrantsByProvider:
+DELETE FROM `plugin_dataset_grant` WHERE `providerPluginId` = ?;
+
+deleteDatasetGrantsByProviderInstance:
+DELETE FROM `plugin_dataset_grant`
+WHERE `providerPluginId` = ? AND `providerInstanceId` = ?;
+
 -- ============ 凭据查询 ============
 
 selectCredential:
 SELECT `cipherText` FROM `plugin_credential`
 WHERE `pluginId` = ? AND `instanceId` = ? AND `slot` = ?;
 
+selectCredentialSecret:
+SELECT `secret` FROM `plugin_credential`
+WHERE `pluginId` = ? AND `instanceId` = ? AND `slot` = ?;
+
 selectCredentialSlots:
 SELECT `slot` FROM `plugin_credential`
 WHERE `pluginId` = ? AND `instanceId` = ? ORDER BY `slot` ASC;
 
+selectCredentialHints:
+SELECT `slot`, `updatedAt` FROM `plugin_credential_hint`
+WHERE `pluginId` = ? AND `instanceId` = ? ORDER BY `slot` ASC;
+
 insertCredential:
-INSERT OR REPLACE INTO `plugin_credential`(`pluginId`, `slot`, `cipherText`, `updatedAt`, `instanceId`)
-VALUES (?, ?, ?, ?, ?);
+INSERT OR REPLACE INTO `plugin_credential`(`pluginId`, `slot`, `cipherText`, `updatedAt`, `instanceId`, `secret`)
+VALUES (?, ?, ?, ?, ?, ?);
+
+-- 登录成功后清掉对应槽位的「需重登」提示
+deleteCredentialHint:
+DELETE FROM `plugin_credential_hint`
+WHERE `pluginId` = ? AND `instanceId` = ? AND `slot` = ?;
+
+deleteCredentialHintsByPlugin:
+DELETE FROM `plugin_credential_hint` WHERE `pluginId` = ?;
+
+deleteCredentialHintsByInstance:
+DELETE FROM `plugin_credential_hint` WHERE `pluginId` = ? AND `instanceId` = ?;
 
 -- 不限定实例：卸载时清空该插件全部账号
 deleteCredentialsByPlugin:

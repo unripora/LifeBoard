@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { bridge } from '../../bridge'
 import type { NativeStatusDto } from '../../bridge/types'
 import { Card } from '../Card'
+import { HintTip } from './HintTip'
 import { SubPage } from './SubPage'
 
 /**
@@ -56,18 +57,18 @@ export function SystemPanel({ onBack }: { onBack: () => void }) {
     <SubPage title="系统能力" onBack={onBack}>
       {data && !data.available && (
         <Card>
-          <div className="lb-settings-title">当前平台没有这些能力</div>
-          <p className="lb-hint">
-            通知权限、通知使用权、无障碍读屏与 LSPosed 只存在于 Android 端。
-            桌面端不需要授权，也没有对应开关。
-          </p>
+          <div className="lb-settings-block-head">
+            <div className="lb-section-heading">当前平台没有这些能力</div>
+            <HintTip text="通知权限、通知使用权、无障碍读屏与 LSPosed 只存在于 Android 端。桌面端不需要授权，也没有对应开关。" />
+          </div>
         </Card>
       )}
 
       {data?.available && (
         <Card>
-          <div className="lb-settings-title">
-            权限与采集状态
+          <div className="lb-settings-block-head">
+            <div className="lb-section-heading">权限与采集状态</div>
+            <HintTip text="这些开关都不在本应用里，点「去开启」会跳到系统对应页面。改动后回到本页会自动重新检测。" />
             <button
               className="lb-btn lb-btn-ghost lb-btn-mini lb-ml-2"
               onClick={() => void load()}
@@ -76,9 +77,6 @@ export function SystemPanel({ onBack }: { onBack: () => void }) {
               {loading ? '检测中…' : '重新检测'}
             </button>
           </div>
-          <p className="lb-hint">
-            这些开关都不在本应用里，点「去开启」会跳到系统对应页面。改动后回到本页会自动重新检测。
-          </p>
           {data.items.map((item) => (
             <div className="lb-healthrow" key={item.key}>
               <div className="lb-healthrow-main">

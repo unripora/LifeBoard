@@ -6,7 +6,6 @@ import com.lifeboard.app.rust.RustCoreRuntime
 import com.lifeboard.server.collect.DailyAggregateWorker
 import com.lifeboard.server.log.AndroidAppLogger
 import com.lifeboard.server.platform.AndroidPlatformDependencies
-import com.lifeboard.server.platform.AndroidSettingsStore
 import com.lifeboard.shared.log.AppLogger
 import com.lifeboard.server.mihealth.MiHealthMigration
 import com.lifeboard.server.plugin.PluginManager
@@ -37,20 +36,20 @@ class LifeBoardApp : Application() {
         AndroidAppLogger.init(this)
         AppLogger.info("应用启动，版本 ${versionText()}")
 
-        // Rust 核心（Phase 8.6）：由进程级入口拉起，默认启用。
+        // Rust 核心（Phase 8.6）：由进程级入口拉起，唯一业务实现。
         // WorkManager 会在没有 Activity 的情况下单独拉起进程，若只在 Activity 启动核心，
         // 后台任务与界面就会各用一套数据入口；放这里保证同一进程只有一个核心。
-        // 先读设置再装配依赖：显式 `ui_core=kotlin` 时不构造 Rust 核心。
-        val settings = runCatching { AndroidSettingsStore(this) }.getOrNull()
-        if (settings != null && UiCorePreference.isRust(settings)) {
-            appScope.launch {
-                runCatching {
-                    RustCoreRuntime.ensureStarted(
-                        this@LifeBoardApp,
-                        AndroidPlatformDependencies.forProcess(this@LifeBoardApp),
-                    )
-                }.onFailure { AppLogger.error("启动 Rust 核心失败", it) }
-            }
+        //
+        // 不再提供 `ui_core=kotlin` 回退：核心加载失败就直接让桥调用报错，
+        // 原因留在日志里，用户修好环境再启动。保留第二套 Kotlin 业务实现只会
+        // 让同一功能有两种行为，长期维护成本远高于一次明确的启动失败。
+        appScope.launch {
+            runCatching {
+                RustCoreRuntime.ensureStarted(
+                    this@LifeBoardApp,
+                    AndroidPlatformDependencies.forProcess(this@LifeBoardApp),
+                )
+            }.onFailure { AppLogger.error("启动 Rust 核心失败", it) }
         }
 
         // SupervisorJob：一个初始化失败不该把其余的也一起取消

@@ -20,6 +20,7 @@ pub mod plugin_node;
 pub mod plugin_page;
 pub mod plugin_runtime;
 pub mod plugin_skin_auth;
+pub mod plugin_task;
 pub mod remind;
 pub mod rule;
 pub mod rule_dto;
@@ -28,19 +29,21 @@ pub mod rule_store;
 pub mod schedule;
 pub mod settings;
 pub mod source;
+pub mod surface_config;
 pub mod sync;
 pub mod system_usage;
 pub mod task;
 pub mod task_dto;
 pub mod task_store;
 pub mod trend;
+pub mod workflow;
 
 use crate::db::Db;
 use crate::platform::plugin::{
     FilePicker, PluginDetailStore, PluginHost, PluginInvoker, PluginSessions, PluginWeb,
     PluginWidgets,
 };
-use crate::platform::{CaptureBackend, CollectionBackend, SettingsStore};
+use crate::platform::{CaptureBackend, CollectionBackend, Notifier, SettingsStore};
 use crate::proxy::ProxyService;
 use crate::services::app::AppInfo;
 use crate::services::plugin::PluginPageState;
@@ -62,6 +65,7 @@ pub struct AppServices {
     plugin_widgets: Option<Arc<dyn PluginWidgets>>,
     plugin_sessions: Option<Arc<dyn PluginSessions>>,
     plugin_state: Arc<Mutex<PluginPageState>>,
+    notifier: Option<Arc<dyn Notifier>>,
 }
 
 impl AppServices {
@@ -81,6 +85,7 @@ impl AppServices {
             plugin_widgets: None,
             plugin_sessions: None,
             plugin_state: Arc::new(Mutex::new(PluginPageState::default())),
+            notifier: None,
         }
     }
 
@@ -136,6 +141,12 @@ impl AppServices {
         &self.app_info
     }
 
+    /// 装配系统通知；未装配时任务编排不发送开始/结束提醒。
+    pub fn with_notifier(mut self, notifier: Arc<dyn Notifier>) -> Self {
+        self.notifier = Some(notifier);
+        self
+    }
+
     pub fn plugin_host_arc(&self) -> Option<Arc<dyn PluginHost>> {
         self.plugin_host.clone()
     }
@@ -166,6 +177,10 @@ impl AppServices {
 
     pub fn plugin_state_arc(&self) -> Arc<Mutex<PluginPageState>> {
         self.plugin_state.clone()
+    }
+
+    pub fn notifier_arc(&self) -> Option<Arc<dyn Notifier>> {
+        self.notifier.clone()
     }
 
     /// 装配插件代理；未装配时代理方法返回与 Kotlin 一致的安全默认值。

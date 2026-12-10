@@ -13,6 +13,7 @@ export const ICON_NAMES = [
   'remind',
   'notice',
   'plugin',
+  'display',
   'debug',
   'settings',
   'book',
@@ -55,6 +56,7 @@ export const ICON_GLYPHS: Record<IconName, IconGlyph> = {
   remind: { d: 'M6 16h12l-1.5-2V9a4.5 4.5 0 0 0-9 0v5L6 16zM10 19a2 2 0 0 0 4 0' },
   notice: { d: 'M4 10v4h3l7 4V6l-7 4H4zM18 9a4 4 0 0 1 0 6' },
   plugin: { d: 'M9 3v4M15 3v4M7 7h10v5a5 5 0 0 1-5 5v4M12 17v4' },
+  display: { d: 'M3 5h18v11H3zM8 20h8M12 16v4' },
   debug: { d: 'M9 4l-2 2M15 4l2 2M5 11h14M6 15a6 6 0 0 0 12 0V9a6 6 0 0 0-12 0v6z' },
   settings: {
     d:

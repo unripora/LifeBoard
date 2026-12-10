@@ -31,6 +31,8 @@ struct TaskEntry {
     id: i64,
     title: String,
     detail: String,
+    /// 任务归属的插件（插件任务才有）；生命周期操作据此拒绝卸载/停用。
+    owner: Option<String>,
     started_at: i64,
     finished_at: Option<i64>,
     running: bool,
@@ -54,12 +56,21 @@ impl TaskRegistry {
 
     /// 登记一个正在跑的任务。调用方必须在结束时调用 [`Self::finish`]。
     pub fn start(&self, title: &str, detail: &str) -> TaskHandle {
+        self.start_with_owner(None, title, detail)
+    }
+
+    /// 同上，额外记录任务归属的插件。
+    ///
+    /// 插件任务由端侧驱动（Android 在 Kotlin 里跑 `taskStep`），只登记在这张表里；
+    /// 生命周期操作要判断「这个插件是否还在干活」，只能查 owner。
+    pub fn start_with_owner(&self, owner: Option<&str>, title: &str, detail: &str) -> TaskHandle {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let cancel = Arc::new(AtomicBool::new(false));
         let entry = TaskEntry {
             id,
             title: title.to_string(),
             detail: detail.to_string(),
+            owner: owner.map(|value| value.to_string()),
             started_at: Utc::now().timestamp_millis(),
             finished_at: None,
             running: true,
@@ -71,6 +82,13 @@ impl TaskRegistry {
         trim(&mut tasks);
         drop(tasks);
         TaskHandle { id, cancel }
+    }
+
+    /// 该插件是否有进行中的任务。
+    pub fn is_owner_running(&self, owner: &str) -> bool {
+        self.lock()
+            .iter()
+            .any(|task| task.running && task.owner.as_deref() == Some(owner))
     }
 
     /// 更新进行中任务的一句话进度（任务弹窗里展示）。
@@ -93,6 +111,15 @@ impl TaskRegistry {
             }
         }
         trim(&mut tasks);
+    }
+
+    /// 任务是否已被请求取消（Kotlin 驱动用它轮询批次边界）。
+    pub fn cancelled(&self, id: i64) -> bool {
+        self.lock()
+            .iter()
+            .find(|task| task.id == id)
+            .map(|task| task.cancel.load(Ordering::SeqCst))
+            .unwrap_or(false)
     }
 
     /// 请求取消：只置标志，由任务自己在下一个检查点退出。
@@ -177,6 +204,17 @@ mod tests {
     }
 
     #[test]
+    fn 归属插件的任务结束前一直算运行中() {
+        let registry = TaskRegistry::new();
+        let handle = registry.start_with_owner(Some("com.demo"), "同步账单", "准备中");
+        assert!(registry.is_owner_running("com.demo"));
+        assert!(!registry.is_owner_running("com.other"));
+
+        registry.finish(handle.id, Some("完成"), None);
+        assert!(!registry.is_owner_running("com.demo"));
+    }
+
+    #[test]
     fn 启动与进度与结束() {
         let registry = TaskRegistry::new();
         let handle = registry.start("回补历史数据", "准备中");
@@ -204,6 +242,16 @@ mod tests {
 
         registry.finish(handle.id, None, None);
         assert!(!registry.cancel(handle.id));
+    }
+
+    #[test]
+    fn 取消后可读取取消标志() {
+        let registry = TaskRegistry::new();
+        let handle = registry.start("任务", "");
+        assert!(!registry.cancelled(handle.id));
+        assert!(registry.cancel(handle.id));
+        assert!(registry.cancelled(handle.id));
+        assert!(!registry.cancelled(999), "未知任务不应报已取消");
     }
 
     #[test]

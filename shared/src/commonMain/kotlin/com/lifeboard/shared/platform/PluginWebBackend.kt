@@ -60,6 +60,10 @@ data class PluginWebPage(
     val packageFingerprint: String? = null,
     /** skin 声明摘要（M3 起使用） */
     val skinDeclarationDigest: String? = null,
+    /** manifest `surface.effects` 的 JSON 文本（M8）；未声明为 null */
+    val surfaceEffects: String? = null,
+    /** manifest `surface.chrome` 的 JSON 文本（M8）；未声明为 null */
+    val surfaceChrome: String? = null,
 )
 
 /** iframe 转上来的请求；字段与 `http.fetch` 参数一一对应 */

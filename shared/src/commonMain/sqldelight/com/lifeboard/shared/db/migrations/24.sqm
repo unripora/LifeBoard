@@ -1,0 +1,15 @@
+-- v24 → v25：凭据区分密文/非密文，并支持跨设备「需重登」提示。
+--
+-- 旧行一律按 secret = 1 处理：历史密文由本机密钥加密，搬到另一台设备也解不开。
+ALTER TABLE `plugin_credential` ADD COLUMN `secret` INTEGER NOT NULL DEFAULT 1;
+
+CREATE TABLE `plugin_credential_hint` (
+    `pluginId` TEXT NOT NULL,
+    `instanceId` TEXT NOT NULL DEFAULT '',
+    `slot` TEXT NOT NULL,
+    `updatedAt` INTEGER NOT NULL,
+    PRIMARY KEY(`pluginId`, `instanceId`, `slot`)
+);
+
+CREATE INDEX IF NOT EXISTS `index_plugin_credential_hint_pluginId`
+    ON `plugin_credential_hint` (`pluginId`);

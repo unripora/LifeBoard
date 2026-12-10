@@ -23,8 +23,13 @@
 //! | [`runtime`] | 把上述能力装配成可调用的插件实例 |
 
 pub mod ctx;
+pub mod dataset;
+pub mod dataset_store;
 pub mod engine;
 pub mod lifecycle;
 pub mod metric;
 pub mod package;
 pub mod runtime;
+
+#[cfg(test)]
+mod dataset_bus_tests;

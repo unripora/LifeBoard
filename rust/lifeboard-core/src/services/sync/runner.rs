@@ -52,6 +52,7 @@ pub fn run_sync(
 
     let devices_url = join_url(root, "devices.json");
     let (devices, etag) = read_device_list(transport, &devices_url)?;
+    let scopes = super::scopes::read(settings);
 
     let mut remotes = Vec::new();
     for other in devices
@@ -61,8 +62,10 @@ pub fn run_sync(
     {
         let url = join_url(root, &format!("devices/{other}.json.gz"));
         if let Some(object) = transport.get(&url).map_err(SyncError::from)? {
-            let snapshot = decode_snapshot(&object.bytes)?;
+            let mut snapshot = decode_snapshot(&object.bytes)?;
             super::snapshot::validate_snapshot(&snapshot)?;
+            // D7：本机未启用的范围直接忽略，既不合并不落地，也不当成删除
+            strip_out_of_scope(&mut snapshot, scopes);
             remotes.push(snapshot);
         }
     }
@@ -218,5 +221,38 @@ fn empty_like(local: &SyncSnapshot) -> SyncSnapshot {
         exported_at: 0,
         tables: SyncTables::default(),
         settings: Default::default(),
+    }
+}
+
+/// 把本机未启用范围的表清空。
+///
+/// 快照缺表 **不等于删除**：清空后合并结果里这几张表为空，落地时不会 upsert，
+/// 也就不会碰到本机已有数据；同理也不会把「关闭范围」传播成对端的删除。
+fn strip_out_of_scope(snapshot: &mut SyncSnapshot, scopes: super::SyncScopes) {
+    if !scopes.core {
+        let tables = &mut snapshot.tables;
+        tables.task.clear();
+        tables.capture_rule.clear();
+        tables.custom_source.clear();
+        tables.daily_record.clear();
+        tables.metric.clear();
+        tables.metric_meta.clear();
+        tables.dashboard_tab.clear();
+        tables.dashboard_card.clear();
+        tables.workflow_job.clear();
+        tables.sync_tombstone.clear();
+        snapshot.settings.clear();
+    }
+    if !scopes.plugin_config {
+        snapshot.tables.plugin_instance.clear();
+        snapshot.tables.plugin_credential.clear();
+        snapshot.tables.plugin_credential_hint.clear();
+    }
+    if !scopes.plugin_data {
+        snapshot.tables.plugin_raw_record.clear();
+        snapshot.tables.plugin_metric_query.clear();
+    }
+    if !scopes.plugin_datasets {
+        snapshot.tables.plugin_dataset.clear();
     }
 }

@@ -115,6 +115,10 @@ actual class PluginJsonObject actual constructor() {
         map[key] = JsonPrimitive(value)
     }
 
+    actual fun put(key: String, value: Long) {
+        map[key] = JsonPrimitive(value)
+    }
+
     actual fun put(key: String, value: Boolean) {
         map[key] = JsonPrimitive(value)
     }
@@ -247,6 +251,10 @@ actual class PluginJsonArray actual constructor() {
     }
 
     actual fun put(value: Double) {
+        list.add(JsonPrimitive(value))
+    }
+
+    actual fun put(value: Long) {
         list.add(JsonPrimitive(value))
     }
 

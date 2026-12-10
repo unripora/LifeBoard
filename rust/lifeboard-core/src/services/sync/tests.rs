@@ -379,6 +379,287 @@ fn 网格布局随备份写入并在目标设备还原() {
     cleanup(&path_b);
 }
 
+#[test]
+fn 沉浸页地址配置随同步并重建索引() {
+    #[derive(Default)]
+    struct MemorySettings(std::sync::Mutex<BTreeMap<String, String>>);
+    impl crate::platform::SettingsStore for MemorySettings {
+        fn contains(&self, key: &str) -> bool { self.0.lock().unwrap().contains_key(key) }
+        fn get(&self, key: &str) -> String { self.0.lock().unwrap().get(key).cloned().unwrap_or_default() }
+        fn put(&self, key: &str, value: &str) {
+            self.0.lock().unwrap().insert(key.to_owned(), value.to_owned());
+        }
+    }
+
+    use crate::platform::SettingsStore;
+    let (path_a, a) = temp_db("surface-config-a");
+    let (path_b, b) = temp_db("surface-config-b");
+    let settings_a = MemorySettings::default();
+    // 走真实保存路径，确保索引由 save 维护
+    crate::services::surface_config::save(
+        Some(&settings_a),
+        "com.demo",
+        &["http://192.168.1.8:8080".to_string()],
+        true,
+    )
+    .unwrap();
+    let settings_b = MemorySettings::default();
+
+    let bytes = export_local(&a, "a", Some(&settings_a)).unwrap();
+    import_local(&b, &bytes, Some(&settings_b)).unwrap();
+
+    let restored = crate::services::surface_config::load(Some(&settings_b), "com.demo")
+        .expect("地址配置应随同步到达");
+    assert_eq!(restored.urls, vec!["http://192.168.1.8:8080".to_string()]);
+    assert!(restored.prefer_fastest);
+    assert_eq!(
+        crate::services::surface_config::indexed(&settings_b),
+        vec!["com.demo".to_string()],
+        "索引应随同步重建，保证再次导出不漏条目"
+    );
+
+    drop((a, b));
+    cleanup(&path_a);
+    cleanup(&path_b);
+}
+
+/// 进程内假设置：验证范围开关与设置段行为。
+#[derive(Default)]
+pub(super) struct ScopeSettings(pub std::sync::Mutex<BTreeMap<String, String>>);
+
+impl ScopeSettings {
+    pub(super) fn with_scopes(scopes: &str) -> Self {
+        let settings = Self::default();
+        settings.0.lock().unwrap().insert("sync.scopes".into(), scopes.into());
+        settings
+    }
+}
+
+impl crate::platform::SettingsStore for ScopeSettings {
+    fn contains(&self, key: &str) -> bool {
+        self.0.lock().unwrap().contains_key(key)
+    }
+    fn get(&self, key: &str) -> String {
+        self.0.lock().unwrap().get(key).cloned().unwrap_or_default()
+    }
+    fn put(&self, key: &str, value: &str) {
+        self.0.lock().unwrap().insert(key.to_owned(), value.to_owned());
+    }
+}
+
+fn insert_credential(db: &Db, slot: &str, text: &str, secret: bool) {
+    db.with_writer(|conn| {
+        conn.execute(
+            "INSERT OR REPLACE INTO plugin_credential\
+                 (pluginId, instanceId, slot, cipherText, updatedAt, secret) \
+             VALUES ('com.p', '', ?, ?, 1000, ?)",
+            rusqlite::params![slot, text, i64::from(secret)],
+        )
+        .map_err(|error| error.to_string())?;
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn 默认范围不导出插件表() {
+    let (path, db) = temp_db("scope-default");
+    insert_credential(&db, "account", "alice", false);
+    db.with_writer(|conn| {
+        conn.execute(
+            "INSERT INTO plugin_raw_record\
+                 (pluginId, instanceId, date, metricKey, timestamp, value, detail, seq) \
+             VALUES ('com.p', '', '2026-12-10', 'steps', 1, 100, '{}', 1)",
+            [],
+        )
+        .map_err(|error| error.to_string())?;
+        Ok(())
+    })
+    .unwrap();
+
+    let snapshot = export_snapshot(&db, "dev-a", None).unwrap();
+    assert!(snapshot.tables.plugin_credential.is_empty());
+    assert!(snapshot.tables.plugin_raw_record.is_empty());
+    assert!(snapshot.tables.plugin_dataset.is_empty());
+    drop(db);
+    cleanup(&path);
+}
+
+#[test]
+fn 开启插件配置范围只同步非密凭据并生成重登提示() {
+    let (path_a, a) = temp_db("scope-config-a");
+    insert_credential(&a, "account", "alice", false);
+    insert_credential(&a, "token", "cipher-blob", true);
+    let settings_a = ScopeSettings::with_scopes("core,pluginConfig");
+
+    let snapshot = export_snapshot(&a, "dev-a", Some(&settings_a)).unwrap();
+    assert_eq!(snapshot.tables.plugin_credential.len(), 1);
+    assert_eq!(snapshot.tables.plugin_credential[0]["slot"], "account");
+    assert_eq!(snapshot.tables.plugin_credential[0]["cipherText"], "alice");
+    assert_eq!(snapshot.tables.plugin_credential_hint.len(), 1);
+    assert_eq!(snapshot.tables.plugin_credential_hint[0]["slot"], "token");
+
+    let (path_b, b) = temp_db("scope-config-b");
+    apply_snapshot(&b, &snapshot).unwrap();
+    let (secret, text) = b
+        .with_writer(|conn| {
+            let row: (i64, String) = conn
+                .query_row(
+                    "SELECT secret, cipherText FROM plugin_credential \
+                     WHERE pluginId = 'com.p' AND slot = 'account'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(|error| error.to_string())?;
+            Ok(row)
+        })
+        .unwrap();
+    assert_eq!(secret, 0);
+    assert_eq!(text, "alice");
+    assert_eq!(
+        count(&b, "SELECT COUNT(*) FROM plugin_credential_hint"),
+        1,
+        "密文槽位应变成「需重登」提示"
+    );
+
+    drop((a, b));
+    cleanup(&path_a);
+    cleanup(&path_b);
+}
+
+#[test]
+fn 原始条目按业务键往返且重复落地不翻倍() {
+    let (path_a, a) = temp_db("scope-data-a");
+    a.with_writer(|conn| {
+        conn.execute(
+            "INSERT INTO plugin_raw_record\
+                 (pluginId, instanceId, date, metricKey, timestamp, value, detail, seq) \
+             VALUES ('com.p', '', '2026-12-10', 'steps', 1, 100, '{}', 1)",
+            [],
+        )
+        .map_err(|error| error.to_string())?;
+        Ok(())
+    })
+    .unwrap();
+    let settings = ScopeSettings::with_scopes("core,pluginData");
+    let snapshot = export_snapshot(&a, "dev-a", Some(&settings)).unwrap();
+    assert_eq!(snapshot.tables.plugin_raw_record.len(), 1);
+    assert!(snapshot.tables.plugin_raw_record[0].get("id").is_none(), "自增 id 不应跨端");
+
+    let (path_b, b) = temp_db("scope-data-b");
+    apply_snapshot(&b, &snapshot).unwrap();
+    apply_snapshot(&b, &snapshot).unwrap();
+    assert_eq!(count(&b, "SELECT COUNT(*) FROM plugin_raw_record"), 1);
+
+    drop((a, b));
+    cleanup(&path_a);
+    cleanup(&path_b);
+}
+
+#[test]
+fn 数据集镜像导入续号且内容未变不重复推进() {
+    let (path_a, a) = temp_db("scope-dataset-a");
+    a.with_writer(|conn| {
+        conn.execute(
+            "INSERT INTO plugin_dataset\
+                 (providerPluginId, providerInstanceId, datasetKey, schemaVersion, seq, \
+                  recordId, timestamp, payload, bytes, createdAt, updatedAt) \
+             VALUES ('com.p', '', 'bills', 1, 7, 'r1', 1000, '{\"v\":1}', 7, 100, 100)",
+            [],
+        )
+        .map_err(|error| error.to_string())?;
+        conn.execute(
+            "INSERT INTO plugin_dataset_state\
+                 (providerPluginId, providerInstanceId, datasetKey, schemaVersion, cursor, lastSeq, updatedAt) \
+             VALUES ('com.p', '', 'bills', 1, '', 7, 100)",
+            [],
+        )
+        .map_err(|error| error.to_string())?;
+        Ok(())
+    })
+    .unwrap();
+    let settings = ScopeSettings::with_scopes("core,pluginDatasets");
+    let snapshot = export_snapshot(&a, "dev-a", Some(&settings)).unwrap();
+    assert_eq!(snapshot.tables.plugin_dataset.len(), 1);
+    assert!(snapshot.tables.plugin_dataset[0].get("seq").is_none(), "seq 是本机语义");
+
+    let (path_b, b) = temp_db("scope-dataset-b");
+    apply_snapshot(&b, &snapshot).unwrap();
+    let seq = b
+        .with_writer(|conn| {
+            conn.query_row("SELECT seq FROM plugin_dataset", [], |row| row.get::<_, i64>(0))
+                .map_err(|error| error.to_string())
+        })
+        .unwrap();
+    assert_eq!(seq, 1, "导入应在本地 lastSeq 之后重新编号");
+
+    apply_snapshot(&b, &snapshot).unwrap();
+    assert_eq!(count(&b, "SELECT COUNT(*) FROM plugin_dataset"), 1, "内容未变不应重复");
+    assert_eq!(
+        b.with_writer(|conn| {
+            conn.query_row(
+                "SELECT lastSeq FROM plugin_dataset_state",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(|error| error.to_string())
+        })
+        .unwrap(),
+        1,
+        "consumer 游标无需改动即可读到新记录"
+    );
+
+    drop((a, b));
+    cleanup(&path_a);
+    cleanup(&path_b);
+}
+
+#[test]
+fn 恢复备份只清空已启用范围的表() {
+    let (path_src, src) = temp_db("scope-restore-src");
+    let (path_dst, dst) = temp_db("scope-restore-dst");
+    insert_task(&src, "备份里的任务", 1000);
+    dst.with_writer(|conn| {
+        conn.execute(
+            "INSERT INTO plugin_raw_record\
+                 (pluginId, instanceId, date, metricKey, timestamp, value, detail, seq) \
+             VALUES ('com.p', '', '2026-12-10', 'steps', 1, 100, '{}', 1)",
+            [],
+        )
+        .map_err(|error| error.to_string())?;
+        Ok(())
+    })
+    .unwrap();
+
+    let snapshot = export_snapshot(&src, "dev-a", None).unwrap();
+    replace_snapshot(&dst, &snapshot, SyncScopes::default()).unwrap();
+    assert_eq!(
+        count(&dst, "SELECT COUNT(*) FROM plugin_raw_record"),
+        1,
+        "未启用插件数据范围时，恢复核心数据不能清掉采集数据"
+    );
+    assert_eq!(count(&dst, "SELECT COUNT(*) FROM task"), 1);
+
+    replace_snapshot(
+        &dst,
+        &snapshot,
+        SyncScopes {
+            plugin_data: true,
+            ..SyncScopes::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        count(&dst, "SELECT COUNT(*) FROM plugin_raw_record"),
+        0,
+        "启用插件数据范围后，恢复应按范围清空"
+    );
+
+    drop((src, dst));
+    cleanup(&path_src);
+    cleanup(&path_dst);
+}
+
 /// 进程内假传输：验证编排流程，不涉及真实网络。
 #[derive(Default)]
 struct FakeTransport {

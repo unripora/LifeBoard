@@ -48,6 +48,18 @@ object HostCapabilities {
     /** 历史指标时间桶聚合查询（`ctx.metricSeries`） */
     const val CTX_METRIC_SERIES = "ctx.metricSeries"
 
+    /** 插件数据集总线（`ctx.dataset`）：provider 发布 / consumer 读取 */
+    const val CTX_DATASET = "ctx.dataset"
+
+    /**
+     * 宿主驱动的后台任务（`ctx.task.run` + 插件导出 `taskStep`）。
+     *
+     * 桌面 Rust 与 Android（Kotlin 驱动 + Rust 任务表）均已实现；
+     * 核心不可用时没有任务表，调用会如实报错。
+     * 真机取消/进度验收完成前**仍不列入 [ALL]**。
+     */
+    const val CTX_TASK = "ctx.task"
+
     /**
      * 当前已实现、可供 `requires` 匹配的能力。**只列已验证可用项**
      *
@@ -64,6 +76,7 @@ object HostCapabilities {
         CTX_NOTIFY,
         CTX_LIVE,
         CTX_METRIC_SERIES,
+        CTX_DATASET,
     )
 
     /**

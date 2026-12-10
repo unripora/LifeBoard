@@ -88,6 +88,14 @@ class JsPluginContextBridge(
      * 用户扫到了也不会入库。null 表示运行时还没接上（只有单测会这样）。
      */
     private val hostAsyncRunner: ((suspend () -> String) -> String)? = null,
+    /**
+     * 宿主驱动任务（`ctx.task.run`）。
+     *
+     * 与通知/扫码同样用提供器：桥接在加载期构造，任务驱动依赖
+     * `JsSourcePlugin`，它要等运行时启动后才存在。返回 null 表示这一端
+     * 不支持后台任务，`ctx.task.run` 如实报错，插件回退到详情页进度环。
+     */
+    private val taskRuntimeProvider: (() -> PluginTaskRuntime?)? = null,
 ) : HostFunctionDispatcher {
 
     private val pluginContext: PluginContext get() = contextProvider()
@@ -150,6 +158,8 @@ class JsPluginContextBridge(
                 "ctx.report" -> report(args)
                 "ctx.notify" -> notify(args)
                 "ctx.barcode.scan" -> scanBarcode(args.optBoolean(0, false))
+                "ctx.task.run" -> taskRun(args)
+                "ctx.task.status" -> taskStatus(args)
                 "ctx.log.d", "ctx.log.i", "ctx.log.w", "ctx.log.e" ->
                     log(name.substringAfterLast('.'), args.stringOrNull(0), args.stringOrNull(1))
                 "ctx.pluginId" -> PluginJson.quote(pluginId)
@@ -229,9 +239,33 @@ class JsPluginContextBridge(
     private fun fileWrite(path: String?, text: String?): String {
         val file = safeFile(path)
             ?: return HostFunctionDispatcher.error("files.write 需要合法的相对路径")
-        file.parentFile?.mkdirs()
-        file.writeText(text.orEmpty())
+        writeAtomically(file, text.orEmpty().toByteArray(Charsets.UTF_8))
         return "null"
+    }
+
+    /**
+     * 原子写：先写同目录临时文件，再改名覆盖。
+     *
+     * 插件把 `ctx.files` 当状态文件用（同步游标、草稿）。直接截断写，
+     * 进程在写入中途被杀就会留下半截 JSON，下次启动只能按「状态损坏」重置，
+     * 等于丢单。临时文件 + `ATOMIC_MOVE` 保证读到的要么是完整旧值、
+     * 要么是完整新值；文件系统不支持原子移动时退回普通替换。
+     */
+    private fun writeAtomically(file: java.io.File, bytes: ByteArray) {
+        file.parentFile?.mkdirs()
+        val temp = java.io.File(file.parentFile, ".${file.name}.${System.nanoTime()}.tmp")
+        try {
+            temp.writeBytes(bytes)
+            java.nio.file.Files.move(
+                temp.toPath(),
+                file.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+            )
+        } catch (e: Exception) {
+            temp.delete()
+            file.writeBytes(bytes)
+        }
     }
 
     private fun fileList(): String {
@@ -276,8 +310,7 @@ class JsPluginContextBridge(
         } catch (e: IllegalArgumentException) {
             return HostFunctionDispatcher.error("files.writeBase64 的 base64 内容非法")
         }
-        file.parentFile?.mkdirs()
-        file.writeBytes(bytes)
+        writeAtomically(file, bytes)
         return "null"
     }
 
@@ -293,6 +326,51 @@ class JsPluginContextBridge(
         val target = java.io.File(root, path).canonicalFile
         val rootPath = root.path + java.io.File.separator
         return if (target.path == root.path || target.path.startsWith(rootPath)) target else null
+    }
+
+    // ---------- 宿主驱动任务 ----------
+
+    /** `ctx.task.run({ kind, title, total?, unit?, cursor?, budgetMs? })` */
+    private fun taskRun(args: PluginJsonArray): String {
+        val runtime = taskRuntimeProvider?.invoke()
+            ?: return HostFunctionDispatcher.error("当前端暂不支持插件后台任务，请在详情页分批执行")
+        val options = args.optJSONObject(0)
+            ?: return HostFunctionDispatcher.error("task.run 需要选项对象")
+        val kind = options.optString("kind").trim()
+        if (kind.isEmpty()) return HostFunctionDispatcher.error("task.run 需要 kind")
+        val title = options.optString("title").trim().ifEmpty { kind }
+        val total = if (options.has("total") && !options.isNull("total")) {
+            options.optLong("total", 0)
+        } else {
+            null
+        }
+        val request = PluginTaskRunOptions(
+            kind = kind,
+            title = title,
+            total = total,
+            unit = options.optString("unit"),
+            cursor = options.optString("cursor"),
+            budgetMs = options.optLong("budgetMs", 5_000).coerceIn(500, 30_000),
+        )
+        return try {
+            val id = runtime.start(pluginContext, request)
+            "{\"id\":$id}"
+        } catch (e: Exception) {
+            HostFunctionDispatcher.error(e.message ?: "启动任务失败")
+        }
+    }
+
+    /** `ctx.task.status(id)`；未登记返回 null */
+    private fun taskStatus(args: PluginJsonArray): String {
+        val runtime = taskRuntimeProvider?.invoke() ?: return "null"
+        val id = (args.opt(0) as? Number)?.toLong() ?: 0L
+        if (id <= 0L) return "null"
+        val snapshot = runtime.snapshot(id) ?: return "null"
+        val total = snapshot.total?.toString() ?: "null"
+        val message = snapshot.message?.let { PluginJson.quote(it) } ?: "null"
+        return "{\"id\":${snapshot.id},\"running\":${snapshot.running}," +
+            "\"done\":${snapshot.done},\"total\":$total,\"message\":$message," +
+            "\"failed\":${snapshot.failed},\"cancelled\":${snapshot.cancelled}}"
     }
 
     // ---------- 历史指标 ----------

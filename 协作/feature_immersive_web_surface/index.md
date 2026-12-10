@@ -3,7 +3,7 @@
 > **类型**：feature
 > **优先级**：P0（高，直接影响产品形态）
 > **负责人**：AreaSongWcc
-> **状态**：🟡 进行中（R1/I/P 完成，待批准执行）
+> **状态**：✅ 已结项（Surface/折叠书签/折叠后音频已完成；M3/M4 系统级后台音频转独立任务 [feature_media_background_audio](../../docs/tasks/feature_media_background_audio/index.md)）
 > **开始时间**：2026-12-01
 > **关联**：[feature_plugin_capabilities](../../docs/tasks/feature_plugin_capabilities/index.md)、[feature_js_plugin_engine](../../docs/tasks/feature_js_plugin_engine/index.md)
 
@@ -48,8 +48,8 @@ Web 前端（双端共用）       全屏页面、歌词/可视化、书签 UI
 
 | 维度 | 状态 | 详情 |
 |---|---|---|
-| 整体进度 | 🟡 20% | 调研/方案/计划完成，执行未开始 |
-| 当前阶段 | P 完成 | 等待批准进入 E |
+| 整体进度 | ✅ 已完成 | Surface、折叠书签、折叠后音频（宿主 Web 播放器）已完成；系统级后台音频已转独立任务 |
+| 当前阶段 | ✅ 已结项 | 按用户决定结束；M3/M4 由 [feature_media_background_audio](../../docs/tasks/feature_media_background_audio/index.md) 跟踪 |
 | 当前文档 | [P_plan.md](./P_plan.md) | 里程碑、门槛与 DoD |
 
 | 阶段 | 状态 | 文档 |
@@ -57,19 +57,19 @@ Web 前端（双端共用）       全屏页面、歌词/可视化、书签 UI
 | R1 调研 | ✅ | [R1_research.md](./R1_research.md) |
 | I 设计 | ✅ | [I_solutions.md](./I_solutions.md) |
 | P 规划 | ✅ | [P_plan.md](./P_plan.md) |
-| E 执行 | 🔵 | 待批准 |
-| R2 验收 | 🔵 | - |
+| E 执行 | ✅ | M0–M2 与折叠后音频已完成；M3/M4 已转独立任务 |
+| R2 验收 | ✅ | 按决定结项，缺口见关联任务 |
 
 ## 📋 子任务概览
 
 | ID | 任务 | 状态 | 优先级 | 说明 |
 |----|------|------|--------|------|
-| M0 | 契约与权限 | 🔵 | P0 | `permissions`、`surface.*`、`session.*`、`media.*` |
-| M1 | 全屏 Surface（双端） | 🔵 | P0 | 共享覆盖层 + 平台全屏/沉浸 |
-| M2 | 会话与书签（双端） | 🔵 | P0 | 折叠/恢复/停止、右侧书签、返回键 |
-| M3 | Android 后台音频 | 🔵 | P1 | Media3 + 前台服务 + 媒体会话 |
-| M4 | Windows 后台音频 | 🔵 | P1 | Rust 引擎 + 系统媒体键 + 托盘 |
-| M5 | 回归与验收 | 🔵 | P1 | 双端回归、内存口径、R2 |
+| M0 | 契约与权限 | ✅ | P0 | `permissions`、`surface.*`、`session.*`、`media.*`（已由 surface 扩展承接） |
+| M1 | 全屏 Surface（双端） | ✅ | P0 | 共享覆盖层 + 平台全屏/沉浸（Android + Windows 均实测） |
+| M2 | 会话与书签（双端） | ✅ | P0 | 折叠/恢复/停止、右侧书签、折叠后宿主音频 |
+| M3 | Android 后台音频 | 📦 移交 | P1 | 见 [feature_media_background_audio](../../docs/tasks/feature_media_background_audio/index.md) |
+| M4 | Windows 后台音频 | 📦 移交 | P1 | 见 [feature_media_background_audio](../../docs/tasks/feature_media_background_audio/index.md) |
+| M5 | 回归与验收 | ✅ | P1 | 双端回归已在 surface 扩展完成；系统级音频由新任务验收 |
 | M2.5 | 桌面独立窗口（可选） | 🔵 | P2 | 决策门：仅在内存/隔离不可接受时做 |
 
 ## 📝 关键决策

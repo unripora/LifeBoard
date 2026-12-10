@@ -68,6 +68,8 @@ class JsHttpBridge(
      * 保证「信任一张 CA」对插件是**一次生效、两种通道都生效**。
      */
     private val onCaTrusted: ((ByteArray) -> Unit)? = null,
+    /** 当前插件调用所属账号；默认空串表示升级前的默认账号。 */
+    private val instanceIdProvider: () -> String = { "" },
 ) : HostFunctionDispatcher {
 
     /** token → 已发出的请求，用于插件卸载时统一取消。 */
@@ -236,21 +238,10 @@ class JsHttpBridge(
             Thread(r, "js-http-retry").apply { isDaemon = true }
         }
 
-    /**
-     * 会话表：会话名 → 会话。
-     *
-     * 一个插件可以有多个会话（比如同时登着两个账号），键由插件自己命名。
-     * 会话的 cookie 互不可见——共用会让 A 站的登录态被带到 B 站，那是泄露。
-     */
-    private val sessions = ConcurrentHashMap<String, JsHttpSession>()
+    /** 按账号实例隔离会话名；显式返回给 JS 的仍是插件原始名称。 */
+    private val sessionRegistry = JsHttpSessionRegistry()
 
-    /**
-     * 每个会话派生一个挂了 CookieJar 的 OkHttpClient。
-     *
-     * 为什么不能共用一个 client：CookieJar 是 client 级别的，
-     * 共用就等于所有会话共享 cookie，隔离就没了。
-     * 用 `newBuilder()` 派生能复用连接池与线程池，不会每个会话开一套。
-     */
+    /** 会话级 client：键含实例作用域，CookieJar 不会跨账号复用。 */
     private val sessionClients = ConcurrentHashMap<String, OkHttpClient>()
 
     fun functionNames(): List<String> = JsHostFunctions.HTTP
@@ -333,39 +324,32 @@ class JsHttpBridge(
     // ---------- 会话 ----------
 
     /**
-     * 当前默认会话名。
+     * 默认会话由 [JsHttpSessionRegistry] 按账号实例维护。
      *
-     * 插件创建会话后，不带会话名的请求都落到它上面。
+     * 插件创建会话后，不带会话名的请求都落到该账号最近一次创建（且要求成为默认）
+     * 的会话上。规则与旧实现一致，区别只在作用域：同一插件的两个账号可以各自
+     * 拥有名为 `gateway` 的会话，Cookie、请求头和默认切换互不影响。
      *
-     * 这条规则很重要：早期实现里 `ctx.http.get/post` 一律走硬编码的
-     * `__default__`，而插件 `ctx.http.session('default')` 建的是名为
-     * `'default'` 的另一个会话——**种进去的 cookie 一次都用不上**。
-     * 表现是服务端全程看到一个没有身份伪装的客户端：请求参数都对、
-     * HTTP 200，但不认会话、不下发 Set-Cookie，最终卡在「缺少 ssecurity」。
+     * 早期实现里 `ctx.http.get/post` 一律走硬编码的 `__default__`，而插件
+     * `ctx.http.session('default')` 建的是另一个会话，种进去的 cookie 一次都用不上。
+     * 这条兼容规则必须保留。
      */
-    @Volatile
-    private var defaultSessionName: String = JsHttpSession.BUILT_IN_DEFAULT
-
     private fun createSession(name: String?, adoptAsDefault: Boolean): String {
-        val key = JsHttpSession.resolveName(name, null)
-        sessions.computeIfAbsent(key) { JsHttpSession(it) }
+        val ref = sessionRegistry.create(instanceIdProvider(), name, adoptAsDefault)
         // 提前把 client 建好：第一个请求就要用它，放在这里能提早暴露派生失败
-        clientFor(key)
-        // 后建的成为默认：插件通常只建一个会话，期望后续请求都走它。
-        // 但「临时会话」（比如免密换票时新建的那个）不该顶掉正在用的会话，
-        // 否则后续请求会莫名换到一个空会话上，表现为「刚登录完就掉线」。
-        if (adoptAsDefault) defaultSessionName = key
-        return PluginJson.quote(key)
+        clientFor(ref.key, ref.session)
+        // 返回插件自己的会话名；实例作用域只在宿主内部使用，不能让 JS 拿到双前缀。
+        return PluginJson.quote(ref.name)
     }
 
-    private fun sessionOf(name: String?): JsHttpSession {
-        val key = JsHttpSession.resolveName(name, defaultSessionName)
-        return sessions.computeIfAbsent(key) { JsHttpSession(it) }
-    }
+    private fun refOf(name: String?): JsHttpSessionRegistry.Ref =
+        sessionRegistry.resolve(instanceIdProvider(), name)
 
-    private fun clientFor(sessionName: String): OkHttpClient =
-        sessionClients.computeIfAbsent(sessionName) { key ->
-            val jar = sessions.getValue(key).jar
+    private fun sessionOf(name: String?): JsHttpSession = refOf(name).session
+
+    private fun clientFor(sessionKey: String, session: JsHttpSession): OkHttpClient =
+        sessionClients.computeIfAbsent(sessionKey) {
+            val jar = session.jar
             baseClient().newBuilder()
                 .cookieJar(
                     object : okhttp3.CookieJar {
@@ -516,8 +500,8 @@ class JsHttpBridge(
         options: PluginJsonObject?,
         sessionName: String?,
     ): String {
-        val sessionKey = JsHttpSession.resolveName(sessionName, defaultSessionName)
-        val session = sessionOf(sessionKey)
+        val ref = refOf(sessionName)
+        val session = ref.session
 
         val request = try {
             buildRequest(method, url, body, options, session)
@@ -546,7 +530,7 @@ class JsHttpBridge(
         // 显式 timeoutMs 是**整个宿主 HTTP 操作的总预算**：连接、TLS、重定向、
         // 重试与退避都从同一个截止时间里扣。旧实现只把它设成单次尝试的
         // connect/read/write 超时，重试一次就能把总耗时翻倍。
-        var effective = clientFor(sessionKey)
+        var effective = clientFor(ref.key, session)
         if (!follow) effective = effective.newBuilder().followRedirects(false).build()
         val explicitTimeoutMs = options?.optInt("timeoutMs", 0)
             ?.takeIf { it > 0 }
@@ -624,9 +608,13 @@ class JsHttpBridge(
             override fun onFailure(call: Call, e: IOException) {
                 // 结果只落地一次：超时/取消可能先把 token 摘掉，迟到的回调不再收尾
                 if (inflight.remove(token) == null) return
-                // 被主动取消（插件卸载、超时放弃）不算失败，也不再重试
+                // 被主动取消（插件卸载、超时放弃）不算失败，也不再重试。
+                // 但「自己的总预算到点」也会以取消的形式浮出（OkHttp 的 callTimeout 内部就是
+                // cancel），这种必须如实报超时：报「已取消」既误导用户，也会让插件把一次可重试
+                // 的超时当成卸载/放弃。
                 if (call.isCanceled()) {
-                    runtime.resolveAndDrain(token, error = "请求已取消")
+                    val expired = deadlineNanos != null && (remainingMillis(deadlineNanos) ?: 0) <= 0
+                    runtime.resolveAndDrain(token, error = if (expired) "请求超时" else "请求已取消")
                     return
                 }
                 lastErrorKind = classify(e)

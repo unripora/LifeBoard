@@ -129,6 +129,8 @@ let currentRequest: MediaRequest | null = null
  * 只有会话号一致才算「属于现在这首歌」。
  */
 let activeSession = 0
+/** 等待白名单的请求尚未创建媒体会话，仍须能被停止、切换或较新请求作废。 */
+let pendingStart: { pluginId: string } | null = null
 
 let audio: HTMLAudioElement | null = null
 let lastTimeUpdate = 0
@@ -145,6 +147,90 @@ let elementLive = false
 const ALLOW_TTL_MS = 5 * 60_000
 const allowCache = new Map<string, { entries: string[]; at: number }>()
 const allowPending = new Map<string, Promise<string[]>>()
+
+/**
+ * 是否由 Android 原生播放器（Media3）承载。
+ *
+ * `null` 表示还没探测过；桌面壳没有该方法，探测失败即回落 `HTMLAudioElement`。
+ * 一旦确定就缓存：同一进程内不会在两种真源之间来回切。
+ */
+let nativeSupported: boolean | null = null
+let nativeEventsBound = false
+
+/**
+ * 探测原生播放能力；可用时订阅 `media.state` 事件。
+ *
+ * Android 的播放真源在 Media3 前台服务里，Web 只发动作、收状态；
+ * 桌面端保持原有的 `HTMLAudioElement` 单例。
+ */
+async function nativeAvailable(): Promise<boolean> {
+  if (nativeSupported !== null) return nativeSupported
+  try {
+    await bridge.call('media.native.available', undefined)
+    nativeSupported = true
+    bindNativeEvents()
+  } catch {
+    nativeSupported = false
+    // 桌面壳没有原生播放器，但接入了系统媒体键（SMTC）
+    bindDesktopCommands()
+  }
+  return nativeSupported
+}
+
+function bindNativeEvents(): void {
+  if (nativeEventsBound) return
+  nativeEventsBound = true
+  bridge.on('media.state', (payload) => applyNativeState(payload))
+}
+
+/**
+ * 桌面端的系统媒体键：壳层把播放/暂停/停止转成 `media.command`，
+ * 这里作用到当前正在播放的插件会话上。播放真源仍是 `HTMLAudioElement`。
+ */
+let desktopCommandsBound = false
+
+function bindDesktopCommands(): void {
+  if (desktopCommandsBound) return
+  desktopCommandsBound = true
+  bridge.on('media.command', (payload) => {
+    const command = (payload as { command?: unknown } | null)?.command
+    const pluginId = useMedia.getState().pluginId
+    if (!pluginId) return
+    if (command === 'play') void resume(pluginId)
+    else if (command === 'pause') pause(pluginId, 'user')
+    else if (command === 'stop') stop(pluginId)
+  })
+}
+
+function numberField(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.round(value)) : null
+}
+
+/** 把原生状态镜像到同一份 store，浮标与卡片无需区分真源。 */
+function applyNativeState(raw: unknown): void {
+  const value = (raw ?? {}) as Record<string, unknown>
+  const state = useMedia.getState()
+  if (!state.pluginId) return
+  const status = typeof value.status === 'string' ? (value.status as MediaStatus) : 'idle'
+  if (status === 'idle') {
+    useMedia.setState({ ...EMPTY })
+    return
+  }
+  const positionMs = numberField(value.positionMs) ?? state.positionMs
+  const durationMs = numberField(value.durationMs)
+  const error = typeof value.error === 'string' && value.error ? value.error : null
+  useMedia.setState({
+    status,
+    positionMs,
+    durationMs: durationMs ?? state.durationMs,
+    error,
+    pausedBy: status === 'playing' ? null : state.pausedBy,
+  })
+  // 播完视为可重播：与 HTMLAudioElement 的 ended 行为保持一致
+  if (status === 'ended' && currentRequest) {
+    suspended.set(state.pluginId, { request: currentRequest, positionMs: 0, pausedBy: 'user' })
+  }
+}
 
 /** data: / blob: 的内联上限，超过就没必要塞进 audio */
 const MAX_INLINE_URL = 4 * 1024 * 1024
@@ -343,10 +429,14 @@ async function start(
   startAtMs = 0,
   autoplay = true,
 ): Promise<{ sessionId: string }> {
+  const requestTicket = { pluginId }
+  pendingStart = requestTicket
   const allow = await allowlistOf(pluginId)
+  if (pendingStart !== requestTicket) fail('MEDIA_NO_SESSION', '本次播放已取消')
+  pendingStart = null
   checkUrl(request.url, allow)
 
-  const element = ensureAudio()
+  const native = await nativeAvailable()
   const session = ++activeSession
   const sessionId = `m${session.toString(36)}${Date.now().toString(36)}`
 
@@ -370,6 +460,29 @@ async function start(
     pausedBy: autoplay ? null : 'user',
   })
 
+  if (native) {
+    // 播放真源在原生服务：Web 只发动作，后续状态由 media.state 事件镜像
+    try {
+      await bridge.call('media.native.play', {
+        // 原生侧要按插件白名单再复核一次地址，缺 pluginId 会被拒绝
+        pluginId,
+        url: request.url,
+        title: request.title,
+        artist: request.artist,
+        artworkUrl: request.artworkUrl,
+        startAtMs,
+        autoplay,
+      })
+    } catch (cause) {
+      if (session !== activeSession) return { sessionId }
+      const message = cause instanceof Error ? cause.message : String(cause)
+      useMedia.setState({ status: 'error', error: `播放失败：${message}`, pausedBy: null })
+      fail('MEDIA_LOAD_FAILED', message)
+    }
+    return { sessionId }
+  }
+
+  const element = ensureAudio()
   element.src = request.url
   elementLive = true
   if (startAtMs > 0) {
@@ -398,13 +511,20 @@ function suspendCurrent(by: MediaPauseReason): void {
   if (state.status !== 'playing' && state.status !== 'loading' && state.status !== 'paused') return
 
   const positionMs =
-    audio && Number.isFinite(audio.currentTime)
-      ? Math.round(audio.currentTime * 1000)
-      : state.positionMs
+    nativeSupported === true
+      ? state.positionMs
+      : audio && Number.isFinite(audio.currentTime)
+        ? Math.round(audio.currentTime * 1000)
+        : state.positionMs
 
   suspended.set(state.pluginId, { request: currentRequest, positionMs, pausedBy: by })
+  activeSession += 1
 
-  if (by === 'switch') {
+  if (nativeSupported === true) {
+    // 切换：真正停掉原生会话，避免旧流继续缓冲；用户暂停：保留会话以便瞬时恢复
+    const method = by === 'switch' ? 'media.native.stop' : 'media.native.pause'
+    void bridge.call(method, undefined).catch(() => undefined)
+  } else if (by === 'switch') {
     // 真换插件：释放 src，别让旧流在后台继续缓冲
     releaseElement()
   } else {
@@ -430,6 +550,7 @@ export async function play(pluginId: string, raw: unknown): Promise<{ sessionId:
 }
 
 export function pause(pluginId: string, by: MediaPauseReason = 'user'): void {
+  if (pendingStart?.pluginId === pluginId) pendingStart = null
   const state = useMedia.getState()
   if (state.pluginId !== pluginId) return
   if (state.status === 'idle' || state.status === 'error' || state.status === 'ended') return
@@ -440,16 +561,39 @@ export async function resume(pluginId: string): Promise<void> {
   const state = useMedia.getState()
   if (state.pluginId === pluginId) {
     if (state.status !== 'paused') return
+    if (nativeSupported === true) {
+      const snap = suspended.get(pluginId)
+      if (!snap || snap.pausedBy === 'user') {
+        try {
+          await bridge.call('media.native.resume', undefined)
+          suspended.delete(pluginId)
+          useMedia.setState({ status: 'playing', pausedBy: null })
+          return
+        } catch {
+          // 原生会话已不可用（服务被回收），按快照重新加载
+        }
+      }
+      if (snap) {
+        suspended.delete(pluginId)
+        await start(pluginId, snap.request, snap.positionMs, true)
+        return
+      }
+      useMedia.setState({ status: 'error', error: '播放失败' })
+      return
+    }
     const snap = suspended.get(pluginId)
     suspended.delete(pluginId)
     // 用户暂停保留着 src：直接续播，不重新加载（真实流媒体重新加载会有几秒空白）
     if (snap && audio && audio.getAttribute('src') === snap.request.url) {
       audio.currentTime = snap.positionMs / 1000
       elementLive = true
+      const session = activeSession
       try {
         await audio.play()
+        if (session !== activeSession) return
         useMedia.setState({ status: 'playing', pausedBy: null, positionMs: snap.positionMs })
       } catch (cause) {
+        if (session !== activeSession) return
         const message = cause instanceof Error ? cause.message : String(cause)
         releaseElement()
         useMedia.setState({ status: 'error', error: `播放失败：${message}` })
@@ -461,9 +605,12 @@ export async function resume(pluginId: string): Promise<void> {
       await start(pluginId, snap.request, snap.positionMs, true)
       return
     }
-    audio?.play().catch(() => {
-      useMedia.setState({ status: 'error', error: '播放失败' })
-    })
+    const session = activeSession
+    try {
+      await audio?.play()
+    } catch {
+      if (session === activeSession) useMedia.setState({ status: 'error', error: '播放失败' })
+    }
     return
   }
   // 当前活动会话是别的插件：先把它按「抢占」挂起，再恢复目标插件
@@ -480,27 +627,42 @@ export async function restore(pluginId: string): Promise<void> {
 }
 
 export function stop(pluginId: string): void {
+  if (pendingStart?.pluginId === pluginId) pendingStart = null
   const state = useMedia.getState()
   if (state.pluginId !== pluginId) {
     // 目标插件只是被挂起：丢掉快照即可
     suspended.delete(pluginId)
     return
   }
-  suspendCurrent('user')
+  if (nativeSupported === true) {
+    void bridge.call('media.native.stop', undefined).catch(() => undefined)
+  } else {
+    suspendCurrent('user')
+  }
   suspended.delete(pluginId)
   currentRequest = null
-  releaseElement()
+  if (nativeSupported !== true) releaseElement()
   activeSession += 1
   useMedia.setState({ ...EMPTY })
 }
 
 export function seek(pluginId: string, positionMs: number): void {
   const state = useMedia.getState()
-  if (state.pluginId !== pluginId || !audio) {
+  if (state.pluginId !== pluginId) {
     fail('MEDIA_NO_SESSION', '当前没有属于这个插件的播放会话')
   }
   if (!Number.isFinite(positionMs) || positionMs < 0) {
     fail('MEDIA_BAD_REQUEST', 'positionMs 必须是非负数')
+  }
+  if (nativeSupported === true) {
+    void bridge
+      .call('media.native.seek', { positionMs: Math.round(positionMs) })
+      .catch(() => undefined)
+    useMedia.setState({ positionMs: Math.round(positionMs) })
+    return
+  }
+  if (!audio) {
+    fail('MEDIA_NO_SESSION', '当前没有属于这个插件的播放会话')
   }
   audio.currentTime = positionMs / 1000
   useMedia.setState({ positionMs: Math.round(positionMs) })
@@ -568,6 +730,7 @@ export async function retryCurrent(): Promise<void> {
 
 /** 停止当前插件的播放并丢掉快照（关闭沉浸页时调用） */
 export function stopCurrent(): void {
+  if (pendingStart) stop(pendingStart.pluginId)
   const state = useMedia.getState()
   if (state.pluginId) stop(state.pluginId)
 }
@@ -579,6 +742,7 @@ export function stopCurrent(): void {
  * 期间会出现「画面已经切到 B、A 还在响」的空窗。
  */
 export function suspendOwner(nextPluginId: string | null): void {
+  if (pendingStart && pendingStart.pluginId !== nextPluginId) pendingStart = null
   const state = useMedia.getState()
   if (!state.pluginId) return
   if (state.pluginId === nextPluginId) return

@@ -1,17 +1,18 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Icon, isIconName } from '../components/Icon'
 import { pauseByUser, resumeCurrent, retryCurrent, useMedia } from '../media/player'
 import { useSurface } from '../store/surface'
 
 /**
- * 折叠态浮标（P1 + P2）。
+ * 折叠态浮标（P1 + P2 + 方块态）。
  *
- * 折叠后页面已被卸载，壳恢复正常可用，只在右侧留一个小浮标：
- * - **点击**：恢复页面（未移动即视为点击，与拖动共用指针事件）
- * - **拖动**：任意位置拖动，松手落盘到宿主设置 `surface.badge.pos`
+ * 折叠后页面已被卸载，壳恢复正常可用，边缘留一枚**圆角小方块**：
+ * - **手机**：点方块展开为长条（标题/进度/遥控），再点长条回到沉浸式
+ * - **桌面**：鼠标移到方块上自动展开长条，移开收回；点击回到沉浸式
+ * - **拖动**：方块可沿屏幕拖动，松手落盘到 `surface.badge.pos`
  * - **长按**：停止后台任务并关闭
  *
- * P2 起，如果当前插件有播放会话，浮标同时是**遥控器**：显示曲名与进度，
+ * P2 起，如果当前插件有播放会话，长条同时是**遥控器**：显示曲名与进度，
  * 右侧多两个按钮（播放/暂停、停止）。播放器挂在宿主主文档，所以页面折叠后
  * 声音不断，进度也照样走。
  *
@@ -21,6 +22,8 @@ import { useSurface } from '../store/surface'
 const LONG_PRESS_MS = 550
 /** 超过该位移才算拖动，否则松手按点击处理 */
 const DRAG_THRESHOLD = 4
+/** 指针离开后稍等一下再收起，避免擦边移动时闪动 */
+const HOVER_LEAVE_MS = 180
 
 interface DragState {
   pointerId: number
@@ -60,6 +63,20 @@ export function SurfaceBadge() {
 
   const dragRef = useRef<DragState | null>(null)
 
+  // 方块 / 长条两态：桌面靠悬停自动展开，触屏靠点击切换
+  const [expanded, setExpanded] = useState(false)
+  const [hoverCapable] = useState(
+    () =>
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(hover: hover) and (pointer: fine)').matches,
+  )
+  const hoverTimer = useRef<number | null>(null)
+
+  // 换了折叠的插件就回到方块态，免得上一个插件的展开态被继承
+  useEffect(() => {
+    setExpanded(false)
+  }, [pluginId])
+
   // 视口变化时重新夹位置：浮标不能被挤到屏幕外
   useEffect(() => {
     function onResize() {
@@ -69,11 +86,12 @@ export function SurfaceBadge() {
     return () => window.removeEventListener('resize', onResize)
   }, [setBadgePos])
 
-  // 卸载时清掉长按计时器，避免关闭后仍触发一次 stop
+  // 卸载时清掉长按计时器与悬停收起计时器，避免关闭后仍触发一次 stop / setState
   useEffect(() => {
     return () => {
       const state = dragRef.current
       if (state?.timer != null) window.clearTimeout(state.timer)
+      if (hoverTimer.current != null) window.clearTimeout(hoverTimer.current)
       dragRef.current = null
     }
   }, [])
@@ -155,8 +173,30 @@ export function SurfaceBadge() {
       void rememberBadge()
       return
     }
-    // 未移动 → 点击恢复；长按已触发时组件已卸载，这里不会再执行
-    void resume()
+    // 未移动 → 点击：桌面（可悬停）直接恢复；触屏先展开成长条，再点才恢复
+    if (hoverCapable || expanded) {
+      void resume()
+      return
+    }
+    setExpanded(true)
+  }
+
+  function onPointerEnter() {
+    if (!hoverCapable) return
+    if (hoverTimer.current != null) {
+      window.clearTimeout(hoverTimer.current)
+      hoverTimer.current = null
+    }
+    setExpanded(true)
+  }
+
+  function onPointerLeave() {
+    if (!hoverCapable) return
+    if (hoverTimer.current != null) window.clearTimeout(hoverTimer.current)
+    hoverTimer.current = window.setTimeout(() => {
+      hoverTimer.current = null
+      setExpanded(false)
+    }, HOVER_LEAVE_MS)
   }
 
   function onKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
@@ -189,24 +229,30 @@ export function SurfaceBadge() {
     ? '点击恢复 · 重试键重新播放'
     : hasMedia
       ? '点击恢复 · 长按或停止键关闭'
-      : '点击恢复 · 长按停止'
+      : hoverCapable || expanded
+        ? '点击恢复 · 长按停止'
+        : '点击展开 · 长按停止'
 
   return (
     <div
-      className={`lb-surface-badge${hasMedia ? ' lb-surface-badge--media' : ''}${failed ? ' lb-surface-badge--error' : ''}`}
+      className={`lb-surface-badge ${expanded ? 'lb-surface-badge--expanded' : 'lb-surface-badge--collapsed'}${
+        hasMedia ? ' lb-surface-badge--media' : ''
+      }${failed ? ' lb-surface-badge--error' : ''}`}
       style={{ right: pos.right, top: pos.top }}
       role="button"
       tabIndex={0}
-      aria-label={`${name}：沉浸式页面已折叠${failed ? '，播放失败' : hasMedia ? `，正在播放 ${mediaTitle ?? ''}` : ''}，点击恢复，长按停止`}
+      aria-label={`${name}：沉浸式页面已折叠${failed ? '，播放失败' : hasMedia ? `，正在播放 ${mediaTitle ?? ''}` : ''}，点击${hoverCapable || expanded ? '恢复' : '展开'}，长按停止`}
       title={[detail, hint].filter(Boolean).join(' · ')}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={endDrag}
       onPointerCancel={endDrag}
+      onPointerEnter={onPointerEnter}
+      onPointerLeave={onPointerLeave}
       onKeyDown={onKeyDown}
     >
       <span className="lb-surface-badge-icon">
-        <Icon name={iconName} size={16} />
+        <Icon name={iconName} size={expanded ? 16 : 22} />
       </span>
       <span className="lb-surface-badge-text">
         <span className="lb-surface-badge-name">{hasMedia ? (mediaTitle ?? name) : name}</span>

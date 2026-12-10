@@ -324,7 +324,7 @@ export const usePluginDetail = create<PluginDetailStore>((set, get) => {
       if (!isCurrent(pluginId, get().instanceId, generation)) return
       try {
         const ok = await bridge.call('plugin.clearData', { pluginId })
-        if (!ok) throw new Error('宿主未能清除插件数据')
+        if (!ok) throw new Error('插件可能正在执行后台任务，请等任务结束后重试')
         void usePlugins.getState().load()
         if (!isCurrent(pluginId, get().instanceId, generation)) return
         set({ message: '已清除插件数据' })
@@ -343,7 +343,7 @@ export const usePluginDetail = create<PluginDetailStore>((set, get) => {
       if (!isCurrent(pluginId, get().instanceId, generation)) return false
       try {
         const ok = await bridge.call('plugin.uninstall', { pluginId, clearData })
-        if (!ok) throw new Error('宿主未能卸载插件')
+        if (!ok) throw new Error('插件可能正在执行后台任务，请等任务结束后重试')
         usePluginWeb.getState().invalidate(pluginId)
         void usePlugins.getState().load()
         // 旧插件的卸载完成后不能触发新详情页的跳转。

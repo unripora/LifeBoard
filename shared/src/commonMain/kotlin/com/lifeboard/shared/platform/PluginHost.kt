@@ -1,5 +1,8 @@
 package com.lifeboard.shared.platform
 
+import com.lifeboard.shared.plugin.PluginActionInfo
+import com.lifeboard.shared.plugin.PluginDatasetConsumptionInfo
+import com.lifeboard.shared.plugin.PluginDatasetDeclarationInfo
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.Serializable
 
@@ -41,6 +44,16 @@ data class PluginSummary(
     val needsLogin: Boolean,
     /** 该插件的账号实例。默认实例的 instanceId 为空串 */
     val instances: List<PluginInstance> = emptyList(),
+    /** provider 数据集声明；供宿主「数据共享」授权界面展示 */
+    val datasets: List<PluginDatasetDeclarationInfo> = emptyList(),
+    /** consumer 数据集依赖声明；供宿主「数据共享」授权界面展示 */
+    val consumes: List<PluginDatasetConsumptionInfo> = emptyList(),
+    /** 任务编排可调用的动作目录（manifest `actions`） */
+    val actions: List<PluginActionInfo> = emptyList(),
+    /** manifest `logo` 的 data URI（≤128KB 原图）；未声明或读取失败为 null */
+    val logo: String? = null,
+    /** 是否声明了沉浸式页面能力（manifest `contract.surfacePage.v1` 或 `web.external`） */
+    val surfaceAvailable: Boolean = false,
 )
 
 /**

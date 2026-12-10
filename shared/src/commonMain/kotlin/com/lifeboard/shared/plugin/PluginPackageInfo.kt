@@ -1,5 +1,7 @@
 package com.lifeboard.shared.plugin
 
+import kotlinx.serialization.Serializable
+
 /**
  * 插件包元数据的通用视图。
  *
@@ -68,7 +70,76 @@ interface PluginPackageInfo {
      */
     val identity: PluginIdentity
         get() = PluginIdentity(packageName, signatureHashes.sorted().toSet())
+
+    /**
+     * provider 数据集声明（manifest `datasets`）。
+     *
+     * 仅供宿主「数据共享」授权界面展示；数据写入与读取仍由加载器按
+     * manifest 校验，不以此属性作为权限判断依据。
+     */
+    val datasets: List<PluginDatasetDeclarationInfo> get() = emptyList()
+
+    /** consumer 数据集依赖声明（manifest `consumes`） */
+    val consumes: List<PluginDatasetConsumptionInfo> get() = emptyList()
+
+    /** 任务编排可调用的动作目录（manifest `actions`） */
+    val actions: List<PluginActionInfo> get() = emptyList()
+
+    /** manifest `logo` 的 data URI；未声明或读取失败时为 null */
+    val logo: String? get() = null
+
+    /**
+     * 是否声明了沉浸式页面能力。
+     *
+     * 判据与 Rust 侧一致：`requires` 含 `contract.surfacePage.v1`，
+     * 或 manifest 声明了 `web.external`。只有声明过的插件才在列表上
+     * 显示显示器图标，并允许在详情页配置沉浸页地址。
+     */
+    val supportsSurface: Boolean get() = false
+
+    /**
+     * manifest `schedule`：插件声明的后台采集周期。
+     *
+     * 未声明为 null，表示只由手动同步/每日聚合驱动。当前仅 Android 注册
+     * 周期任务；桌面端解析但不在后台执行（App 关闭即停）。
+     */
+    val schedule: PluginScheduleInfo? get() = null
 }
+
+/**
+ * 插件后台采集周期（manifest `schedule`）。
+ *
+ * [intervalMinutes] 收敛到 15–10080（15 分钟 – 7 天）：低于 15 分钟会被
+ * Android WorkManager 拒绝，长于一周没有实际意义。
+ */
+@Serializable
+data class PluginScheduleInfo(
+    val intervalMinutes: Int,
+    val requiresNetwork: Boolean = true,
+)
+
+/** manifest `actions` 中的可调用动作，字段与 Rust `PluginActionInfo` 一致。 */
+@Serializable
+data class PluginActionInfo(
+    val id: String,
+    val name: String,
+)
+
+/** provider 数据集声明的展示信息，字段与 Rust `PluginDatasetDeclarationSummary` 一致。 */
+@Serializable
+data class PluginDatasetDeclarationInfo(
+    val key: String,
+    val schema: Int,
+    val displayName: String? = null,
+)
+
+/** consumer 数据集依赖声明，字段与 Rust `PluginDatasetConsumptionSummary` 一致。 */
+@Serializable
+data class PluginDatasetConsumptionInfo(
+    val provider: String,
+    val key: String,
+    val schema: Int,
+)
 
 /**
  * 插件包的信任身份。

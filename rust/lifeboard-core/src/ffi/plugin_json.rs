@@ -9,7 +9,8 @@
 //! 字段命名与 Kotlin `@Serializable` DTO 保持一致（camelCase）。
 
 use crate::platform::plugin::{
-    ActionResult, AuthState, CollectOutcome, LoginField, LoginResult, PendingPlugin, PluginHealth,
+    ActionResult, AuthState, CollectOutcome, LoginField, LoginResult, PendingPlugin,
+    PluginActionInfo, PluginDatasetConsumptionSummary, PluginDatasetDeclarationSummary, PluginHealth,
     PluginInstallResult, PluginRawGroup, PluginRawPage, PluginSummary, PluginWebPage,
     PluginWebRequest, PluginWebResult, PluginWidgetEntry, RawRecord, PluginInstanceInfo,
 };
@@ -42,6 +43,44 @@ struct SummaryJson {
     signature_hashes: Vec<String>,
     #[serde(default)]
     needs_login: bool,
+    #[serde(default)]
+    datasets: Vec<DatasetDeclarationJson>,
+    #[serde(default)]
+    consumes: Vec<DatasetConsumptionJson>,
+    /// manifest `actions`：任务编排可调用的动作目录
+    #[serde(default)]
+    actions: Vec<ManifestActionJson>,
+    /// manifest `logo` 的 data URI；Kotlin 侧已按上限裁剪
+    #[serde(default)]
+    logo: Option<String>,
+    /// 是否声明了沉浸式页面能力（manifest `contract.surfacePage.v1` 或 `web.external`）
+    #[serde(default)]
+    surface_available: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ManifestActionJson {
+    id: String,
+    #[serde(default)]
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DatasetDeclarationJson {
+    key: String,
+    schema: i64,
+    #[serde(default)]
+    display_name: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DatasetConsumptionJson {
+    provider: String,
+    key: String,
+    schema: i64,
 }
 
 impl From<SummaryJson> for PluginSummary {
@@ -56,6 +95,31 @@ impl From<SummaryJson> for PluginSummary {
             trusted: raw.trusted,
             signature_hashes: raw.signature_hashes,
             needs_login: raw.needs_login,
+            datasets: raw
+                .datasets
+                .into_iter()
+                .map(|item| PluginDatasetDeclarationSummary {
+                    key: item.key,
+                    schema: item.schema,
+                    display_name: item.display_name,
+                })
+                .collect(),
+            consumes: raw
+                .consumes
+                .into_iter()
+                .map(|item| PluginDatasetConsumptionSummary {
+                    provider: item.provider,
+                    key: item.key,
+                    schema: item.schema,
+                })
+                .collect(),
+            actions: raw
+                .actions
+                .into_iter()
+                .map(|item| PluginActionInfo { id: item.id, name: item.name })
+                .collect(),
+            logo: raw.logo,
+            surface_available: raw.surface_available,
         }
     }
 }
@@ -404,6 +468,10 @@ struct WebPageJson {
     package_fingerprint: Option<String>,
     #[serde(default, rename = "skinDeclarationDigest")]
     skin_declaration_digest: Option<String>,
+    #[serde(default, rename = "surfaceEffects")]
+    surface_effects: Option<Value>,
+    #[serde(default, rename = "surfaceChrome")]
+    surface_chrome: Option<Value>,
 }
 
 pub fn parse_web_page(text: Option<String>) -> Option<PluginWebPage> {
@@ -414,6 +482,8 @@ pub fn parse_web_page(text: Option<String>) -> Option<PluginWebPage> {
         external: raw.external,
         package_fingerprint: raw.package_fingerprint,
         skin_declaration_digest: raw.skin_declaration_digest,
+        surface_effects: raw.surface_effects,
+        surface_chrome: raw.surface_chrome,
     })
 }
 

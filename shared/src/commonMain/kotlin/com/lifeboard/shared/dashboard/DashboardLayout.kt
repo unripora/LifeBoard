@@ -48,7 +48,36 @@ object DashboardLayout {
      */
     suspend fun ensureInitialized(store: DashboardStore): List<DashboardTab> {
         val tabs = store.ensureInitialized(defaultTabs(), defaultCards())
-        return pruneRetiredTabs(store, tabs)
+        val pruned = pruneRetiredTabs(store, tabs)
+        return ensureBuiltinTabs(store, pruned)
+    }
+
+    /**
+     * 补齐后新增的内置页签。
+     *
+     * 老用户的库在首次安装时就写好了页签行，后续版本新增内置页签
+     * （如「任务」）不会自动出现。内置页签在界面上只能隐藏不能删除，
+     * 所以「库里没有」等价于「这个版本的库还没写入过」，补上不会复活用户删掉的东西。
+     * 新页签追加在末尾，不打断用户已经排好的顺序。
+     */
+    private suspend fun ensureBuiltinTabs(
+        store: DashboardStore,
+        tabs: List<DashboardTab>,
+    ): List<DashboardTab> {
+        val existing = tabs.map { it.tabId }.toSet()
+        val missing = BuiltinTabs.ALL.filter { it.tabId !in existing }
+        if (missing.isEmpty()) return tabs
+        var order = (tabs.maxOfOrNull { it.order } ?: -1) + 1
+        val added = missing.map { tab ->
+            DashboardTab(
+                tabId = tab.tabId,
+                name = tab.defaultName,
+                order = order++,
+                isBuiltin = true,
+            )
+        }
+        store.saveTabs(added)
+        return tabs + added
     }
 
     /**

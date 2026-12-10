@@ -8,6 +8,8 @@ import com.lifeboard.shared.db.DatabaseDriverFactory
 import com.lifeboard.shared.db.LifeBoardDb
 import com.lifeboard.shared.db.openDatabase
 import com.lifeboard.shared.repository.DashboardStore
+import com.lifeboard.shared.repository.DatasetGrantStore
+import com.lifeboard.shared.repository.DatasetStore
 import com.lifeboard.shared.repository.LogStore
 import com.lifeboard.shared.repository.MetricStore
 import com.lifeboard.shared.repository.PluginInstanceStore
@@ -16,6 +18,8 @@ import com.lifeboard.shared.repository.RuleStore
 import com.lifeboard.shared.repository.SourceKeys
 import com.lifeboard.shared.repository.TaskStore
 import com.lifeboard.shared.repository.sqldelight.SqldelightDashboardStore
+import com.lifeboard.shared.repository.sqldelight.SqldelightDatasetGrantStore
+import com.lifeboard.shared.repository.sqldelight.SqldelightDatasetStore
 import com.lifeboard.shared.repository.sqldelight.SqldelightLogStore
 import com.lifeboard.shared.repository.sqldelight.SqldelightMetricStore
 import com.lifeboard.shared.repository.sqldelight.SqldelightPluginInstanceStore
@@ -94,6 +98,14 @@ object DatabaseProviders {
 
     fun pluginStore(context: Context): PluginStore =
         SqldelightPluginStore(database(context))
+
+    /** 插件数据集总线：provider 发布、consumer 按 seq 读取 */
+    fun datasetStore(context: Context): DatasetStore =
+        SqldelightDatasetStore(database(context))
+
+    /** 数据集读取授权：由宿主界面写入，插件无法自行授权 */
+    fun datasetGrantStore(context: Context): DatasetGrantStore =
+        SqldelightDatasetGrantStore(database(context))
 
     /** 插件账号实例。默认账号 `instanceId=''`，升级前的数据都归它 */
     fun pluginInstanceStore(context: Context): PluginInstanceStore =

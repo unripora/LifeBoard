@@ -6,10 +6,10 @@ import type { PluginWebPageDto } from '../bridge/types'
  * 插件网页入口缓存（M7）。
  *
  * - `view`：卡片/详情页使用的静态入口，可缓存；键包含 `{pluginId, instanceId, purpose}`。
- * - `surface`：沉浸页每次进入/恢复都重新查询，只合并在途请求，不命中永久缓存；
+ * - `surface`：沉浸页每次进入/恢复都独立查询，不命中永久缓存；
  *   180s 缓存属于插件自己的测速结果，不在前端复用。
  *
- * - 并发：同一键的在途请求共用一个 Promise。
+ * - 并发：view 同一键共用在途请求，surface 同一键只接受最后一次请求。
  * - 失败：只记 `errors`、不标 `checked`，下次 `load` 会重试。
  * - 失效：插件安装/覆盖/启停/卸载、配置变化后调用 `invalidate`。
  */
@@ -37,6 +37,8 @@ export function pluginWebKey(
 
 /** 在途请求：缓存键 → Promise */
 const inflight = new Map<string, Promise<unknown>>()
+/** 同一沉浸页只接受最后一次解析；请求结束或失效时释放标识。 */
+const surfaceRequests = new Map<string, symbol>()
 
 /** 失效代数（按插件）：invalidate 后该插件在途请求的结果作废，不写回旧页面 */
 const generations = new Map<string, number>()
@@ -105,15 +107,18 @@ export const usePluginWeb = create<PluginWebStore>((set, get) => ({
     if (!pluginId) return null
     ensureChangeSubscription()
     const key = pluginWebKey(pluginId, instanceId, 'surface')
-    // surface 不合并跨进入流程的请求：每次进入/恢复都必须拿到本次解析结果，
-    // 旧请求只在它自己的代数内写回（gen 检查），不能当作下一次的结果返回。
+    // 每次进入都独立解析；同一缓存键只有最后一次请求能写回。
+    const request = Symbol(key)
+    surfaceRequests.set(key, request)
+    const gen = genOf(pluginId)
+    const isCurrent = () =>
+      gen === genOf(pluginId) && surfaceRequests.get(key) === request
     // 先清掉上一次展示结果，避免恢复时先闪一下旧地址。
     set((state) => {
       const pages = { ...state.pages }
       delete pages[key]
-      return { pages }
+      return { pages, errors: { ...state.errors, [key]: null } }
     })
-    const gen = genOf(pluginId)
     const task = (async () => {
       try {
         const page = await bridge.call('plugin.web.page', {
@@ -121,20 +126,22 @@ export const usePluginWeb = create<PluginWebStore>((set, get) => ({
           instanceId,
           purpose: 'surface',
         })
-        if (gen !== genOf(pluginId)) return null
+        if (!isCurrent()) return null
         set((state) => ({
           pages: { ...state.pages, [key]: page },
           errors: { ...state.errors, [key]: null },
         }))
         return page
       } catch (error) {
-        if (gen !== genOf(pluginId)) return null
+        if (!isCurrent()) return null
         set((state) => ({
           errors: { ...state.errors, [key]: errorMessage(error) },
         }))
         return null
       }
-    })()
+    })().finally(() => {
+      if (surfaceRequests.get(key) === request) surfaceRequests.delete(key)
+    })
     return task
   },
 
@@ -142,6 +149,7 @@ export const usePluginWeb = create<PluginWebStore>((set, get) => ({
     if (pluginId === undefined) {
       allGeneration += 1
       inflight.clear()
+      surfaceRequests.clear()
       set({ pages: {}, checked: {}, errors: {} })
       return
     }
@@ -149,6 +157,9 @@ export const usePluginWeb = create<PluginWebStore>((set, get) => ({
     const prefix = `\u0000${pluginId}\u0000`
     for (const key of [...inflight.keys()]) {
       if (key.includes(prefix)) inflight.delete(key)
+    }
+    for (const key of [...surfaceRequests.keys()]) {
+      if (key.includes(prefix)) surfaceRequests.delete(key)
     }
     set((state) => {
       const pages = { ...state.pages }

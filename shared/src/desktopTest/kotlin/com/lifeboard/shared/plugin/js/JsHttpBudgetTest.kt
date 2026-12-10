@@ -142,7 +142,7 @@ class JsHttpBudgetTest {
                 } catch (e) {
                     return {
                         status: 'degraded',
-                        message: (ctx.http.lastError || '') + '|' + String(e && e.message ? e.message : e) + '|' + String(Date.now() - started)
+                        message: (ctx.http.lastError() || '') + '|' + String(e && e.message ? e.message : e) + '|' + String(Date.now() - started)
                     }
                 }
             }

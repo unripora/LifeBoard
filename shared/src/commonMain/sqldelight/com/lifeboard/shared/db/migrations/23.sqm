@@ -1,0 +1,34 @@
+-- v23 -> v24：任务编排（Workflow）。
+--
+-- 新增两张表：
+--   workflow_job  编排任务（触发条件与执行步骤以 JSON 存储）
+--   workflow_run  运行记录
+--
+-- 索引只用普通索引：Rust 侧结构提取不识别 CREATE UNIQUE INDEX，
+-- 且本表不需要唯一约束。
+CREATE TABLE `workflow_job` (
+    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+    `name` TEXT NOT NULL,
+    `enabled` INTEGER NOT NULL,
+    `matchMode` TEXT NOT NULL,
+    `triggersJson` TEXT NOT NULL,
+    `actionsJson` TEXT NOT NULL,
+    `remindLevel` INTEGER NOT NULL,
+    `finishRemindLevel` INTEGER NOT NULL,
+    -- 「且」模式本轮已满足的触发：{"date":"2026-12-09","ids":[1,2]}，按自然日失效
+    `satisfiedTriggers` TEXT NOT NULL DEFAULT '{}',
+    `updatedAt` INTEGER NOT NULL
+);
+
+CREATE TABLE `workflow_run` (
+    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+    `jobId` INTEGER NOT NULL,
+    `triggerKind` TEXT NOT NULL,
+    `startedAt` INTEGER NOT NULL,
+    `finishedAt` INTEGER,
+    `status` TEXT NOT NULL,
+    `message` TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS `index_workflow_run_jobId` ON `workflow_run` (`jobId`);
+CREATE INDEX IF NOT EXISTS `index_workflow_run_startedAt` ON `workflow_run` (`startedAt`);

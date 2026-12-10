@@ -66,7 +66,27 @@ object CredentialVault {
         slot: String,
         value: String,
         instanceId: String = "",
-    ) = withContext(Dispatchers.IO) { vault(context).write(pluginId, slot, value, instanceId) }
+        secret: Boolean? = null,
+    ) = withContext(Dispatchers.IO) {
+        vault(context).write(
+            pluginId = pluginId,
+            slot = slot,
+            value = value,
+            instanceId = instanceId,
+            // 未显式指定时按 manifest 声明判定；查不到就按密文处理（安全兜底）
+            secret = secret ?: secretOf(context, pluginId, slot),
+        )
+    }
+
+    /** 该槽位是否按密文存储：只有 manifest 明确声明 `secret: false` 才允许明文与跨端同步 */
+    private fun secretOf(context: Context, pluginId: String, slot: String): Boolean =
+        PluginManager.findPlugin(context, pluginId)
+            ?.plugin
+            ?.credentialSpec
+            ?.slots
+            ?.firstOrNull { it.name == slot }
+            ?.secret
+            ?: true
 
     /** 清掉某插件的全部账号凭据 */
     suspend fun clearPlugin(context: Context, pluginId: String): Int =

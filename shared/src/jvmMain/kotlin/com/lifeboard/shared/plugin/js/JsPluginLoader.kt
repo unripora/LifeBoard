@@ -74,6 +74,27 @@ class JsPluginLoader(
      * `ctx.barcode.scan` 会如实报「当前平台不支持扫码」。
      */
     private val barcodeProvider: (suspend (Boolean) -> String?)? = null,
+    /**
+     * 数据集总线存储。
+     *
+     * 为 null 表示这一端没有装配数据集能力：此时不注册 `ctx.dataset.*`，
+     * 也不应把 `ctx.dataset` 声明为宿主能力（见 [HostCapabilities.ALL]）。
+     * 首版只有 Android 侧装配；桌面端的实现随 Rust 侧对齐补齐。
+     */
+    private val datasetStore: com.lifeboard.shared.repository.DatasetStore? = null,
+    /**
+     * 数据集读取授权存储。为 null 时 `ctx.dataset.query` 一律拒绝。
+     *
+     * 授权由宿主界面写入；插件侧没有任何写入入口。
+     */
+    private val datasetGrantStore: com.lifeboard.shared.repository.DatasetGrantStore? = null,
+    /**
+     * 宿主驱动任务的任务表写接口。
+     *
+     * Android 传 Rust 桥实现；桌面 Kotlin 测试不传（`ctx.task.run` 如实报错）。
+     * 为 null 时也不会创建 [PluginTaskRuntime]，避免空转协程。
+     */
+    private val taskBridge: PluginTaskBridge? = null,
 ) {
 
     /**
@@ -216,6 +237,28 @@ class JsPluginLoader(
             ?: launchRecipes[pluginId]?.let { shellFor(it) }
             ?: entries.firstOrNull { it.plugin.plugin.id == pluginId }?.plugin
             ?: lazyRuntimeManager.snapshot().firstOrNull { it.plugin.plugin.id == pluginId }?.plugin
+
+    /**
+     * 判定 consumer 是否被允许读取 provider 的数据集。
+     *
+     * 必须拿 **provider 当前 manifest** 重新算摘要，而不是信任授权记录里的旧值：
+     * provider 升级后改了 key/schema/展示名，旧授权就应当失效。
+     * provider 未安装、未声明该数据集时同样返回 false。
+     */
+    private suspend fun isDatasetGranted(
+        grants: com.lifeboard.shared.repository.DatasetGrantStore,
+        request: com.lifeboard.shared.repository.DatasetGrantRequest,
+    ): Boolean {
+        val declaration = (find(request.providerPluginId)?.packageInfo as? JsPluginPackageInfo)
+            ?.manifest
+            ?.datasets
+            ?.firstOrNull { it.key == request.datasetKey }
+            ?: return false
+        if (declaration.schema != request.schemaVersion) return false
+
+        val digest = DatasetDeclarationDigest.of(request.providerPluginId, declaration)
+        return grants.isGranted(request, digest)
+    }
 
     /** 取得（必要时创建）某配方的委托外壳，供列表与查找回退使用 */
     private fun shellFor(recipe: PendingLaunch): JsLoadedPlugin = stableShell(recipe)
@@ -1138,6 +1181,8 @@ class JsPluginLoader(
         // 增量的接收方是 JsSourcePlugin，它要等 start 之后才构造出来。
         // 入口脚本在模块顶层就 emit 是允许的，那时没有实例，按「无人接收」丢弃。
         val streamHolder = arrayOfNulls<JsSourcePlugin>(1)
+        // 任务驱动同样要等插件实例构造后才能绑定 taskStep
+        val taskHolder = arrayOfNulls<PluginTaskRuntime>(1)
 
         val startResult = runtime.start(
             modules = sources,
@@ -1153,6 +1198,7 @@ class JsPluginLoader(
                 hostAsyncRunner = { block ->
                     runtime.hostAsync(block) { json -> json }
                 },
+                taskRuntimeProvider = { taskHolder[0] },
             )
             // WebSocket 桥同样只持有 runtime：OkHttp 回调在别的线程，
             // 帧统一投回插件专用线程再落地 Promise
@@ -1172,6 +1218,9 @@ class JsPluginLoader(
             val http = JsHttpBridge(
                 runtime = runtime,
                 tokenProvider = { "js#${httpTokenSeq.incrementAndGet()}" },
+                // HTTP 会话（Cookie、默认会话、请求头）按账号实例隔离：
+                // 同一插件的两个账号各自登录，不能共享同一个 CookieJar。
+                instanceIdProvider = { contextRef.optional()?.instanceId.orEmpty() },
                 pinnedCaSha256 = manifest.pinnedCaSha256,
                 // 配对时插件只调用一次 `ctx.http.trustCa`，但网关的 HTTPS 与 WSS
                 // 用的是同一张自签 CA。只装 HTTP 的后果是配对顺利、详情页一建
@@ -1183,6 +1232,19 @@ class JsPluginLoader(
                 },
             )
             val crypto = JsCryptoBridge()
+            // 数据集总线：写归属由加载器绑定，读必须命中 manifest.consumes 且已授权
+            val dataset = datasetStore?.let { store ->
+                JsDatasetBridge(
+                    store = store,
+                    pluginIdProvider = { manifest.id },
+                    instanceIdProvider = { contextRef.optional()?.instanceId.orEmpty() },
+                    declarationsProvider = { manifest.datasets },
+                    consumptionsProvider = { manifest.consumes },
+                    grantChecker = datasetGrantStore?.let { grants ->
+                        { request -> isDatasetGranted(grants, request) }
+                    },
+                )
+            }
             httpHolder[0] = http
             wsHolder[0] = ws
             liveHolder[0] = live
@@ -1201,6 +1263,8 @@ class JsPluginLoader(
                     live.functionNames() to live,
                     stream.functionNames() to stream,
                     session.functionNames() to session,
+                ) + listOfNotNull(
+                    dataset?.let { it.functionNames() to it },
                 )
             )
         }
@@ -1230,6 +1294,12 @@ class JsPluginLoader(
             pinnedCaSha256 = manifest.pinnedCaSha256,
         )
         streamHolder[0] = plugin
+        taskHolder[0] = taskBridge?.let { bridge ->
+            // 带上 pluginId：任务运行期间宿主拒绝卸载/停用该插件
+            PluginTaskRuntime(bridge, manifest.id) { context, args ->
+                plugin.invokeTaskStep(context, args)
+            }
+        }
 
         // 记录配方：进入延迟模式后若运行时被回收，靠它重建
         launchRecipes = launchRecipes + (manifest.id to PendingLaunch(
@@ -1249,6 +1319,7 @@ class JsPluginLoader(
                 httpBridge = httpHolder[0],
                 wsBridge = wsHolder[0],
                 liveBridge = liveHolder[0],
+                taskRuntime = taskHolder[0],
                 contentHash = contentHash,
                 manifest = manifest,
             )
@@ -1321,6 +1392,9 @@ class JsPluginLoader(
         // 订阅走了独立的 OkHttp 客户端与重连定时器，漏掉这一步插件停机后仍会重连
         runCatching { entry.liveBridge?.closeAll() }
             .onFailure { AppLogger.warn("关闭插件实时订阅失败：${entry.manifest.id}（${it.message}）") }
+        // 任务驱动必须先停：否则 close 后它仍会尝试进入插件线程，任务环也停在「运行中」
+        runCatching { entry.taskRuntime?.shutdown() }
+            .onFailure { AppLogger.warn("停止插件后台任务失败：${entry.manifest.id}（${it.message}）") }
         runCatching { entry.runtime.close() }
             .onFailure { AppLogger.warn("关闭插件运行时失败：${entry.manifest.id}（${it.message}）") }
     }
@@ -1334,6 +1408,8 @@ class JsPluginLoader(
         val wsBridge: JsWebSocketBridge?,
         /** 实时订阅桥；租约释放时必须 closeAll，取消重连并关闭全部订阅 */
         val liveBridge: JsLiveBridge?,
+        /** 宿主驱动任务；关闭运行时时必须取消，避免任务环停在「运行中」 */
+        val taskRuntime: PluginTaskRuntime?,
         /**
          * 包内容的 sha256。
          *

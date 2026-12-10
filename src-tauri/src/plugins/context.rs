@@ -7,11 +7,18 @@
 use base64::Engine as _;
 use chrono::{Duration as ChronoDuration, Local};
 use lifeboard_core::db::Db;
-use lifeboard_core::platform::plugin::{PluginInvoker, PluginScope};
+use lifeboard_core::platform::plugin::{
+    PluginInvoker, PluginScope, PluginTaskRunRequest, PluginTaskStatus,
+};
 use lifeboard_core::platform::SecretCodec;
 use lifeboard_core::plugins::ctx::{
     CtxBackend, DeliveryLevel, NotifyRequest, RawRecord,
 };
+use lifeboard_core::plugins::dataset::{
+    declaration_digest, DatasetGrantRequest, DatasetInfo, DatasetPublishRequest,
+    DatasetPublishResult, DatasetQueryRequest, DatasetQueryResult,
+};
+use lifeboard_core::plugins::dataset_store;
 use lifeboard_core::plugins::metric::MetricSample;
 use lifeboard_core::services::backfill as backfill_service;
 use std::path::PathBuf;
@@ -32,6 +39,8 @@ pub struct HostContext {
     sessions: Arc<crate::plugins::session::SessionHub>,
     /// `ctx.backfill` 用的插件调用器；未装配时该方法返回明确错误
     invoker: Option<Arc<dyn PluginInvoker>>,
+    /// 插件盘面：数据集授权要按 provider 的**当前** manifest 重算声明摘要
+    registry: std::sync::Weak<crate::plugins::PluginRegistry>,
 }
 
 impl HostContext {
@@ -43,6 +52,7 @@ impl HostContext {
         ws: Arc<crate::plugins::ws::WsHub>,
         sessions: Arc<crate::plugins::session::SessionHub>,
         invoker: Option<Arc<dyn PluginInvoker>>,
+        registry: std::sync::Weak<crate::plugins::PluginRegistry>,
     ) -> Self {
         let root = crate::platform::files::plugin_instance_dir(&scope.plugin_id, &scope.instance_id)
             .unwrap_or_else(|_| crate::platform::files::lifeboard_dir().join("plugins"));
@@ -55,6 +65,7 @@ impl HostContext {
             ws,
             sessions,
             invoker,
+            registry,
         }
     }
 
@@ -89,16 +100,37 @@ impl HostContext {
             Local::now().date_naive().to_string()
         }
     }
+
+    /// 该槽位是否为密文：查不到 manifest 时按密文处理（安全兜底）。
+    fn secret_slot(&self, slot: &str) -> bool {
+        let Some(registry) = self.registry.upgrade() else {
+            return true;
+        };
+        registry
+            .installed()
+            .into_iter()
+            .find(|loaded| loaded.plugin_id == self.plugin_id())
+            .and_then(|loaded| {
+                loaded
+                    .package
+                    .manifest
+                    .credential_spec
+                    .iter()
+                    .find(|spec| spec.name == slot)
+                    .map(|spec| spec.secret)
+            })
+            .unwrap_or(true)
+    }
 }
 
 impl CtxBackend for HostContext {
     fn credentials_get(&self, slot: &str) -> Result<Option<String>, String> {
         let plugin_id = self.plugin_id().to_string();
         let instance_id = self.instance_id().to_string();
-        let cipher = self.db.with_writer(|conn| {
+        let stored = self.db.with_writer(|conn| {
             let mut stmt = conn
                 .prepare(
-                    "SELECT cipherText FROM plugin_credential \
+                    "SELECT cipherText, secret FROM plugin_credential \
                      WHERE pluginId = ? AND instanceId = ? AND slot = ?",
                 )
                 .map_err(|error| error.to_string())?;
@@ -106,15 +138,22 @@ impl CtxBackend for HostContext {
                 .query((plugin_id.as_str(), instance_id.as_str(), slot))
                 .map_err(|error| error.to_string())?;
             match rows.next().map_err(|error| error.to_string())? {
-                Some(row) => Ok(Some(row.get::<_, String>(0).map_err(|e| e.to_string())?)),
+                Some(row) => Ok(Some((
+                    row.get::<_, String>(0).map_err(|e| e.to_string())?,
+                    row.get::<_, i64>(1).map_err(|e| e.to_string())? != 0,
+                ))),
                 None => Ok(None),
             }
         })?;
-        let Some(cipher) = cipher else {
+        let Some((stored, secret)) = stored else {
             return Ok(None);
         };
+        // 非敏感槽位按明文存储，直接返回，便于跨设备同步
+        if !secret {
+            return Ok(Some(stored));
+        }
         let sealed = base64::engine::general_purpose::STANDARD
-            .decode(cipher)
+            .decode(stored)
             .map_err(|_| "凭据密文不是合法 base64".to_string())?;
         // 解不开（换账户/重装）按「没有凭据」处理，让用户重新登录
         match self.secret.open(&sealed) {
@@ -138,19 +177,26 @@ impl CtxBackend for HostContext {
             })?;
             return Ok(());
         };
-        let sealed = self.secret.seal(value.as_bytes())?;
-        let cipher = base64::engine::general_purpose::STANDARD.encode(sealed);
+        // manifest 声明为 secret: false 的槽位以明文落库，允许参与多设备同步
+        let secret = self.secret_slot(slot);
+        let stored = if secret {
+            base64::engine::general_purpose::STANDARD.encode(self.secret.seal(value.as_bytes())?)
+        } else {
+            value.to_string()
+        };
         let now = Self::now_millis();
         self.db.with_writer(|conn| {
             conn.execute(
-                "INSERT OR REPLACE INTO plugin_credential(pluginId, instanceId, slot, cipherText, updatedAt) \
-                 VALUES (?, ?, ?, ?, ?)",
+                "INSERT OR REPLACE INTO plugin_credential\
+                     (pluginId, instanceId, slot, cipherText, updatedAt, secret) \
+                 VALUES (?, ?, ?, ?, ?, ?)",
                 (
                     plugin_id.as_str(),
                     instance_id.as_str(),
                     slot,
-                    cipher.as_str(),
+                    stored.as_str(),
                     now,
+                    i64::from(secret),
                 ),
             )
             .map_err(|error| error.to_string())?;
@@ -404,6 +450,22 @@ impl CtxBackend for HostContext {
         backfill_service::start(invoker, &self.scope, days)
     }
 
+    /// `ctx.task.run`：宿主另起线程按批调用插件导出的 `taskStep`。
+    ///
+    /// 复用同一个 `PluginInvoker`（`ctx.backfill` 也是这么做的），
+    /// 因此任务与用户调用共用插件单线程，批次之间自然让出。
+    fn task_run(&self, request: &PluginTaskRunRequest) -> Result<i64, String> {
+        let invoker = self
+            .invoker
+            .clone()
+            .ok_or_else(|| "插件调用能力未装配，无法启动后台任务".to_string())?;
+        lifeboard_core::services::plugin_task::start(invoker, &self.scope, request)
+    }
+
+    fn task_status(&self, id: i64) -> Option<PluginTaskStatus> {
+        lifeboard_core::services::plugin_task::status(id)
+    }
+
     fn ws_call(
         &self,
         name: &str,
@@ -418,5 +480,77 @@ impl CtxBackend for HostContext {
         args: &[serde_json::Value],
     ) -> Result<String, String> {
         self.ws.live_call(name, args)
+    }
+
+    fn instance_id(&self) -> String {
+        self.scope.instance_id.clone()
+    }
+
+    fn dataset_publish(
+        &self,
+        request: &DatasetPublishRequest,
+    ) -> Result<DatasetPublishResult, String> {
+        dataset_store::publish(&self.db, request)
+    }
+
+    fn dataset_query(
+        &self,
+        request: &DatasetQueryRequest,
+    ) -> Result<Option<DatasetQueryResult>, String> {
+        dataset_store::query(&self.db, request)
+    }
+
+    fn dataset_info(
+        &self,
+        provider_plugin_id: &str,
+        provider_instance_id: &str,
+        dataset_key: &str,
+    ) -> Result<Option<DatasetInfo>, String> {
+        dataset_store::info(
+            &self.db,
+            provider_plugin_id,
+            provider_instance_id,
+            dataset_key,
+        )
+    }
+
+    fn dataset_instances(
+        &self,
+        provider_plugin_id: &str,
+        dataset_key: &str,
+    ) -> Result<Vec<String>, String> {
+        dataset_store::instances(&self.db, provider_plugin_id, dataset_key)
+    }
+
+    /// 授权判定：按 provider **当前** manifest 重算声明摘要。
+    ///
+    /// 这样 provider 改了 key/schema/展示名后旧授权自然失效；包内容升级
+    /// 不改变摘要，由既有信任体系负责，不强制用户重新授权。
+    fn dataset_granted(&self, request: &DatasetGrantRequest) -> Result<bool, String> {
+        let Some(registry) = self.registry.upgrade() else {
+            return Ok(false);
+        };
+        let Some(entry) = registry.find(&request.provider_plugin_id) else {
+            return Ok(false);
+        };
+        let Some(declaration) = entry
+            .package
+            .manifest
+            .datasets
+            .iter()
+            .find(|item| item.key == request.dataset_key)
+        else {
+            return Ok(false);
+        };
+        if declaration.schema != request.schema_version {
+            return Ok(false);
+        }
+        let digest = declaration_digest(
+            &request.provider_plugin_id,
+            &declaration.key,
+            declaration.schema,
+            declaration.display_name.as_deref(),
+        );
+        dataset_store::grant_is_valid(&self.db, request, &digest)
     }
 }

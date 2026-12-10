@@ -37,7 +37,7 @@ internal interface SyncFileAccess {
  *
  * ## 未启用 Rust 核心时
  *
- * 同步编排依赖核心的导出/合并/落地，`ui_core=kotlin` 回退时没有这条能力，
+ * 同步编排依赖核心的导出/合并/落地，核心不可用时没有这条能力，
  * 返回明确的「当前内核不支持同步」，而不是让前端看到一个被当成断网的错误。
  */
 internal class AndroidSyncService(
@@ -92,6 +92,9 @@ internal class AndroidSyncService(
         }
         text(params, "cfToken")?.let {
             AndroidSyncConfig.writeToken(settings, secret, it)
+        }
+        text(params, "scopes")?.let {
+            AndroidSyncConfig.writeScopes(settings, it)
         }
         return ok(AndroidSyncConfig.status(settings))
     }
@@ -167,6 +170,25 @@ internal class AndroidSyncService(
             .put("deleted", result.optInt("deleted"))
             .put("devices", result.optInt("devices"))
             .put("at", AndroidSyncConfig.nowMillis())
+
+        // 插件包单独一条内容寻址通道：失败不阻断数据同步，只把原因带回界面
+        if (AndroidSyncConfig.readScopes(settings).split(',').any { it.trim() == "pluginPackages" }) {
+            try {
+                val packages = PluginPackageSync(
+                    com.lifeboard.shared.plugin.fs.AndroidPluginFileSystem(appContext.filesDir),
+                    transport,
+                ).run(rootOf(stored), device)
+                stats.put("packagesUploaded", packages.uploaded)
+                stats.put("packagesDownloaded", packages.downloaded)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                val message = e.message ?: e.javaClass.simpleName
+                log("WARN", "插件包同步失败：$message")
+                stats.put("packagesError", message)
+            }
+        }
+
         AndroidSyncConfig.recordSuccess(settings, stats)
         log(
             "INFO",

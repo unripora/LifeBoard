@@ -126,6 +126,16 @@ fn merge_into(out: &mut SyncSnapshot, base: &SyncSnapshot, remote: &SyncSnapshot
         false,
         stats,
     );
+    out.tables.workflow_job = merge_rows(
+        &out.tables.workflow_job,
+        &base.tables.workflow_job,
+        &remote.tables.workflow_job,
+        "workflow_job",
+        key_uid,
+        "updatedAt",
+        false,
+        stats,
+    );
     out.tables.sync_tombstone = merge_rows(
         &out.tables.sync_tombstone,
         &base.tables.sync_tombstone,
@@ -133,6 +143,66 @@ fn merge_into(out: &mut SyncSnapshot, base: &SyncSnapshot, remote: &SyncSnapshot
         "sync_tombstone",
         key_tombstone,
         "deletedAt",
+        false,
+        stats,
+    );
+    out.tables.plugin_instance = merge_rows(
+        &out.tables.plugin_instance,
+        &base.tables.plugin_instance,
+        &remote.tables.plugin_instance,
+        "plugin_instance",
+        key_plugin_instance,
+        "updatedAt",
+        false,
+        stats,
+    );
+    out.tables.plugin_credential = merge_rows(
+        &out.tables.plugin_credential,
+        &base.tables.plugin_credential,
+        &remote.tables.plugin_credential,
+        "plugin_credential",
+        key_plugin_credential,
+        "updatedAt",
+        false,
+        stats,
+    );
+    out.tables.plugin_credential_hint = merge_rows(
+        &out.tables.plugin_credential_hint,
+        &base.tables.plugin_credential_hint,
+        &remote.tables.plugin_credential_hint,
+        "plugin_credential_hint",
+        key_plugin_credential,
+        "updatedAt",
+        false,
+        stats,
+    );
+    out.tables.plugin_raw_record = merge_rows(
+        &out.tables.plugin_raw_record,
+        &base.tables.plugin_raw_record,
+        &remote.tables.plugin_raw_record,
+        "plugin_raw_record",
+        key_plugin_raw,
+        "timestamp",
+        false,
+        stats,
+    );
+    out.tables.plugin_metric_query = merge_rows(
+        &out.tables.plugin_metric_query,
+        &base.tables.plugin_metric_query,
+        &remote.tables.plugin_metric_query,
+        "plugin_metric_query",
+        key_plugin_raw,
+        "date",
+        false,
+        stats,
+    );
+    out.tables.plugin_dataset = merge_rows(
+        &out.tables.plugin_dataset,
+        &base.tables.plugin_dataset,
+        &remote.tables.plugin_dataset,
+        "plugin_dataset",
+        key_plugin_dataset,
+        "updatedAt",
         false,
         stats,
     );
@@ -246,6 +316,12 @@ fn filter_tombstones(snapshot: &mut SyncSnapshot, stats: &mut MergeStats) {
     removed += retain_alive(
         &mut snapshot.tables.custom_source,
         "custom_source",
+        "uid",
+        &tombstones,
+    );
+    removed += retain_alive(
+        &mut snapshot.tables.workflow_job,
+        "workflow_job",
         "uid",
         &tombstones,
     );
@@ -387,9 +463,11 @@ fn key_daily_record(row: &Value) -> Option<String> {
 
 fn key_metric(row: &Value) -> Option<String> {
     let source = row.get("sourceType")?.as_str()?;
+    // 旧快照没有实例列时落默认账号；不同账号必须独立参与 LWW 仲裁。
+    let instance = row.get("instanceId").and_then(Value::as_str).unwrap_or("");
     let date = row.get("date")?.as_str()?;
     let bucket = row.get("bucket")?.as_str()?;
-    Some(format!("{source}|{date}|{bucket}"))
+    Some(serde_json::to_string(&(source, instance, date, bucket)).expect("指标键序列化不会失败"))
 }
 
 fn key_source_type(row: &Value) -> Option<String> {
@@ -408,4 +486,37 @@ fn key_tombstone(row: &Value) -> Option<String> {
     let kind = row.get("kind")?.as_str()?;
     let uid = row.get("uid")?.as_str()?;
     Some(format!("{kind}|{uid}"))
+}
+
+fn key_plugin_instance(row: &Value) -> Option<String> {
+    let plugin = row.get("pluginId")?.as_str()?;
+    let instance = row.get("instanceId").and_then(Value::as_str).unwrap_or("");
+    Some(format!("{plugin}|{instance}"))
+}
+
+fn key_plugin_credential(row: &Value) -> Option<String> {
+    let plugin = row.get("pluginId")?.as_str()?;
+    let instance = row.get("instanceId").and_then(Value::as_str).unwrap_or("");
+    let slot = row.get("slot")?.as_str()?;
+    Some(format!("{plugin}|{instance}|{slot}"))
+}
+
+/// 原始条目与查询痕迹共用业务键 `(pluginId, instanceId, date, metricKey)`。
+fn key_plugin_raw(row: &Value) -> Option<String> {
+    let plugin = row.get("pluginId")?.as_str()?;
+    let instance = row.get("instanceId").and_then(Value::as_str).unwrap_or("");
+    let date = row.get("date")?.as_str()?;
+    let metric = row.get("metricKey")?.as_str()?;
+    Some(format!("{plugin}|{instance}|{date}|{metric}"))
+}
+
+fn key_plugin_dataset(row: &Value) -> Option<String> {
+    let provider = row.get("providerPluginId")?.as_str()?;
+    let instance = row
+        .get("providerInstanceId")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let key = row.get("datasetKey")?.as_str()?;
+    let record = row.get("recordId")?.as_str()?;
+    Some(format!("{provider}|{instance}|{key}|{record}"))
 }

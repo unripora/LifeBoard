@@ -25,68 +25,75 @@
   --topbar-card-size: 30px;
 }
 
-/* ---------- 默认配色 · 浅色 ---------- */
+/* ---------- 默认配色 · 浅色（简约 · 多巴胺） ---------- */
 :root[data-theme="light"] {
-  --primary: #70824a;
-  --on-primary: #ffffff;
-  --primary-container: #e6ebd9;
-  --on-primary-container: #2e4a22;
-  --secondary: #9a8b7a;
-  --on-secondary: #ffffff;
-  --secondary-container: #efe8e0;
-  --on-secondary-container: #3a3128;
-  --tertiary: #9a6b7e;
-  --background: #f0f4f2;
-  --on-background: #2e4a22;
-  --surface: #faf7f0;
-  --on-surface: #2e4a22;
-  --surface-variant: #eaefea;
-  --on-surface-variant: #6b7a65;
-  --outline: #dde5dc;
-  --outline-variant: #eaefea;
-  --error: #b3261e;
+  --primary: #ff6b2c;
+  --on-primary: #1f1300;
+  --primary-container: #ffe6d5;
+  --on-primary-container: #7a2e00;
+  --secondary: #ffd23f;
+  --on-secondary: #3a2a00;
+  --secondary-container: #fff3c4;
+  --on-secondary-container: #5c4300;
+  --tertiary: #2ed3c6;
+  --background: #ffffff;
+  --on-background: #141414;
+  --surface: #ffffff;
+  --on-surface: #141414;
+  --surface-variant: #fff4ec;
+  --on-surface-variant: #6b6b6b;
+  --outline: #e8e2dc;
+  --outline-variant: #f0eae4;
+  --error: #d92d20;
   --on-error: #ffffff;
-  --error-container: #f9dedc;
-  --on-error-container: #410e0b;
+  --error-container: #fee4e2;
+  --on-error-container: #4a0b06;
   --chart-1: var(--primary);
-  --chart-2: #9a6b7e;
-  --chart-3: #9a8b7a;
-  --chart-4: #b3261e;
-  --chart-5: #6f8f8a;
+  --chart-2: #ff5c8a;
+  --chart-3: #ffc93c;
+  --chart-4: #2ed3c6;
+  --chart-5: #7c5cff;
 }
 
-/* ---------- 默认配色 · 深色 ---------- */
+/* ---------- 默认配色 · 深色（简约 · 多巴胺） ---------- */
 :root[data-theme="dark"] {
-  --primary: #b4c8b0;
-  --on-primary: #1a201c;
-  --primary-container: #3a4a35;
-  --on-primary-container: #dce8d8;
-  --secondary: #c2b8a8;
-  --on-secondary: #1a201c;
-  --secondary-container: #3e3a32;
-  --on-secondary-container: #e8e0d4;
-  --tertiary: #d9cce8;
-  --background: #1a201c;
-  --on-background: #e8e4da;
-  --surface: #242c27;
-  --on-surface: #e8e4da;
-  --surface-variant: #2f3833;
-  --on-surface-variant: #9aa396;
-  --outline: #3c463f;
-  --outline-variant: #2f3833;
-  --error: #f2b8b5;
-  --on-error: #601410;
+  --primary: #ff8a4c;
+  --on-primary: #2a1200;
+  --primary-container: #5a2a0c;
+  --on-primary-container: #ffd9c2;
+  --secondary: #ffd75e;
+  --on-secondary: #2a1f00;
+  --secondary-container: #4a3a00;
+  --on-secondary-container: #ffeaa8;
+  --tertiary: #4fe3d8;
+  --background: #121212;
+  --on-background: #f5f5f5;
+  --surface: #1c1c1e;
+  --on-surface: #f5f5f5;
+  --surface-variant: #262626;
+  --on-surface-variant: #b3b3b3;
+  --outline: #3a3a3a;
+  --outline-variant: #2a2a2a;
+  --error: #ff8a80;
+  --on-error: #3a0906;
   --error-container: #8c1d18;
   --on-error-container: #f9dedc;
   --chart-1: var(--primary);
-  --chart-2: #d9cce8;
-  --chart-3: #c2b8a8;
-  --chart-4: #f2b8b5;
-  --chart-5: #8fa8b8;
+  --chart-2: #ff7aa2;
+  --chart-3: #ffd75e;
+  --chart-4: #4fe3d8;
+  --chart-5: #9d84ff;
 }
 
 * {
   box-sizing: border-box;
+  /* Android WebView 默认给可点元素盖一层蓝色高亮，统一去掉 */
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* 触摸/鼠标点击后的焦点轮廓只在键盘导航时出现，避免点按残留蓝框 */
+:focus:not(:focus-visible) {
+  outline: none;
 }
 
 html,
@@ -113,6 +120,13 @@ body {
   display: flex;
   flex-direction: column;
   height: 100%;
+  /* 系统栏安全区由原生注入（--lb-safe-*），页面铺满整屏，
+     只在内容布局上让开状态栏、手势条与刘海；背景仍由 body 画到屏幕边缘 */
+  padding-top: var(--lb-safe-top, env(safe-area-inset-top, 0px));
+  padding-bottom: var(--lb-safe-bottom, env(safe-area-inset-bottom, 0px));
+  padding-left: var(--lb-safe-left, env(safe-area-inset-left, 0px));
+  padding-right: var(--lb-safe-right, env(safe-area-inset-right, 0px));
+  box-sizing: border-box;
 }
 
 /* 顶栏下方的页面主体：宽屏横向（侧栏 + 内容），窄屏纵向 */
@@ -343,7 +357,7 @@ body {
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 8px 12px calc(8px + env(safe-area-inset-bottom, 0px));
+  padding: 8px 12px;
   border-top: 1px solid var(--outline-variant);
   background: color-mix(in srgb, var(--surface) 80%, transparent);
   backdrop-filter: blur(12px);
@@ -1620,6 +1634,91 @@ body {
   border-top: 1px solid var(--outline);
 }
 
+/* feed 节点（M-capabilities）：一组可点条目，缩略图 + 标题/摘要 + 时间 */
+.lb-node-feed {
+  display: flex;
+  flex-direction: column;
+}
+
+.lb-node-feed-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 0;
+  border-top: 1px solid var(--outline);
+}
+
+.lb-node-feed-row:first-child {
+  border-top: 0;
+}
+
+.lb-node-feed-thumb {
+  width: 44px;
+  height: 44px;
+  flex: 0 0 auto;
+  border-radius: 10px;
+  object-fit: cover;
+  background: var(--surface-variant);
+}
+
+.lb-node-feed-main {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.lb-node-feed-title {
+  color: var(--on-surface);
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lb-node-feed-subtitle {
+  color: var(--on-surface-variant);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lb-node-feed-time {
+  flex: 0 0 auto;
+  color: var(--on-surface-variant);
+  font-size: 11px;
+}
+
+/* audio / video 节点：主文档内联播放器（折叠后不受插件 iframe 卸载影响） */
+.lb-node-media {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lb-node-media-title {
+  color: var(--on-surface);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.lb-node-media-subtitle {
+  color: var(--on-surface-variant);
+  font-size: 12px;
+}
+
+.lb-node-media-video {
+  width: 100%;
+  border-radius: 10px;
+  background: var(--surface-variant);
+}
+
+.lb-node-media-audio {
+  width: 100%;
+}
+
 .lb-node-clickable {
   cursor: pointer;
 }
@@ -1871,10 +1970,42 @@ body {
   display: flex;
   flex: 1;
   min-width: 0;
-  flex-direction: column;
-  gap: 4px;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
   color: inherit;
   text-decoration: none;
+}
+
+/* 插件图标：有 logo 用原色图片，没有则用首字母方块 */
+.lb-plugin-logo {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--surface-variant);
+  color: var(--on-surface-variant);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.lb-plugin-logo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.lb-plugin-body {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 4px;
 }
 
 .lb-plugin-title {
@@ -1888,6 +2019,41 @@ body {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+/* 列表上的沉浸式入口：显示器图标，点击直接进全屏页 */
+.lb-plugin-surface {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--on-surface-variant);
+  cursor: pointer;
+}
+
+.lb-plugin-surface:hover {
+  background: var(--surface-variant);
+  color: var(--primary);
+}
+
+/* 沉浸式配置块的测速结果 */
+.lb-surface-probe {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.lb-surface-probe-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-wrap: anywhere;
 }
 
 .lb-pill-warn {
@@ -2018,6 +2184,95 @@ body {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+}
+
+/* 插件详情页顶部：名称 + 版本 + 登录信息同一行，窄屏自动折行 */
+.lb-detail-ident {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.lb-detail-ident .lb-page-title {
+  margin: 0;
+}
+
+/* 详情页头部插件图标：与列表同一套 data URI，原色渲染 */
+.lb-detail-logo {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface-variant);
+}
+
+.lb-detail-logo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+/* 详情页页签条：横向滚动，避免窄屏把页签压成多行 */
+.lb-tabs {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 4px;
+  margin: 12px 0 14px;
+  border-bottom: 1px solid var(--outline-variant);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.lb-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.lb-tab {
+  flex: 0 0 auto;
+  padding: 8px 14px 10px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--on-surface-variant);
+  font: inherit;
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.lb-tab:hover {
+  color: var(--on-surface);
+}
+
+.lb-tab-active {
+  border-bottom-color: var(--primary);
+  color: var(--primary);
+  font-weight: 600;
+}
+
+/* 卡片、悬浮窗里的 tabs：就地切换，不占页面级间距 */
+.lb-node-tabs {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.lb-node-tabs > .lb-tabs {
+  margin: 0;
+}
+
+.lb-node-tabs-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
 /* 插件详情区块顺序（S2）：一行一块，右侧 ↑↓ */
@@ -3315,7 +3570,7 @@ body {
 @media (max-width: 639px), (max-width: 839px) and (orientation: portrait) {
   .lb-nav {
     order: 0;
-    padding: 8px 12px calc(8px + env(safe-area-inset-top, 0px));
+    padding: 8px 12px;
     border-top: 0;
     border-bottom: 1px solid var(--outline-variant);
   }
@@ -4003,20 +4258,42 @@ body {
   flex: 1;
   min-height: 0;
   overflow: hidden;
+  /* M8：插件声明的外框圆角；未声明时为 0，与旧行为一致 */
+  border-radius: var(--lb-surface-radius, 0);
 }
 
 /* 常驻退出入口：跨域 iframe 会吃掉键盘事件（Esc 只在宿主持有焦点时生效），
    所以折叠/关闭必须有自己的可点击按钮，且压在 iframe 之上。 */
+/* 声明式控件位置（M8）：每组按钮按插件声明的角位渲染，
+   未声明时与旧行为一致（两个按钮都在右上）。 */
 .lb-surface-actions {
   position: absolute;
-  top: calc(8px + env(safe-area-inset-top, 0px));
-  right: 10px;
   z-index: 10;
   display: flex;
   gap: 6px;
   /* 默认半透明，避免遮挡网页内容；触摸端没有 hover，靠字号与底色保证可见 */
   opacity: 0.62;
   transition: opacity 0.16s ease;
+}
+
+.lb-surface-actions--top-right {
+  top: calc(8px + var(--lb-safe-top, env(safe-area-inset-top, 0px)));
+  right: 10px;
+}
+
+.lb-surface-actions--top-left {
+  top: calc(8px + var(--lb-safe-top, env(safe-area-inset-top, 0px)));
+  left: 10px;
+}
+
+.lb-surface-actions--bottom-right {
+  right: 10px;
+  bottom: calc(10px + var(--lb-safe-bottom, env(safe-area-inset-bottom, 0px)));
+}
+
+.lb-surface-actions--bottom-left {
+  left: 10px;
+  bottom: calc(10px + var(--lb-safe-bottom, env(safe-area-inset-bottom, 0px)));
 }
 
 .lb-surface-actions:hover,
@@ -4026,7 +4303,9 @@ body {
 
 .lb-surface-action {
   padding: 5px 12px;
-  border: 1px solid var(--outline-variant);
+  /* M8：主题色影响控件描边；未声明时退回原来的 outline-variant */
+  border: 1px solid
+    color-mix(in srgb, var(--lb-surface-accent, var(--outline-variant)) 45%, var(--outline-variant));
   border-radius: 999px;
   background: color-mix(in srgb, var(--background) 88%, transparent);
   color: var(--on-surface);
@@ -4034,7 +4313,8 @@ body {
   line-height: 1.4;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
-  backdrop-filter: blur(8px);
+  /* M8：声明式控件背景模糊；未声明时保持原来的 8px */
+  backdrop-filter: blur(var(--lb-surface-blur, 8px));
 }
 
 .lb-surface-action:active {
@@ -4072,29 +4352,49 @@ body {
   height: 100%;
 }
 
-/* 折叠态浮标（P1）：不盖住壳，只在右侧留一枚可拖动的小胶囊 */
+/* 折叠态浮标：贴边圆角小方块，展开后变成长条（手机点击 / 桌面悬停） */
 .lb-surface-badge {
   position: fixed;
   z-index: 80;
   display: flex;
   align-items: center;
   gap: 8px;
-  max-width: 196px;
-  padding: 7px 12px 7px 9px;
   border: 1px solid var(--outline-variant);
-  border-radius: 999px;
   background: var(--surface);
   color: var(--on-surface);
   box-shadow: 0 4px 14px color-mix(in srgb, var(--on-surface) 16%, transparent);
   font-size: 11px;
-  cursor: grab;
+  cursor: pointer;
   user-select: none;
   -webkit-user-select: none;
   /* 拖动时不要让浏览器接管手势（触屏滚动/长按选中） */
   touch-action: none;
+  overflow: hidden;
+  transition: max-width 140ms ease, padding 140ms ease;
 }
 
-.lb-surface-badge:active {
+.lb-surface-badge--collapsed {
+  width: 56px;
+  height: 56px;
+  max-width: 56px;
+  padding: 0;
+  justify-content: center;
+  border-radius: 16px;
+}
+
+.lb-surface-badge--expanded {
+  max-width: 220px;
+  padding: 7px 12px 7px 9px;
+  border-radius: 16px;
+}
+
+/* 方块态只留图标：宽度固定，文字与遥控按钮整体收起 */
+.lb-surface-badge--collapsed .lb-surface-badge-text,
+.lb-surface-badge--collapsed .lb-surface-badge-actions {
+  display: none;
+}
+
+.lb-surface-badge--expanded:active {
   cursor: grabbing;
 }
 
@@ -4113,6 +4413,12 @@ body {
   border-radius: 50%;
   background: var(--surface-variant);
   color: var(--primary);
+}
+
+.lb-surface-badge--collapsed .lb-surface-badge-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
 }
 
 .lb-surface-badge-text {
@@ -4136,8 +4442,8 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-/* P2：有播放会话时浮标兼作遥控器，宽度让给曲名与进度 */
-.lb-surface-badge--media {
+/* P2：有播放会话时，展开态宽度让给曲名与进度；方块态仍保持 56px */
+.lb-surface-badge--media.lb-surface-badge--expanded {
   max-width: 268px;
   padding-right: 6px;
 }
@@ -4230,4 +4536,174 @@ body {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+
+/* ---------- Android 顶栏卡片半屏 ---------- */
+
+/* 半屏打开时锁住背景列表滚动 */
+.lb-sheet-lock .lb-content {
+  overflow: hidden;
+}
+
+.lb-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  justify-content: center;
+  background: color-mix(in srgb, #000 34%, transparent);
+  animation: lb-sheet-fade 0.16s ease-out;
+}
+
+.lb-sheet {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 560px;
+  height: 52vh;
+  max-height: 480px;
+  /* 与 lb-shell 同一套状态栏安全区，避免半屏头部被系统状态栏压住 */
+  margin-top: var(--lb-safe-top, env(safe-area-inset-top, 0px));
+  padding: 4px 14px calc(12px + env(safe-area-inset-bottom, 0));
+  border-radius: 0 0 16px 16px;
+  background: var(--surface);
+  box-shadow: 0 18px 48px color-mix(in srgb, #000 34%, transparent);
+  animation: lb-sheet-in 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.lb-sheet-head {
+  position: relative;
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  height: 34px;
+}
+
+.lb-sheet-grip {
+  width: 36px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--outline-variant);
+}
+
+.lb-sheet-title {
+  margin-left: 8px;
+  font-size: 12px;
+  color: var(--on-surface-variant);
+}
+
+.lb-sheet-close {
+  position: absolute;
+  right: 0;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--on-surface-variant);
+  font-size: 12px;
+}
+
+.lb-sheet-body {
+  flex: 1;
+  min-height: 0;
+  padding: 8px 0;
+  overflow-y: auto;
+}
+
+/* 半屏里卡片换行排列，不横向滚动 */
+.lb-sheet-body .lb-topbar-cards {
+  flex-wrap: wrap;
+  overflow-x: visible;
+  row-gap: 8px;
+}
+
+/* 编辑抽屉是 fixed 定位，必须压在半屏遮罩之上才能操作 */
+.lb-sheet-lock .lb-topbar-drawer {
+  z-index: 62;
+}
+
+@keyframes lb-sheet-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes lb-sheet-in {
+  from { transform: translateY(-14px); opacity: 0.6; }
+  to { transform: translateY(0); opacity: 1; }
+}
+
+/* ---------- 设置页分块与问号提示 ---------- */
+
+.lb-settings-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--outline-variant);
+  border-radius: 14px;
+  background: var(--surface);
+}
+
+.lb-settings-block + .lb-settings-block {
+  margin-top: 14px;
+}
+
+.lb-settings-block-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 22px;
+}
+
+.lb-settings-block-head .lb-section-heading {
+  margin: 0;
+}
+
+/* 块内说明统一零外边距，间距交给容器 gap，消除「有时空行有时不空」 */
+.lb-settings-block .lb-hint {
+  margin: 0;
+  line-height: 1.6;
+}
+
+.lb-hinttip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.lb-hinttip-mark {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--outline-variant);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--on-surface-variant);
+  font-size: 11px;
+  line-height: 1;
+  cursor: help;
+}
+
+.lb-hinttip-mark:hover,
+.lb-hinttip-mark[aria-expanded='true'] {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.lb-hinttip-body {
+  position: absolute;
+  top: 24px;
+  left: 0;
+  z-index: 40;
+  width: min(300px, 74vw);
+  padding: 8px 10px;
+  border: 1px solid var(--outline-variant);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 10px 28px color-mix(in srgb, #000 18%, transparent);
+  color: var(--on-surface-variant);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: normal;
 }

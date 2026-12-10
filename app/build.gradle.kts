@@ -26,7 +26,7 @@ android {
         // 当前 epoch 分钟约 2.9e7，远低于 Android 上限 2.1e9，可长期单调递增。
         val buildStamp = (System.currentTimeMillis() / 60_000L).toInt()
         versionCode = 10_000 + buildStamp
-        versionName = "0.4.12"
+        versionName = "0.5.0"
         // 原 :server 的 androidTest 已并入本模块（M3-3.6）。
         // CredentialVault 依赖 Android Keystore / GCM，JVM 单测覆盖不到，只能真机跑。
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -178,6 +178,10 @@ dependencies {
     // 扫码入库（QCBookLog M1）：zxing-android-embedded 提供相机预览与条码解码，
     // 宿主只负责包一层 Activity 与桥方法
     implementation(libs.zxing.android.embedded)
+    // 系统级后台音频（Media3）：ExoPlayer 作为 Android 播放真源，
+    // MediaSessionService 负责前台服务、媒体会话与通知/锁屏控制
+    implementation(libs.androidx.media3.exoplayer)
+    implementation(libs.androidx.media3.session)
     // M3：Web 壳的 JS 接口要拼 `__lifeboardResolve` 的 JSON 字面量，
     // 用与桥/DTO 同一套 kotlinx.serialization（shared 里是 implementation，不外溢）
     implementation(libs.kotlinx.serialization.json)

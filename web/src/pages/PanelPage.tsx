@@ -71,6 +71,8 @@ export function PanelPage() {
   if (tab.route === 'remind') return <Navigate to="/remind" replace />
   if (tab.route === 'notice') return <Navigate to="/notice" replace />
   if (tab.route === 'debug') return <Navigate to="/debug" replace />
+  // 任务编排是独立页面（列表 + 编辑），页签只作为入口
+  if (tab.route === 'tasks') return <Navigate to="/tasks" replace />
 
   const cards = (data.cardsByTab[tab.tabId] ?? []).slice().sort((a, b) => a.order - b.order)
   const pendingPage = tab.route != null && tab.route !== 'panel'

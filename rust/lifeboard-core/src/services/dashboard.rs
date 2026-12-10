@@ -11,10 +11,11 @@ use serde_json::{json, Map, Value};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// 内置页签：`(tabId, route, 默认名)`，顺序即首次安装顺序。
-pub const BUILTIN_TABS: [(&str, &str, &str); 9] = [
+pub const BUILTIN_TABS: [(&str, &str, &str); 10] = [
     ("builtin_panel", "panel", "面板"),
     ("builtin_rules", "rules", "规则"),
     ("builtin_trend", "trend", "趋势"),
+    ("builtin_tasks", "tasks", "任务"),
     ("builtin_metrics", "metrics", "指标"),
     ("builtin_remind", "remind", "提醒"),
     ("builtin_notice", "notice", "通知源"),
@@ -276,6 +277,32 @@ impl<'a> DashboardService<'a> {
                         ],
                     )
                     .map_err(|e| e.to_string())?;
+                }
+            }
+            // 老用户补齐新增的内置页签：只补缺失项，不改动用户已调整的顺序与名称
+            let mut next_order: i64 = tx
+                .query_row(
+                    "SELECT COALESCE(MAX(`order`), -1) + 1 FROM dashboard_tab",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            for (tab_id, _, name) in BUILTIN_TABS {
+                let exists: i64 = tx
+                    .query_row(
+                        "SELECT COUNT(*) FROM dashboard_tab WHERE tabId = ?",
+                        [tab_id],
+                        |row| row.get(0),
+                    )
+                    .map_err(|e| e.to_string())?;
+                if exists == 0 {
+                    tx.execute(
+                        "INSERT INTO dashboard_tab(tabId,name,`order`,isBuiltin,enabled,updatedAt) \
+                         VALUES (?,?,?,?,1,CAST(strftime('%s','now') AS INTEGER) * 1000)",
+                        rusqlite::params![tab_id, name, next_order, 1],
+                    )
+                    .map_err(|e| e.to_string())?;
+                    next_order += 1;
                 }
             }
             for retired in RETIRED_TAB_IDS {

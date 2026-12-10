@@ -6,7 +6,7 @@ package com.lifeboard.server.notice
  * [SystemNoticeReceiver] 是 exported 接收器：没有权限保护的导出广播，任意应用都能
  * 伪造，因此不能仅凭「收到上报」就认为 Xposed 通道生效。Android 14（API 34）起，
  * 发送方可以主动共享身份，接收器用 `getSentFromUid()` 就能确认这条广播确实来自
- * system_server（UID 1000）。更早的系统版本拿不到发送方身份，只能按旧口径放行。
+ * system_server（UID 1000）。更早的系统版本没有该身份信息源，因此 fail-closed。
  *
  * 判定逻辑做成纯函数：不依赖 Android 类型，单元测试可直接覆盖各分支。
  */
@@ -27,11 +27,11 @@ object SystemNoticeSource {
      * @param senderUid 发送方 UID；[UNKNOWN_UID] 表示拿不到（发送方未共享身份）
      * @param sdkInt 当前系统版本
      *
-     * API 34 起 fail-closed：只有确认为 system_server 才放行，拿不到身份也丢弃，
-     * 由通知监听通道兜底；旧系统没有这个信息源，保持既有行为。
+     * 所有系统版本都要求确认发送方 UID 为 system_server；旧系统拿不到身份时 fail-closed，
+     * 由通知监听通道兜底。
      */
     fun isTrustedReport(senderUid: Int?, sdkInt: Int): Boolean {
-        if (sdkInt < SENDER_UID_SINCE_SDK) return true
+        if (sdkInt < SENDER_UID_SINCE_SDK) return false
         return senderUid == SYSTEM_UID
     }
 }

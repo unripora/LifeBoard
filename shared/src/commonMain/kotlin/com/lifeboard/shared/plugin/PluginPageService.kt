@@ -347,6 +347,8 @@ class PluginPageService(
             // 超时也要给登录入口：否则用户只剩「待确认」，既不登录也无重试入口
             needsLoginAction = needsLogin && trusted && (loggedOut || authQuery == null),
             authStateUnknown = asked && authQuery == null,
+            logo = logo,
+            surfaceAvailable = surfaceAvailable,
         )
     }
 
@@ -402,6 +404,10 @@ data class PluginRowDto(
     val needsLoginAction: Boolean,
     /** 这次没问出登录态（超时/运行时未就绪），界面显示「待确认」 */
     val authStateUnknown: Boolean,
+    /** manifest `logo` 的 data URI；未声明或读取失败为 null */
+    val logo: String? = null,
+    /** 是否声明了沉浸式页面能力；列表据此显示显示器图标 */
+    val surfaceAvailable: Boolean = false,
 )
 
 /** `plugin.page` 的返回结构 */

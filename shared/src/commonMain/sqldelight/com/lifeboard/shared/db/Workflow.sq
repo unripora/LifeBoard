@@ -1,0 +1,97 @@
+-- 任务编排（Workflow）表。
+--
+-- 与打卡任务 `task` 区分：这里描述的是「什么时候触发、触发后按顺序做什么」，
+-- 不参与打卡判定与得分。
+--
+-- 触发条件与执行步骤都存成 JSON：
+--   1) 两者永远整组读写，拆表只会增加联查；
+--   2) 与 `task.windows` 的编码思路一致，解析交给纯函数，可单测。
+CREATE TABLE `workflow_job` (
+    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+    `name` TEXT NOT NULL,
+    `enabled` INTEGER NOT NULL,
+    `matchMode` TEXT NOT NULL,
+    `triggersJson` TEXT NOT NULL,
+    `actionsJson` TEXT NOT NULL,
+    `remindLevel` INTEGER NOT NULL,
+    `finishRemindLevel` INTEGER NOT NULL,
+    -- 「且」模式本轮已满足的触发：{"date":"2026-12-09","ids":[1,2]}，按自然日失效
+    `satisfiedTriggers` TEXT NOT NULL DEFAULT '{}',
+    `updatedAt` INTEGER NOT NULL
+);
+
+-- 每次执行的记录。只保留最近若干条，由写入方按任务裁剪。
+CREATE TABLE `workflow_run` (
+    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+    `jobId` INTEGER NOT NULL,
+    `triggerKind` TEXT NOT NULL,
+    `startedAt` INTEGER NOT NULL,
+    `finishedAt` INTEGER,
+    `status` TEXT NOT NULL,
+    `message` TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS `index_workflow_run_jobId` ON `workflow_run` (`jobId`);
+CREATE INDEX IF NOT EXISTS `index_workflow_run_startedAt` ON `workflow_run` (`startedAt`);
+
+-- ============ 查询 ============
+
+selectAllJobs:
+SELECT * FROM `workflow_job` ORDER BY `id` ASC;
+
+selectEnabledJobs:
+SELECT * FROM `workflow_job` WHERE `enabled` = 1 ORDER BY `id` ASC;
+
+selectJobById:
+SELECT * FROM `workflow_job` WHERE `id` = ?;
+
+insertJob:
+INSERT OR REPLACE INTO `workflow_job`(
+    `id`, `name`, `enabled`, `matchMode`, `triggersJson`, `actionsJson`,
+    `remindLevel`, `finishRemindLevel`, `satisfiedTriggers`, `updatedAt`
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(strftime('%s','now') AS INTEGER) * 1000);
+
+-- 新增任务（省略 id）：把 0 写进 AUTOINCREMENT 主键会真的存成 0，
+-- 之后 last_insert_rowid() 也拿不到真实 id，因此必须省略该列。
+insertJobAuto:
+INSERT OR REPLACE INTO `workflow_job`(
+    `name`, `enabled`, `matchMode`, `triggersJson`, `actionsJson`,
+    `remindLevel`, `finishRemindLevel`, `satisfiedTriggers`, `updatedAt`
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, CAST(strftime('%s','now') AS INTEGER) * 1000);
+
+deleteJobById:
+DELETE FROM `workflow_job` WHERE `id` = ?;
+
+-- 单独更新「且」的已满足触发，避免为一次累加重写整行
+updateSatisfiedTriggers:
+UPDATE `workflow_job` SET `satisfiedTriggers` = ? WHERE `id` = ?;
+
+-- ---- 运行记录 ----
+
+insertRun:
+INSERT INTO `workflow_run`(
+    `jobId`, `triggerKind`, `startedAt`, `finishedAt`, `status`, `message`
+) VALUES (?, ?, ?, ?, ?, ?);
+
+finishRun:
+UPDATE `workflow_run`
+SET `finishedAt` = ?, `status` = ?, `message` = ?
+WHERE `id` = ?;
+
+selectRunById:
+SELECT * FROM `workflow_run` WHERE `id` = ?;
+
+selectRecentRuns:
+SELECT * FROM `workflow_run` ORDER BY `startedAt` DESC LIMIT ?;
+
+selectRunsByJob:
+SELECT * FROM `workflow_run` WHERE `jobId` = ? ORDER BY `startedAt` DESC LIMIT ?;
+
+deleteRunsByJob:
+DELETE FROM `workflow_run` WHERE `jobId` = ?;
+
+deleteRunsBefore:
+DELETE FROM `workflow_run` WHERE `startedAt` < ?;
+
+selectLastWorkflowId:
+SELECT last_insert_rowid();

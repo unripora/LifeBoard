@@ -11,6 +11,15 @@
     "skin": {
       "script": "surface/skin.js",
       "style": "surface/skin.css"
+    },
+    "effects": {
+      "blur": 10,
+      "radius": 16,
+      "accent": "#4f8cff"
+    },
+    "chrome": {
+      "collapse": "top-left",
+      "close": "top-right"
     }
   },
   "description": "读取 QCBookLog 的阅读总览、近期添加、近期阅读与阅读趋势，支持扫码入库与删除；可用沉浸页直接打开 QCBookLog 网页。",

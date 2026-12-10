@@ -8,6 +8,8 @@ import { useSurface } from '../store/surface'
 import { useWidgets, widgetCacheKey } from '../store/widgets'
 import { InputNodeView, SelectNodeView, SliderNodeView } from './NodeControls'
 import { NodeChat } from './NodeChat'
+import { NodeFeed } from './NodeFeed'
+import { NodeMedia } from './NodeMedia'
 import { NodePicker } from './NodePicker'
 import { NodeQuestion } from './NodeQuestion'
 import { PluginChart } from './PluginChart'
@@ -147,6 +149,15 @@ export function NodeView({
         </div>
       )
     }
+    case 'tabs':
+      return (
+        <TabsNodeView
+          node={node}
+          onAction={onAction}
+          onSessionSubmit={onSessionSubmit}
+          busy={busy}
+        />
+      )
     case 'text':
       return (
         <div className={`lb-node-text${node.card && !isRoot ? ' lb-node-card' : ''}`}>
@@ -347,13 +358,11 @@ export function NodeView({
       return <NodePicker node={node} onAction={onAction} busy={busy} />
     case 'question':
       return <NodeQuestion node={node} onAction={onAction} busy={busy} />
+    case 'feed':
+      return <NodeFeed node={node} onAction={onAction} busy={busy} />
     case 'audio':
     case 'video':
-      return (
-        <div className="lb-node-card lb-node-hint">
-          {node.type === 'audio' ? '音频' : '视频'}暂不支持在本端播放
-        </div>
-      )
+      return <NodeMedia node={node} pluginId={pluginId} />
     default:
       return <div className="lb-node-unsupported">{node.label ?? '此端暂不支持的节点'}</div>
   }
@@ -547,6 +556,66 @@ function Children({
         />
       ))}
     </>
+  )
+}
+
+/**
+ * 页签容器（`tabs`）。
+ *
+ * 详情页会把根上的 `tabs` 提升为整页页签（见 pluginTabs.ts），这里的实现服务于
+ * 嵌套在卡片、悬浮窗或主界面插件卡里的 `tabs`：同一份子树在别处也能就地切换。
+ * 页签名取子节点的 `title`；子节点是 column 时只渲染它的 children，避免标题重复。
+ */
+function TabsNodeView({
+  node,
+  onAction,
+  onSessionSubmit,
+  busy,
+}: {
+  node: PluginNodeDto
+  onAction: ActionHandler
+  onSessionSubmit: (key: string, text: string) => void
+  busy: boolean
+}) {
+  const tabs = node.children ?? []
+  const [active, setActive] = useState(0)
+  if (tabs.length === 0) return null
+  const index = active < tabs.length ? active : 0
+  const current = tabs[index]
+  return (
+    <div className="lb-node-tabs">
+      <div className="lb-tabs" role="tablist">
+        {tabs.map((tab, tabIndex) => (
+          <button
+            key={tab.id ?? tabIndex}
+            type="button"
+            role="tab"
+            aria-selected={tabIndex === index}
+            className={`lb-tab${tabIndex === index ? ' lb-tab-active' : ''}`}
+            onClick={() => setActive(tabIndex)}
+          >
+            {tab.title?.trim() || `页签 ${tabIndex + 1}`}
+          </button>
+        ))}
+      </div>
+      <div className="lb-node-tabs-body" role="tabpanel">
+        {current.type === 'column' ? (
+          <Children
+            node={{ ...current, title: undefined }}
+            onAction={onAction}
+            onSessionSubmit={onSessionSubmit}
+            busy={busy}
+          />
+        ) : (
+          <NodeView
+            node={current}
+            onAction={onAction}
+            onSessionSubmit={onSessionSubmit}
+            busy={busy}
+          />
+        )}
+      </div>
+    </div>
   )
 }
 

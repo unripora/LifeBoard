@@ -32,7 +32,7 @@ pub(super) fn apply_deletions(tx: &Transaction<'_>, tombstones: &[Value]) -> Res
         let deleted_at = row.get("deletedAt").and_then(Value::as_i64)
             .ok_or(SyncError::MissingKey("deletedAt"))?;
         match kind {
-            "task" | "capture_rule" | "custom_source" => {
+            "task" | "capture_rule" | "custom_source" | "workflow_job" => {
                 let Some(id) = lookup_local_id(tx, kind, uid)? else {
                     continue;
                 };

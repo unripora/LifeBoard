@@ -329,8 +329,8 @@ export const useSurface = create<SurfaceStore>((set, get) => ({
     if (previous && previous !== pluginId) {
       // 换插件：先清掉上一个会话的皮肤注册，再切状态
       void get().releaseSkin()
-      suspendMediaOwner(pluginId)
     }
+    suspendMediaOwner(pluginId)
     // 授权与浮标位置并行读，避免进入路径上串行等待两次桥调用
     const [granted, savedPos] = await Promise.all([readSurfaceAuth(pluginId), loadBadgeOnce()])
     if (ticket !== operation) return
@@ -369,7 +369,7 @@ export const useSurface = create<SurfaceStore>((set, get) => ({
       metrics: { ...EMPTY_METRICS, baselineMb },
     })
     // 回到这个插件：被抢占时暂停过的会话接着播，用户自己暂停过的保持暂停
-    void restoreMedia(pluginId)
+    void restoreMedia(pluginId).catch(() => {})
   },
 
   async grant() {

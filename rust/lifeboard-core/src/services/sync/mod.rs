@@ -15,7 +15,9 @@ pub mod backup;
 pub mod codec;
 pub(crate) mod deletion;
 pub mod merge;
+pub mod packages;
 pub mod runner;
+pub mod scopes;
 pub mod snapshot;
 mod source_keys;
 mod streaks;
@@ -33,7 +35,12 @@ pub use backup::{
     RestoreOutcome, MAX_BACKUPS,
 };
 pub use merge::{merge_snapshots, MergeStats};
+pub use packages::{
+    choose_downloads, decode_index, encode_index, local_keys, merge_indexes, PackageEntry,
+    PackageIndex, MAX_PACKAGE_BYTES,
+};
 pub use runner::{run_sync, SyncOutcome};
+pub use scopes::SyncScopes;
 pub use snapshot::{
     apply_settings, apply_snapshot, decode_snapshot, encode_snapshot, export_snapshot,
     replace_snapshot, ApplyStats, SyncSnapshot, SyncTables, FORMAT_VERSION,

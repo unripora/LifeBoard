@@ -1,0 +1,50 @@
+-- v22 -> v23：插件数据集总线（ctx.dataset）。
+--
+-- provider 把数据发布到宿主，consumer 按 seq 游标读取。三张表：
+--   plugin_dataset        数据集记录（内容寻址 upsert，seq 单调递增）
+--   plugin_dataset_state  每个数据集的发布游标与 lastSeq
+--   plugin_dataset_grant  consumer 对 provider 数据集的读取授权
+--
+-- 主键用组合键而不是自增 id + 唯一索引：
+--   1) Rust 侧的结构提取只识别 CREATE TABLE / CREATE INDEX，不识别 CREATE UNIQUE INDEX；
+--   2) 用例约定「除 sync_uid 外不出现唯一索引」。
+-- 组合主键既能保证内容寻址的唯一性，又不违反这两条。
+CREATE TABLE `plugin_dataset` (
+    `providerPluginId` TEXT NOT NULL,
+    `providerInstanceId` TEXT NOT NULL DEFAULT '',
+    `datasetKey` TEXT NOT NULL,
+    `schemaVersion` INTEGER NOT NULL,
+    `seq` INTEGER NOT NULL,
+    `recordId` TEXT NOT NULL,
+    `timestamp` INTEGER NOT NULL,
+    `payload` TEXT NOT NULL,
+    `bytes` INTEGER NOT NULL,
+    `createdAt` INTEGER NOT NULL,
+    `updatedAt` INTEGER NOT NULL,
+    PRIMARY KEY (`providerPluginId`, `providerInstanceId`, `datasetKey`, `recordId`)
+);
+
+CREATE INDEX IF NOT EXISTS `index_plugin_dataset_seq`
+    ON `plugin_dataset` (`providerPluginId`, `providerInstanceId`, `datasetKey`, `seq`);
+
+CREATE TABLE `plugin_dataset_state` (
+    `providerPluginId` TEXT NOT NULL,
+    `providerInstanceId` TEXT NOT NULL DEFAULT '',
+    `datasetKey` TEXT NOT NULL,
+    `schemaVersion` INTEGER NOT NULL,
+    `cursor` TEXT NOT NULL DEFAULT '',
+    `lastSeq` INTEGER NOT NULL DEFAULT 0,
+    `updatedAt` INTEGER NOT NULL,
+    PRIMARY KEY (`providerPluginId`, `providerInstanceId`, `datasetKey`)
+);
+
+CREATE TABLE `plugin_dataset_grant` (
+    `consumerPluginId` TEXT NOT NULL,
+    `providerPluginId` TEXT NOT NULL,
+    `providerInstanceId` TEXT NOT NULL DEFAULT '',
+    `datasetKey` TEXT NOT NULL,
+    `schemaVersion` INTEGER NOT NULL,
+    `declarationDigest` TEXT NOT NULL,
+    `grantedAt` INTEGER NOT NULL,
+    PRIMARY KEY (`consumerPluginId`, `providerPluginId`, `providerInstanceId`, `datasetKey`, `schemaVersion`)
+);

@@ -81,6 +81,14 @@ expect class PluginJsonObject() {
     fun put(key: String, value: Double)
 
     /**
+     * 写入一个长整数值。
+     *
+     * 数据集游标 `seq` / 时间戳是 `Long`，用 `Double` 下发会变成 `3.0`，
+     * 插件侧 `seq === 3` 恒为假。必须保持整数形态。
+     */
+    fun put(key: String, value: Long)
+
+    /**
      * 写入一个布尔值。
      *
      * **不能用字符串代替**：`res.ok` 若下发 `"false"`，插件里 `!res.ok`
@@ -166,6 +174,8 @@ expect class PluginJsonArray() {
      * 若以字符串形态下发，插件侧的求和、均值、比较会静默算错。
      */
     fun put(value: Double)
+
+    fun put(value: Long)
 
     fun put(value: Int)
 

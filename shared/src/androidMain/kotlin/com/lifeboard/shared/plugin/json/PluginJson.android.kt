@@ -58,6 +58,10 @@ actual class PluginJsonObject internal constructor(internal val delegate: JSONOb
         delegate.put(key, value)
     }
 
+    actual fun put(key: String, value: Long) {
+        delegate.put(key, value)
+    }
+
     actual fun put(key: String, value: Boolean) {
         delegate.put(key, value)
     }
@@ -127,6 +131,10 @@ actual class PluginJsonArray internal constructor(internal val delegate: JSONArr
     }
 
     actual fun put(value: Double) {
+        delegate.put(value)
+    }
+
+    actual fun put(value: Long) {
         delegate.put(value)
     }
 

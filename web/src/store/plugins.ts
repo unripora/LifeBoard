@@ -213,7 +213,7 @@ export const usePlugins = create<PluginsStore>((set, get) => {
             ? enabled
               ? `已启用 ${row.displayName}`
               : `已停止使用 ${row.displayName}`
-            : `${enabled ? '启用' : '停止'} ${row.displayName} 失败`,
+            : `${enabled ? '启用' : '停止'} ${row.displayName} 失败：插件可能正在执行后台任务，请等任务结束后重试`,
         )
       } catch (error) {
         set({ message: `${enabled ? '启用' : '停止'}失败：${errorText(error)}` })
@@ -223,9 +223,17 @@ export const usePlugins = create<PluginsStore>((set, get) => {
 
     async uninstall(row, clearData) {
       try {
-        await bridge.call('plugin.uninstall', { pluginId: row.pluginId, clearData })
-        usePluginWeb.getState().invalidate(row.pluginId)
+        const ok = await bridge.call('plugin.uninstall', {
+          pluginId: row.pluginId,
+          clearData,
+        })
         set({ confirmUninstall: null })
+        if (!ok) {
+          // 宿主拒绝的唯一常见原因是后台任务仍在跑，此时抽走包会中断任务
+          await reload(`卸载 ${row.displayName} 失败：插件可能正在执行后台任务，请等任务结束后重试`)
+          return
+        }
+        usePluginWeb.getState().invalidate(row.pluginId)
         await reload(
           clearData
             ? `已卸载 ${row.displayName} 并清除数据`

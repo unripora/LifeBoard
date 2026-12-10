@@ -21,6 +21,7 @@ const STRUCTURE_FILES: &[&str] = &[
     include_str!("../../../../shared/src/commonMain/sqldelight/com/lifeboard/shared/db/Remote.sq"),
     include_str!("../../../../shared/src/commonMain/sqldelight/com/lifeboard/shared/db/Sync.sq"),
     include_str!("../../../../shared/src/commonMain/sqldelight/com/lifeboard/shared/db/Task.sq"),
+    include_str!("../../../../shared/src/commonMain/sqldelight/com/lifeboard/shared/db/Workflow.sq"),
 ];
 
 /// 增量迁移，下标 0 对应 `1.sqm`（v1 → v2）。
@@ -46,6 +47,9 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../../../shared/src/commonMain/sqldelight/com/lifeboard/shared/db/migrations/19.sqm"),
     include_str!("../../../../shared/src/commonMain/sqldelight/com/lifeboard/shared/db/migrations/20.sqm"),
     include_str!("../../../../shared/src/commonMain/sqldelight/com/lifeboard/shared/db/migrations/21.sqm"),
+    include_str!("../../../../shared/src/commonMain/sqldelight/com/lifeboard/shared/db/migrations/22.sqm"),
+    include_str!("../../../../shared/src/commonMain/sqldelight/com/lifeboard/shared/db/migrations/23.sqm"),
+    include_str!("../../../../shared/src/commonMain/sqldelight/com/lifeboard/shared/db/migrations/24.sqm"),
 ];
 
 /// 当前结构的建表语句（仅供新库初始化）。
@@ -117,6 +121,9 @@ mod tests {
         let ddl = current_schema_ddl();
         assert!(ddl.contains("CREATE TABLE `metric`"));
         assert!(ddl.contains("CREATE TABLE `remote_session_cache`"));
+        assert!(ddl.contains("CREATE TABLE `plugin_dataset`"));
+        assert!(ddl.contains("CREATE TABLE `workflow_job`"));
+        assert!(ddl.contains("`satisfiedTriggers`"));
         assert!(ddl.contains("CREATE INDEX IF NOT EXISTS `index_metric_date`"));
         // 命名查询不能被当成 DDL 执行
         assert!(!ddl.contains("SELECT * FROM"));
@@ -124,12 +131,15 @@ mod tests {
 
     #[test]
     fn 迁移编号与版本一一对应() {
-        assert_eq!(MIGRATIONS.len(), 21);
+        assert_eq!(MIGRATIONS.len(), 24);
         assert!(migration_sql(19).unwrap().contains("remote_profile"));
         assert!(migration_sql(20).unwrap().contains("sync_uid"));
         assert!(migration_sql(21).unwrap().contains("plugin_instance"));
+        assert!(migration_sql(22).unwrap().contains("plugin_dataset"));
+        assert!(migration_sql(23).unwrap().contains("workflow_job"));
+        assert!(migration_sql(24).unwrap().contains("plugin_credential_hint"));
         assert!(migration_sql(1).unwrap().contains("raw_notification"));
-        assert!(migration_sql(22).is_none());
+        assert!(migration_sql(25).is_none());
         assert!(migration_sql(0).is_none());
     }
 }

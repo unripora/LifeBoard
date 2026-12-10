@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useAppearance } from '../../store/appearance'
 import { samePalette } from '../../theme/palette'
 import type { SavedTheme } from '../../theme/userThemes'
+import { HintTip } from './HintTip'
 
 /**
  * 我的主题：把当前自定义 CSS 与配色存成命名主题，之后一键切换。
@@ -60,10 +61,10 @@ export function ThemeLibrarySection() {
 
   return (
     <>
-      <div className="lb-section-heading">我的主题</div>
-      <p className="lb-hint">
-        把当前自定义 CSS 与配色存成一套命名主题，之后可以像默认色系一样一键切换。同名保存会覆盖更新。
-      </p>
+      <div className="lb-settings-block-head">
+        <div className="lb-section-heading">我的主题</div>
+        <HintTip text="把当前自定义 CSS 与配色存成一套命名主题，之后可以像默认色系一样一键切换。同名保存会覆盖更新。" />
+      </div>
 
       {themes.length === 0 ? (
         <div className="lb-card-muted">还没有保存的主题。调好 CSS 或配色后点下面的按钮存成一套。</div>

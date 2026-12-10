@@ -34,6 +34,8 @@ internal object AndroidSyncConfig {
     const val KEY_LAST_AT = "sync.last_at"
     const val KEY_LAST_RESULT = "sync.last_result"
     const val KEY_LAST_STATS = "sync.last_stats"
+    /** 本机同步范围（逗号分隔），不随快照同步（D5）。 */
+    const val KEY_SCOPES = "sync.scopes"
 
     const val CHANNEL_WEBDAV = "webdav"
     const val CHANNEL_CLOUDFLARE = "cloudflare"
@@ -167,6 +169,26 @@ internal object AndroidSyncConfig {
             .put("lastAt", settings.getString(KEY_LAST_AT))
             .put("lastResult", settings.getString(KEY_LAST_RESULT))
             .put("lastStats", stats)
+            .put("scopes", readScopes(settings))
+    }
+
+    /** 本机同步范围设置值；未设置时回落为仅核心数据。 */
+    fun readScopes(settings: SettingsStore): String =
+        if (settings.contains(KEY_SCOPES)) settings.getString(KEY_SCOPES) else "core"
+
+    /** 规范化并写入范围：只保留已知标记，顺序固定。 */
+    fun writeScopes(settings: SettingsStore, raw: String) {
+        val known = linkedSetOf<String>()
+        raw.split(',').forEach { token ->
+            when (token.trim()) {
+                "core" -> known.add("core")
+                "pluginConfig" -> known.add("pluginConfig")
+                "pluginData" -> known.add("pluginData")
+                "pluginPackages" -> known.add("pluginPackages")
+                "pluginDatasets" -> known.add("pluginDatasets")
+            }
+        }
+        settings.putString(KEY_SCOPES, known.joinToString(","))
     }
 
     fun recordSuccess(settings: SettingsStore, stats: JSONObject) {

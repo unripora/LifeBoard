@@ -202,6 +202,13 @@ impl PluginRegistry {
         };
         if target.is_file() {
             if let Ok(existing) = package::load(&target) {
+                // 运行租约：任务没结束就覆盖安装会把正在跑的插件代码抽走
+                if task_running(&package.manifest.id) {
+                    let _ = std::fs::remove_file(&staged);
+                    return PluginInstallResult::Failed {
+                        reason: "插件正在执行后台任务，请等任务结束或先取消后再覆盖安装".to_string(),
+                    };
+                }
                 self.set_staged(Some(StagedConflict {
                     path: staged,
                     target_name: target_name.clone(),
@@ -254,6 +261,11 @@ impl PluginRegistry {
                 return false;
             }
         };
+        if task_running(&plugin_id) {
+            // 放回暂存：任务结束后用户可再次确认，而不是丢掉已上传的包
+            self.set_staged(Some(staged));
+            return false;
+        }
         let target_name = format!("{plugin_id}{}", files::JS_SUFFIX);
         let _ = staged.target_name;
         let ok = commit(&staged.path, &target_name);
@@ -303,6 +315,9 @@ impl PluginRegistry {
 
     /// 撤销信任：只停用，不删包、不删数据；但登录态（Cookie）必须立即丢弃。
     pub fn revoke_trust(&self, plugin_id: &str) -> bool {
+        if task_running(plugin_id) {
+            return false;
+        }
         let Some(entry) = self.find(plugin_id) else {
             return false;
         };
@@ -317,6 +332,9 @@ impl PluginRegistry {
 
     /// 卸载：删包、撤销信任；`clear_data` 时连同数据一起清掉。
     pub fn uninstall(&self, plugin_id: &str, clear_data: bool) -> bool {
+        if task_running(plugin_id) {
+            return false;
+        }
         let Some(entry) = self.find(plugin_id) else {
             return false;
         };
@@ -338,6 +356,9 @@ impl PluginRegistry {
 
     /// 清空插件数据但保留包与信任关系。
     pub fn clear_plugin_data(&self, plugin_id: &str) -> bool {
+        if task_running(plugin_id) {
+            return false;
+        }
         let Some(entry) = self.find(plugin_id) else {
             return false;
         };
@@ -387,6 +408,15 @@ impl PluginRegistry {
                 let sql = format!("DELETE FROM {table} WHERE pluginId = ?");
                 let _ = conn.execute(&sql, [&plugin_id]);
             }
+            // 数据集级联：provider 侧记录与游标、consumer/provider 两侧授权
+            for table in ["plugin_dataset", "plugin_dataset_state"] {
+                let sql = format!("DELETE FROM {table} WHERE providerPluginId = ?");
+                let _ = conn.execute(&sql, [&plugin_id]);
+            }
+            let _ = conn.execute(
+                "DELETE FROM plugin_dataset_grant WHERE consumerPluginId = ? OR providerPluginId = ?",
+                [&plugin_id, &plugin_id],
+            );
             Ok(())
         });
         if let Err(error) = result {
@@ -435,6 +465,11 @@ fn commit(staged: &Path, target_name: &str) -> bool {
 }
 
 /// 核心 `PluginHost` 的桌面实现（薄包装，状态都在 [`PluginRegistry`]）。
+/// 该插件是否有运行中的后台任务（运行租约）。
+fn task_running(plugin_id: &str) -> bool {
+    lifeboard_core::services::plugin_task::is_plugin_running(plugin_id)
+}
+
 pub struct PluginRepository {
     registry: Arc<PluginRegistry>,
 }

@@ -140,7 +140,7 @@ pub fn restore_backup(
     push_entry(&mut archive, &current_bytes, &current, "auto");
     write_archive(transport, root, device_id, &archive)?;
 
-    let applied = replace_snapshot(db, &snapshot)?;
+    let applied = replace_snapshot(db, &snapshot, super::scopes::read(settings))?;
     if let Some(store) = settings {
         apply_settings(store, &snapshot.settings);
     }
@@ -164,7 +164,7 @@ pub fn import_local(
     settings: Option<&dyn SettingsStore>,
 ) -> Result<RestoreOutcome, SyncError> {
     let snapshot = decode_snapshot(bytes)?;
-    let applied = replace_snapshot(db, &snapshot)?;
+    let applied = replace_snapshot(db, &snapshot, super::scopes::read(settings))?;
     if let Some(store) = settings {
         apply_settings(store, &snapshot.settings);
     }

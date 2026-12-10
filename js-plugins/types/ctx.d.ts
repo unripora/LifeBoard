@@ -571,6 +571,93 @@ export interface FilesApi {
 }
 
 /**
+ * 插件数据集总线。
+ *
+ * provider 通过 `publish` 把自己的数据交给宿主保存，consumer 在 manifest
+ * `consumes` 声明并通过用户授权后，用 `query` 按 `seq` 游标增量读取。
+ *
+ * ## 三条硬约束
+ *
+ * 1. 只能发布 manifest `datasets` 声明过的数据集；归属由宿主绑定，无法伪造。
+ * 2. 只能读取 `consumes` 里声明过、且已授权的数据集。
+ * 3. `seq` 单调递增且永不重置。遇到 `hasGap` 说明早期记录已被淘汰，
+ *    **不要静默把游标重置为 0**，应先与目标端核对再从 `earliestSeq - 1` 续读。
+ */
+export interface DatasetApi {
+    /**
+     * 发布一批记录。
+     *
+     * `upsert`（默认）按 `recordId` 覆盖：`data` 序列化后完全相同则 no-op，
+     * 不新增行、不分配新 `seq`——可以放心每轮重发同一批数据。
+     * `replace` 会先清空该数据集再写入（`seq` 仍从上一个值续，不会重置）。
+     *
+     * @param options.records 单次最多 500 条、合计不超过 1 MiB，超限整体报错
+     * @returns `lastSeq` 是本次发布后的游标上界
+     */
+    publish(options: {
+        key: string;
+        schema: number;
+        mode?: 'upsert' | 'replace';
+        cursor?: string;
+        records: Array<{ id: string; at?: number; data: unknown }>;
+    }): {
+        accepted: number;
+        unchanged: number;
+        rejected: number;
+        evicted: number;
+        lastSeq: number;
+        updatedAt: number;
+    };
+
+    /**
+     * 按 `seq` 增量读取。
+     *
+     * 只返回 `seq > afterSeq` 的记录，`nextSeq` 供下次调用。
+     * `hasMore` 为真时继续翻页；`hasGap` 为真表示中间有记录已被淘汰。
+     *
+     * @param options.instanceId 省略时按「默认实例 → 唯一实例」消歧；
+     *   provider 有多个账号且无默认实例时报 `DATASET_INSTANCE_AMBIGUOUS`
+     * @param options.limit 1~500，默认 200
+     */
+    query(options: {
+        provider: string;
+        key: string;
+        schema: number;
+        instanceId?: string;
+        afterSeq?: number;
+        limit?: number;
+    }): {
+        records: Array<{ seq: number; id: string; at: number; data: unknown }>;
+        nextSeq: number;
+        hasMore: boolean;
+        hasGap: boolean;
+        earliestSeq: number | null;
+        lastSeq: number;
+        providerInstanceId: string;
+        updatedAt: number;
+    };
+
+    /**
+     * 查询数据集元信息（记录数、占用、最新游标）。不返回真实数据。
+     */
+    info(options: {
+        provider: string;
+        key: string;
+        schema: number;
+        instanceId?: string;
+    }): {
+        displayName: string;
+        recordCount: number;
+        totalBytes: number;
+        lastSeq: number;
+        earliestSeq: number | null;
+        updatedAt: number;
+        schema: number;
+        providerInstanceId: string;
+    };
+}
+
+/**
  * 凭据槽位存取。**只有 manifest 的 `credentialSpec` 声明过的槽位能用。**
  */
 export interface CredentialsApi {
@@ -669,6 +756,52 @@ export interface RawRecord {
  * `session` 只在会话期间可用：宿主在调用 `sessionStart` 之前就挂上
  * `ctx.session.emit`，`sessionStop` 之后移除。
  */
+/**
+ * 宿主驱动的后台任务。
+ *
+ * 插件只声明任务并导出 `taskStep(request)`：宿主在自己的线程/协程里按批调用，
+ * **批次之间释放插件线程**，详情页/列表不会被长任务堵住。进度进入任务环，
+ * 取消在批次边界生效。
+ *
+ * 约束：
+ * 1. 同一 `(pluginId, instanceId)` 同时只允许 1 个运行中任务，重复 `run` 会被拒绝；
+ * 2. `taskStep` 必须幂等：先把游标写进 `ctx.files` 再返回，崩溃后从落盘值续跑；
+ * 3. 单批应在 `budgetMs`（默认 5 秒）内返回；宿主 30 秒兜底按失败处理。
+ */
+export interface TaskApi {
+    /**
+     * 启动任务，立即返回；真正的执行由宿主按批推进。
+     *
+     * 宿主不支持时抛错（如 Rust 核心不可用），
+     * 插件应捕获并回退到「详情页进度环 + 小批量动作」。
+     */
+    run(options: {
+        /** 插件自定义任务类型，`taskStep` 据此分支 */
+        kind: string;
+        /** 任务环标题 */
+        title: string;
+        /** 总量，用于进度 */
+        total?: number;
+        /** 单位，如「条」「张」 */
+        unit?: string;
+        /** 起始游标；缺省由插件在 `taskStep` 里自行初始化 */
+        cursor?: string;
+        /** 单批时间预算（毫秒），默认 5000 */
+        budgetMs?: number;
+    }): { id: number };
+
+    /** 读取任务状态；未登记返回 null。 */
+    status(id: number): {
+        id: number;
+        running: boolean;
+        done: number;
+        total: number | null;
+        message: string | null;
+        failed: boolean;
+        cancelled: boolean;
+    } | null;
+}
+
 export interface PluginCtx {
     credentials: CredentialsApi;
     files: FilesApi;
@@ -679,6 +812,8 @@ export interface PluginCtx {
     ws: WsApi;
     live: LiveApi;
     stream: StreamApi;
+    dataset: DatasetApi;
+    task: TaskApi;
     log: LogApi;
 
     /**

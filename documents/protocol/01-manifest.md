@@ -47,6 +47,7 @@
 |---|---|---|---|
 | `description` / `author` / `homepage` | string | 空 | 展示用 |
 | `defaultTabName` / `tabIcon` | string | 空 | 页签展示 |
+| `logo` | string | 空 | 包内图标路径，**必须在 `web/` 下**（如 `web/logo.png`）；支持 svg/png/jpg/jpeg/webp/gif，≤128KB，按原色渲染 |
 | `pinnedCaSha256` | string | 空 | 自签 CA 指纹；`"runtime"` 表示运行时提供 |
 | `lifecycle` | string | `onDemand` | 见 [02-runtime](./02-runtime.md) |
 | `idleTimeoutSec` | number | 300 | 仅 `onDemand` 生效，夹在 `[60, 3600]` |
@@ -60,10 +61,11 @@
 2. `id` 非空且不含 `:`
 3. `entry` 非绝对路径、不含 `..`
 4. `lifecycle` 取值合法（拼错**不**退化成默认值，直接拒载）
-5. `pinnedCaSha256` 是规范指纹（或 `runtime`）
-6. `apiVersion` 不高于宿主
-7. `requires` 全部满足（仅当显式声明）
-8. 内容哈希与 `sha256` 声明一致
+5. `logo`（若声明）只能是 `web/` 下的安全路径，扩展名限 svg/png/jpg/jpeg/webp/gif
+6. `pinnedCaSha256` 是规范指纹（或 `runtime`）
+7. `apiVersion` 不高于宿主
+8. `requires` 全部满足（仅当显式声明）
+9. 内容哈希与 `sha256` 声明一致
 
 **生命周期为什么拼错要拒载**：作者写了 `resident` 但拼成 `residental`，
 静默按 `onDemand` 处理会让"常驻"失效且毫无线索——不如直接报错。

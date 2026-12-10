@@ -109,8 +109,8 @@ export function PluginFrame({
    * 指向它时 iframe **不挂 sandbox**：这个页面不是插件包里的资源，而是另一套
    * 完整应用（自带登录、存储、播放器）。挂了 sandbox 它就没有 origin，
    * localStorage / Cookie 全废，登录和播放都会坏——这正是要放开的那一处。
-   * 代价：宿主注入不进引导脚本，`window.lifeboard` 在这个页面里不存在，
-   * 也就没有桥。地址的主机白名单在 manifest 解析时已校验（本机/私网）。
+   * 宿主只为包内页面启用插件桥；外部网页不握手、不接收令牌，也不能代理插件调用。
+   * 地址的主机白名单在 manifest 解析时已校验（本机/私网）。
    */
   external?: string | null
 }) {
@@ -147,11 +147,12 @@ export function PluginFrame({
     scanningRef.current = true
     // 只在这里调用桥：参数由宿主重新组装，iframe 的 params 只取 continuous
     const params = { continuous: pending.continuous, pluginId }
+    const reply = replyRef.current
     void bridge
       .call('barcode.scan', params as never)
-      .then((result) => replyRef.current(pending.requestId, true, result))
+      .then((result) => reply(pending.requestId, true, result))
       .catch((cause: unknown) => {
-        replyRef.current(
+        reply(
           pending.requestId,
           false,
           undefined,
@@ -179,6 +180,10 @@ export function PluginFrame({
 
   useEffect(() => {
     destroyed.current = false
+    let disposed = false
+    replyRef.current = () => {}
+    // 外部站点拥有自己的脚本和导航，不能继承插件身份、代理令牌或事件通道。
+    if (externalUrl) return
 
     // StrictMode 下首次挂载后立刻会跑一次 cleanup，而 cleanup 把 iframe 导航到了
     // about:blank（为了尽早释放旧文档）。React 认为 `src` 属性值没变、不会重设，
@@ -187,6 +192,7 @@ export function PluginFrame({
     if (mounted) mounted.src = src
 
     const post = (message: Partial<HostToFrameMessage>) => {
+      if (disposed) return
       const target = frameRef.current?.contentWindow
       if (!target) return
       target.postMessage({ ...message, lbf: FRAME_FLAG, ch: channel }, '*')
@@ -261,6 +267,7 @@ export function PluginFrame({
       let proxy: { url: string; token: string } | null = null
       try {
         const status = await bridge.call('plugin.proxy.status', undefined)
+        if (disposed) return
         if (status.available && status.running && status.baseUrl) {
           const token = await bridge.call('plugin.proxy.token', { pluginId })
           if (token.token) proxy = { url: status.baseUrl, token: token.token }
@@ -272,6 +279,7 @@ export function PluginFrame({
     }
 
     const onMessage = (event: MessageEvent) => {
+      if (disposed) return
       if (event.source !== frameRef.current?.contentWindow) return
       const data = event.data as FrameToHostMessage | null
       if (!data || data.lbf !== FRAME_FLAG || data.ch !== channel) return
@@ -302,14 +310,15 @@ export function PluginFrame({
     })
 
     return () => {
-      // 待确认的扫码请求必须显式失败：组件卸载或插件切换后，iframe 不能只靠
-      // 自己的 30s 超时才拿到错误；这一步要在 destroyed 标记之前执行，回包才发得出去
+      // 取消宿主待确认状态，并先关闭旧流程的发送出口：切换后的文档不能
+      // 接收旧页回包。旧文档中的等待随销毁或自身超时结束。
+      disposed = true
       settlePendingScan('插件已切换，扫码请求已取消')
       destroyed.current = true
       window.removeEventListener('message', onMessage)
       unsubscribe()
     }
-  }, [channel, pluginId, instanceId, src, title, fill])
+  }, [channel, pluginId, instanceId, src, title, fill, externalUrl])
 
   return (
     <div className={`lb-frame${fill ? ' lb-frame-fill' : ''}`}>
@@ -328,6 +337,7 @@ export function PluginFrame({
         src={src}
         style={fill ? undefined : { height }}
         onLoad={() => {
+          if (externalUrl) return
           frameRef.current?.contentWindow?.postMessage(
             { lbf: FRAME_FLAG, ch: channel, type: 'hello' },
             '*',

@@ -24,6 +24,8 @@ pub const KEY_DEVICE_ID: &str = "sync.device_id";
 pub const KEY_LAST_AT: &str = "sync.last_at";
 pub const KEY_LAST_RESULT: &str = "sync.last_result";
 pub const KEY_LAST_STATS: &str = "sync.last_stats";
+/// 本机同步范围（逗号分隔），不随快照同步（D5）。
+pub const KEY_SCOPES: &str = "sync.scopes";
 
 pub const CHANNEL_WEBDAV: &str = "webdav";
 pub const CHANNEL_CLOUDFLARE: &str = "cloudflare";
@@ -243,6 +245,7 @@ pub fn status_json(settings: &dyn SettingsStore) -> Value {
         "lastAt": settings.get(KEY_LAST_AT),
         "lastResult": settings.get(KEY_LAST_RESULT),
         "lastStats": stats,
+        "scopes": lifeboard_core::services::sync::scopes::read(Some(settings)).to_setting(),
     })
 }
 

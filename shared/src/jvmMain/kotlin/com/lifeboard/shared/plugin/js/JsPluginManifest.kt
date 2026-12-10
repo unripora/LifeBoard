@@ -2,7 +2,13 @@ package com.lifeboard.shared.plugin.js
 
 import com.lifeboard.plugin.api.CredentialSpec
 import com.lifeboard.plugin.api.MetricSpec
+import com.lifeboard.shared.repository.DatasetLimits
+import com.lifeboard.shared.plugin.PluginActionInfo
+import com.lifeboard.shared.plugin.PluginScheduleInfo
+import com.lifeboard.shared.plugin.PluginDatasetConsumptionInfo
+import com.lifeboard.shared.plugin.PluginDatasetDeclarationInfo
 import com.lifeboard.shared.plugin.PluginPackageInfo
+import com.lifeboard.shared.plugin.fs.PluginFileSystem
 import com.lifeboard.shared.plugin.json.PluginJsonObject
 import java.security.MessageDigest
 
@@ -46,6 +52,8 @@ data class JsPluginManifest(
     val homepage: String? = null,
     val defaultTabName: String? = null,
     val tabIcon: String? = null,
+    /** 包内图标路径（`web/logo.png` 这类）；未声明为 null，读取失败也只忽略图标 */
+    val logo: String? = null,
     /**
      * 插件声明的生命周期策略；缺省 [PluginLifecycle.ON_DEMAND]。
      *
@@ -96,6 +104,18 @@ data class JsPluginManifest(
      * 与 Rust `parse_surface_skin` 同一口径，避免同一份包两端装得上/装不上。
      */
     val surfaceSkin: JsSurfaceSkin? = null,
+    /** manifest 声明的宿主外框视觉（`surface.effects`，M8）；未声明为 null。 */
+    val surfaceEffects: JsSurfaceEffects? = null,
+    /** manifest 声明的控件位置（`surface.chrome`，M8）；未声明为 null。 */
+    val surfaceChrome: JsSurfaceChrome? = null,
+    /** manifest 声明的后台采集周期（`schedule`）；未声明为 null。 */
+    val schedule: JsPluginSchedule? = null,
+    /** provider 声明的数据集；不声明则为空。 */
+    val datasets: List<JsDatasetDeclaration> = emptyList(),
+    /** consumer 声明的数据集依赖；不声明则为空。 */
+    val consumes: List<JsDatasetConsumption> = emptyList(),
+    /** 任务编排可调用的动作目录；不声明则为空。 */
+    val actions: List<JsActionDeclaration> = emptyList(),
 ) {
 
     /**
@@ -223,6 +243,84 @@ data class JsPluginManifest(
                 }
         }
 
+        /** `surface.chrome` 允许的取值；与 Rust `SurfaceActionPlacement` 一致 */
+        val SURFACE_PLACEMENTS = setOf(
+            "top-right",
+            "top-left",
+            "bottom-right",
+            "bottom-left",
+            "hidden",
+        )
+
+        /**
+         * 解析 `surface.effects`（M8）。
+         *
+         * 与 Rust `parse_surface_effects` 同一口径：整数越界、accent 不是 #RRGGBB 都抛异常，
+         * 由调用方转成「包损坏」；未知字段忽略，便于以后加字段。
+         */
+        fun parseSurfaceEffects(surface: PluginJsonObject?): JsSurfaceEffects? {
+            if (surface == null || !surface.has("effects") || surface.isNull("effects")) return null
+            val effects = surface.optJSONObject("effects")
+                ?: throw IllegalArgumentException("surface.effects 必须是对象")
+
+            fun intOf(name: String, max: Int): Int? {
+                if (!effects.has(name) || effects.isNull(name)) return null
+                val value = when (val raw = effects.opt(name)) {
+                    is Int -> raw
+                    is Long -> raw.toInt().takeIf { it.toLong() == raw }
+                    is Double -> raw.toInt().takeIf { it.toDouble() == raw }
+                    else -> null
+                } ?: throw IllegalArgumentException("surface.effects.$name 必须是整数")
+                if (value < 0 || value > max) {
+                    throw IllegalArgumentException("surface.effects.$name 必须在 0–$max 之间")
+                }
+                return value
+            }
+
+            val blur = intOf("blur", 24)
+            val radius = intOf("radius", 32)
+            val accent = if (!effects.has("accent") || effects.isNull("accent")) {
+                null
+            } else {
+                val text = effects.optString("accent").trim()
+                if (!Regex("^#[0-9a-fA-F]{6}$").matches(text)) {
+                    throw IllegalArgumentException("surface.effects.accent 必须是 #RRGGBB：\"$text\"")
+                }
+                text.lowercase()
+            }
+            return JsSurfaceEffects(blur, radius, accent)
+        }
+
+        /**
+         * 解析 `surface.chrome`（M8）。
+         *
+         * 不允许同时隐藏折叠与关闭：否则触屏用户没有退出入口。
+         */
+        fun parseSurfaceChrome(surface: PluginJsonObject?): JsSurfaceChrome? {
+            if (surface == null || !surface.has("chrome") || surface.isNull("chrome")) return null
+            val chrome = surface.optJSONObject("chrome")
+                ?: throw IllegalArgumentException("surface.chrome 必须是对象")
+
+            fun placement(name: String): String? {
+                if (!chrome.has(name) || chrome.isNull(name)) return null
+                val text = chrome.optString(name).trim()
+                if (text !in SURFACE_PLACEMENTS) {
+                    throw IllegalArgumentException(
+                        "surface.chrome.$name 取值非法：\"$text\"" +
+                            "（top-right / top-left / bottom-right / bottom-left / hidden）",
+                    )
+                }
+                return text
+            }
+
+            val collapse = placement("collapse")
+            val close = placement("close")
+            if (collapse == "hidden" && close == "hidden") {
+                throw IllegalArgumentException("surface.chrome 不能同时隐藏折叠与关闭按钮")
+            }
+            return JsSurfaceChrome(collapse, close)
+        }
+
         /**
          * 解析 manifest。
          *
@@ -332,12 +430,163 @@ data class JsPluginManifest(
             }
             skinError?.let { return ParseResult.Failure(it) }
 
+            // surface.effects / surface.chrome（M8）：与 Rust 逐字段对齐，写错必须让包加载失败
+            val surfaceEffects = try {
+                parseSurfaceEffects(surfaceObject)
+            } catch (error: IllegalArgumentException) {
+                return ParseResult.Failure(error.message ?: "surface.effects 非法")
+            }
+            val surfaceChrome = try {
+                parseSurfaceChrome(surfaceObject)
+            } catch (error: IllegalArgumentException) {
+                return ParseResult.Failure(error.message ?: "surface.chrome 非法")
+            }
+
+            // schedule：后台采集周期（可选）；非法值让包加载失败，
+            // 避免「声明了周期却永远不跑」这种只在用户发现数据不更新时才暴露的问题
+            val schedule = if (!o.has("schedule") || o.isNull("schedule")) {
+                null
+            } else {
+                val raw = o.optJSONObject("schedule")
+                    ?: return ParseResult.Failure("manifest 的 schedule 必须是对象")
+                val interval = raw.optInt("intervalMinutes", 0)
+                if (interval < 15 || interval > 10_080) {
+                    return ParseResult.Failure("schedule.intervalMinutes 必须在 15–10080 之间")
+                }
+                JsPluginSchedule(
+                    intervalMinutes = interval,
+                    requiresNetwork = raw.optBoolean("requiresNetwork", true),
+                )
+            }
+
             val pinnedCa = o.optString("pinnedCaSha256").ifBlank { null }?.let { raw ->
                 if (raw.equals(PINNED_CA_RUNTIME, ignoreCase = true)) {
                     PINNED_CA_RUNTIME
                 } else {
                     PluginTls.normalizeFingerprint(raw)
                         ?: return ParseResult.Failure("pinnedCaSha256 不是合法的 SHA-256 指纹：\"$raw\"")
+                }
+            }
+
+            // logo：包内图标，供列表与详情按原色渲染。
+            // 与 Rust `parse_logo` 同一口径：只允许 web/ 下的静态图片，避免被安装期裁剪掉。
+            val logo = o.optString("logo").trim().takeIf { it.isNotEmpty() }?.let { raw ->
+                if (!raw.startsWith("web/")) {
+                    return ParseResult.Failure("logo 必须放在 web/ 下（当前为 \"$raw\"）")
+                }
+                if (!PluginFileSystem.isSafeEntryName(raw)) {
+                    return ParseResult.Failure("logo 路径不安全：\"$raw\"")
+                }
+                val extension = raw.substringAfterLast('.', "").lowercase()
+                if (extension !in setOf("svg", "png", "jpg", "jpeg", "webp", "gif")) {
+                    return ParseResult.Failure(
+                        "logo 只支持 svg/png/jpg/jpeg/webp/gif（当前为 \".$extension\"）"
+                    )
+                }
+                raw
+            }
+
+            // datasets / consumes：provider 发布声明与 consumer 依赖声明。
+            // 非法声明必须让包加载失败——静默丢弃会让 provider 以为在发布、consumer 永远读不到。
+            val datasets = mutableListOf<JsDatasetDeclaration>()
+            val datasetsArray = o.optJSONArray("datasets")
+            if (datasetsArray != null) {
+                for (index in 0 until datasetsArray.length()) {
+                    val item = datasetsArray.optJSONObject(index)
+                        ?: return ParseResult.Failure("datasets 第 ${index + 1} 项必须是对象")
+                    val key = item.optString("key").trim()
+                    if (key.isEmpty()) return ParseResult.Failure("datasets 第 ${index + 1} 项缺少 key")
+                    if (key.length > 128) return ParseResult.Failure("datasets 第 ${index + 1} 项 key 过长（≤128）")
+                    if (datasets.any { it.key == key }) {
+                        return ParseResult.Failure("datasets 存在重复 key：\"$key\"")
+                    }
+                    val schema = item.optInt("schema", 0)
+                    if (schema < 1) return ParseResult.Failure("datasets \"$key\" 的 schema 必须是正整数")
+                    var fieldError: String? = null
+                    fun positive(field: String): Int? {
+                        if (!item.has(field) || item.isNull(field)) return null
+                        val raw = item.opt(field)
+                        if (raw !is Number) {
+                            fieldError = "datasets \"$key\" 的 $field 必须是整数"
+                            return null
+                        }
+                        val longValue = raw.toLong()
+                        if (raw.toDouble() != longValue.toDouble()) {
+                            fieldError = "datasets \"$key\" 的 $field 必须是整数"
+                            return null
+                        }
+                        if (longValue < 1L) {
+                            fieldError = "datasets \"$key\" 的 $field 必须为正整数"
+                            return null
+                        }
+                        val maximum = when (field) {
+                            "retentionDays" -> DatasetLimits.MAX_RETENTION_DAYS
+                            "maxRecords" -> DatasetLimits.MAX_DATASET_RECORDS
+                            "maxRecordBytes" -> DatasetLimits.MAX_DATASET_RECORD_BYTES
+                            else -> Int.MAX_VALUE
+                        }
+                        if (longValue > maximum.toLong()) {
+                            fieldError = "datasets \"$key\" 的 $field 不能超过 $maximum"
+                            return null
+                        }
+                        return longValue.toInt()
+                    }
+                    val retentionDays = positive("retentionDays")
+                    val maxRecords = positive("maxRecords")
+                    val maxRecordBytes = positive("maxRecordBytes")
+                    fieldError?.let { return ParseResult.Failure(it) }
+                    datasets += JsDatasetDeclaration(
+                        key = key,
+                        schema = schema,
+                        displayName = item.optString("displayName").ifBlank { null },
+                        retentionDays = retentionDays,
+                        maxRecords = maxRecords,
+                        maxRecordBytes = maxRecordBytes,
+                    )
+                }
+            }
+
+            val consumes = mutableListOf<JsDatasetConsumption>()
+            val consumesArray = o.optJSONArray("consumes")
+            if (consumesArray != null) {
+                for (index in 0 until consumesArray.length()) {
+                    val item = consumesArray.optJSONObject(index)
+                        ?: return ParseResult.Failure("consumes 第 ${index + 1} 项必须是对象")
+                    val provider = item.optString("provider").trim()
+                    if (provider.isEmpty()) return ParseResult.Failure("consumes 第 ${index + 1} 项缺少 provider")
+                    if (provider.contains(':')) {
+                        return ParseResult.Failure("consumes 第 ${index + 1} 项 provider 不能包含 ':'")
+                    }
+                    val key = item.optString("key").trim()
+                    if (key.isEmpty()) return ParseResult.Failure("consumes 第 ${index + 1} 项缺少 key")
+                    val schema = item.optInt("schema", 0)
+                    if (schema < 1) return ParseResult.Failure("consumes 第 ${index + 1} 项 schema 必须是正整数")
+                    if (consumes.any { it.provider == provider && it.key == key }) {
+                        return ParseResult.Failure("consumes 存在重复声明：$provider/$key")
+                    }
+                    consumes += JsDatasetConsumption(provider, key, schema)
+                }
+            }
+
+            // actions：任务编排的动作目录。id 必填且唯一，名称缺省回退为 id。
+            val actions = mutableListOf<JsActionDeclaration>()
+            val actionsArray = o.optJSONArray("actions")
+            if (actionsArray != null) {
+                if (actionsArray.length() > 64) {
+                    return ParseResult.Failure("actions 最多 64 项")
+                }
+                for (index in 0 until actionsArray.length()) {
+                    val item = actionsArray.optJSONObject(index)
+                        ?: return ParseResult.Failure("actions 第 ${index + 1} 项必须是对象")
+                    val actionId = item.optString("id").trim()
+                    if (actionId.isEmpty()) {
+                        return ParseResult.Failure("actions 第 ${index + 1} 项缺少 id")
+                    }
+                    if (actions.any { it.id == actionId }) {
+                        return ParseResult.Failure("actions 存在重复动作：$actionId")
+                    }
+                    val actionName = item.optString("name").trim().ifEmpty { actionId }
+                    actions += JsActionDeclaration(actionId, actionName)
                 }
             }
 
@@ -358,6 +607,7 @@ data class JsPluginManifest(
                     homepage = o.optString("homepage").ifBlank { null },
                     defaultTabName = o.optString("defaultTabName").ifBlank { null },
                     tabIcon = o.optString("tabIcon").ifBlank { null },
+                    logo = logo,
                     lifecycle = lifecycle,
                     lifecycleDeclared = lifecycleDeclared,
                     idleTimeoutSec = idleTimeoutSec,
@@ -372,6 +622,12 @@ data class JsPluginManifest(
                     httpAllowlist = allowlist,
                     webExternal = webExternal,
                     surfaceSkin = surfaceSkin,
+                    surfaceEffects = surfaceEffects,
+                    surfaceChrome = surfaceChrome,
+                    schedule = schedule,
+                    datasets = datasets,
+                    consumes = consumes,
+                    actions = actions,
                 )
             )
         }
@@ -412,6 +668,71 @@ data class JsSurfaceSkin(
 )
 
 /**
+ * manifest 的 `surface.effects`（M8）：宿主沉浸页外框的声明式视觉。
+ *
+ * 只作用于宿主自己的控件，不改插件网页内容：
+ * [blur] 控件背景模糊（0–24px）、[radius] 页面外框圆角（0–32px）、[accent] 控件主题色（#RRGGBB）。
+ */
+data class JsSurfaceEffects(
+    val blur: Int? = null,
+    val radius: Int? = null,
+    val accent: String? = null,
+)
+
+/**
+ * manifest 的 `surface.chrome`（M8）：折叠/关闭按钮的位置或隐藏。
+ *
+ * 取值与 Rust `SurfaceActionPlacement` 一致：
+ * top-right / top-left / bottom-right / bottom-left / hidden。
+ */
+data class JsSurfaceChrome(
+    val collapse: String? = null,
+    val close: String? = null,
+)
+
+/**
+ * manifest 的 `datasets` 声明（provider 侧）。
+ *
+ * [key] 在插件内唯一；[schema] 从 1 起，变更字段语义时必须递增。
+ * 配额字段缺省时由宿主按默认值处理。
+ */
+data class JsDatasetDeclaration(
+    val key: String,
+    val schema: Int,
+    val displayName: String? = null,
+    val retentionDays: Int? = null,
+    val maxRecords: Int? = null,
+    val maxRecordBytes: Int? = null,
+)
+
+/**
+ * manifest 的 `consumes` 声明（consumer 侧）。
+ *
+ * 指向某个 provider 插件的某个数据集；[schema] 必须与 provider 声明一致。
+ */
+data class JsDatasetConsumption(
+    val provider: String,
+    val key: String,
+    val schema: Int,
+)
+
+/** manifest 的 `actions` 声明（任务编排可调用动作）。 */
+data class JsActionDeclaration(
+    val id: String,
+    val name: String,
+)
+
+/**
+ * manifest 的 `schedule` 声明：插件声明的后台采集周期。
+ *
+ * [intervalMinutes] 收敛到 15–10080（15 分钟 – 7 天）；[requiresNetwork] 缺省 true。
+ */
+data class JsPluginSchedule(
+    val intervalMinutes: Int,
+    val requiresNetwork: Boolean,
+)
+
+/**
  * [JsPluginManifest.parseDetailed] 的结果。
  *
  * 放在顶层而不是 companion 里：嵌套在 companion 内的 sealed 接口
@@ -437,4 +758,45 @@ data class JsPluginPackageInfo(
 
     /** 指纹来自包内文件内容哈希，内容变化属于正常更新而非可疑替换 */
     override val isContentAddressed: Boolean get() = true
+
+    /** provider 数据集声明，字段名与 Rust 侧摘要信息一致 */
+    override val datasets: List<PluginDatasetDeclarationInfo>
+        get() = manifest.datasets.map {
+            PluginDatasetDeclarationInfo(
+                key = it.key,
+                schema = it.schema,
+                displayName = it.displayName,
+            )
+        }
+
+    /** consumer 数据集依赖声明 */
+    override val consumes: List<PluginDatasetConsumptionInfo>
+        get() = manifest.consumes.map {
+            PluginDatasetConsumptionInfo(
+                provider = it.provider,
+                key = it.key,
+                schema = it.schema,
+            )
+        }
+
+    /** 任务编排动作目录 */
+    override val actions: List<PluginActionInfo>
+        get() = manifest.actions.map { PluginActionInfo(it.id, it.name) }
+
+    /**
+     * 沉浸式页面能力：声明了 `contract.surfacePage.v1` 或有 manifest 外部网址。
+     * 与 Rust `PluginSummary.surface_available` 同一判据。
+     */
+    override val supportsSurface: Boolean
+        get() = manifest.webExternal != null ||
+            manifest.requires.contains("contract.surfacePage.v1")
+
+    /** manifest `schedule`：后台采集周期；未声明为 null */
+    override val schedule: PluginScheduleInfo?
+        get() = manifest.schedule?.let {
+            PluginScheduleInfo(
+                intervalMinutes = it.intervalMinutes,
+                requiresNetwork = it.requiresNetwork,
+            )
+        }
 }

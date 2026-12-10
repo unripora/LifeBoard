@@ -40,18 +40,32 @@ class CredentialVault(
      * 拿着垃圾数据去请求。
      */
     suspend fun read(pluginId: String, slot: String, instanceId: String = ""): String? {
-        val cipherText = store.getCredential(pluginId, slot, instanceId) ?: return null
-        return codec.decrypt(cipherText)
+        val stored = store.getCredential(pluginId, slot, instanceId) ?: return null
+        // 非敏感槽位以明文落库（便于跨设备同步），密文槽位解不开即视为没有凭据
+        val secret = store.isCredentialSecret(pluginId, slot, instanceId) ?: true
+        return if (secret) codec.decrypt(stored) else stored
     }
 
-    /** 写入（覆盖）某插件某实例某槽位，落库为密文 */
-    suspend fun write(pluginId: String, slot: String, value: String, instanceId: String = "") {
+    /**
+     * 写入（覆盖）某插件某实例某槽位。
+     *
+     * `secret = false` 的槽位按 manifest 声明是非敏感配置（账号名、地址等），
+     * 以明文落库并允许参与多设备同步；其余默认按密文处理。
+     */
+    suspend fun write(
+        pluginId: String,
+        slot: String,
+        value: String,
+        instanceId: String = "",
+        secret: Boolean = true,
+    ) {
         store.saveCredential(
             PluginCredentialRecord(
                 pluginId = pluginId,
                 slot = slot,
-                cipherText = codec.encrypt(value),
+                cipherText = if (secret) codec.encrypt(value) else value,
                 instanceId = instanceId,
+                secret = secret,
             ),
         )
     }

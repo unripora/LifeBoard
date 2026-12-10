@@ -8,8 +8,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-/// 与 Kotlin SQLDelight 对齐的 schema 版本（`21.sqm` 是 v21 → v22）。
-pub const SCHEMA_VERSION: i64 = 22;
+/// 与 Kotlin SQLDelight 对齐的 schema 版本（`24.sqm` 是 v24 → v25）。
+pub const SCHEMA_VERSION: i64 = 25;
 
 /// 进程内单写者登记表。
 ///
@@ -32,8 +32,8 @@ impl Db {
     /// 打开（或新建）数据库并把版本迁到 [`SCHEMA_VERSION`]。
     ///
     /// - `user_version = 0`：视为新库，按 `.sq` 结构建表；
-    /// - `1..=20`：依次执行同一套 `.sqm`；
-    /// - `> 21`：拒绝打开，避免旧核心写坏新库。
+    /// - `1..=23`：依次执行同一套 `.sqm`；
+    /// - `> 24`：拒绝打开，避免旧核心写坏新库。
     pub fn open(path: impl AsRef<Path>) -> Result<Db, String> {
         let path = path.as_ref().to_path_buf();
         // 先把父目录建出来，登记键才能拿到稳定的规范路径
@@ -274,6 +274,10 @@ mod tests {
                 !statement.contains("sync_uid")
                     && !statement.contains("sync_tombstone")
                     && !statement.contains("plugin_instance")
+                    && !statement.contains("plugin_dataset")
+                    && !statement.contains("workflow_job")
+                    && !statement.contains("workflow_run")
+                    && !statement.contains("plugin_credential_hint")
                     && !(statement.trim_start().starts_with("CREATE INDEX")
                         && statement.contains("instanceId"))
             })
@@ -302,6 +306,10 @@ mod tests {
             if trimmed.starts_with("`instanceId`") {
                 continue;
             }
+            // 24.sqm 新增的列，不属于 v20 结构
+            if table == "plugin_credential" && trimmed.starts_with("`secret`") {
+                continue;
+            }
             out.push_str(line);
             out.push('\n');
         }
@@ -328,7 +336,7 @@ mod tests {
     }
 
     #[test]
-    fn 旧库从20迁移到22() {
+    fn 旧库从20迁移到当前版本() {
         let path = temp_path("upgrade");
         {
             let conn = Connection::open(&path).unwrap();

@@ -9,6 +9,7 @@ import {
   type ThemePack,
 } from '../../theme/themePack'
 import { CssPreviewOverlay } from './CssPreviewOverlay'
+import { HintTip } from './HintTip'
 
 const IMPORT_FILE_MAX_BYTES = 2 * 1024 * 1024
 
@@ -155,10 +156,10 @@ export function ThemePackSection() {
 
   return (
     <>
-      <div className="lb-section-heading">主题包</div>
-      <p className="lb-hint">
-        主题包是带名称和作者的 CSS JSON，适合分享。导入会覆盖当前自定义样式，但会先进入预览确认。
-      </p>
+      <div className="lb-settings-block-head">
+        <div className="lb-section-heading">主题包</div>
+        <HintTip text="主题包是带名称和作者的 CSS JSON，适合分享。导入会覆盖当前自定义样式，但会先进入预览确认。" />
+      </div>
 
       <div className="lb-settings-switchrow">
         <span>

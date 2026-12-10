@@ -92,6 +92,11 @@ impl SyncContext {
                 return err("SYNC_SECRET_ERROR", &message);
             }
         }
+        // 范围是本机设置：传逗号分隔标记，非法值统一收敛为已知子集
+        if let Some(raw) = text(&params, "scopes") {
+            let scopes = lifeboard_core::services::sync::SyncScopes::parse(&raw);
+            self.settings.put(config::KEY_SCOPES, &scopes.to_setting());
+        }
         ok(config::status_json(self.settings.as_ref()))
     }
 
@@ -178,7 +183,7 @@ impl SyncContext {
                     config::record_failure(self.settings.as_ref(), &message);
                     return err("SYNC_BASE_WRITE_FAILED", &message);
                 }
-                let stats = json!({
+                let mut stats = json!({
                     "rows": outcome.applied.rows,
                     "conflicts": outcome.stats.conflicts,
                     "conflictItems": outcome.stats.conflict_items,
@@ -186,6 +191,29 @@ impl SyncContext {
                     "devices": outcome.devices,
                     "at": config::now_millis(),
                 });
+                // 插件包单独一条内容寻址通道：清单随快照范围开关启停，
+                // 失败不阻断数据同步，只把原因带回界面
+                let scopes = lifeboard_core::services::sync::scopes::read(Some(
+                    self.settings.as_ref(),
+                ));
+                if scopes.plugin_packages {
+                    let plugins_root = crate::platform::files::plugins_root();
+                    match super::packages::sync_packages(
+                        transport.as_ref(),
+                        &root,
+                        &device,
+                        &plugins_root,
+                    ) {
+                        Ok(pkg) => {
+                            stats["packagesUploaded"] = json!(pkg.uploaded);
+                            stats["packagesDownloaded"] = json!(pkg.downloaded);
+                        }
+                        Err(message) => {
+                            crate::log_line(&format!("sync: 插件包同步失败 {message}"));
+                            stats["packagesError"] = json!(message);
+                        }
+                    }
+                }
                 config::record_success(self.settings.as_ref(), &stats);
                 ok(stats)
             }

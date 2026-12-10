@@ -3,6 +3,7 @@ import { PluginFrame } from '../plugin-iframe/PluginFrame'
 import { pluginWebKey, usePluginWeb } from '../store/pluginWeb'
 import { useSurface } from '../store/surface'
 import { SurfaceBadge } from './SurfaceBadge'
+import { surfaceChromeOf } from './surfaceChrome'
 
 /**
  * 沉浸式 Surface 覆盖层（P0）与折叠态浮标（P1）。
@@ -81,9 +82,17 @@ export function SurfaceHost() {
   const current =
     page && page.purpose === 'surface' && (page.instanceId ?? '') === instanceId ? page : null
   const loading = resolving || !current
+  const { styleVars, actionGroups } = surfaceChromeOf(current?.surface)
 
   return (
-    <div className="lb-surface" data-phase={phase} role="dialog" aria-modal="true" aria-label="沉浸式页面">
+    <div
+      className="lb-surface"
+      data-phase={phase}
+      role="dialog"
+      aria-modal="true"
+      aria-label="沉浸式页面"
+      style={styleVars}
+    >
       {phase === 'foreground' && !needsAuth && (
         <div className="lb-surface-stage">
           {current?.available && (skinGate === 'active' || skinGate === 'inactive') ? (
@@ -110,24 +119,36 @@ export function SurfaceHost() {
           {/* 退出入口必须常驻：iframe 通常是别的 origin，焦点在页面里时
               键盘事件不会冒泡到宿主，Esc 只在宿主页面持有焦点时有效。
               按钮放在 iframe 之上，触屏与跨域页面都点得到。 */}
-          <div className="lb-surface-actions">
-            <button
-              type="button"
-              className="lb-surface-action"
-              onClick={() => void collapse()}
-              title="折叠到右侧浮标"
+          {actionGroups.map((group) => (
+            <div
+              key={group.placement}
+              className={`lb-surface-actions lb-surface-actions--${group.placement}`}
             >
-              折叠
-            </button>
-            <button
-              type="button"
-              className="lb-surface-action lb-surface-action-danger"
-              onClick={() => void stop()}
-              title="停止并关闭"
-            >
-              关闭
-            </button>
-          </div>
+              {group.kinds.map((kind) =>
+                kind === 'collapse' ? (
+                  <button
+                    key="collapse"
+                    type="button"
+                    className="lb-surface-action"
+                    onClick={() => void collapse()}
+                    title="折叠到右侧浮标"
+                  >
+                    折叠
+                  </button>
+                ) : (
+                  <button
+                    key="close"
+                    type="button"
+                    className="lb-surface-action lb-surface-action-danger"
+                    onClick={() => void stop()}
+                    title="停止并关闭"
+                  >
+                    关闭
+                  </button>
+                ),
+              )}
+            </div>
+          ))}
           {/* 只出现一次：默认界面没有任何宿主元素，需要告诉用户怎么退出去 */}
           <div className="lb-surface-hint" aria-hidden="true">
             Esc 折叠 · 右上角可退出

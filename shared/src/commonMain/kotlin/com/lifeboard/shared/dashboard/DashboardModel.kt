@@ -71,6 +71,7 @@ enum class TabKind {
  */
 object BuiltinTabs {
     const val ROUTE_PANEL = "panel"
+    const val ROUTE_TASKS = "tasks"
     const val ROUTE_RULES = "rules"
     const val ROUTE_TREND = "trend"
     const val ROUTE_METRICS = "metrics"
@@ -93,6 +94,7 @@ object BuiltinTabs {
      */
     val ALL: List<BuiltinTab> = listOf(
         BuiltinTab(TAB_ID_PANEL, ROUTE_PANEL, "面板"),
+        BuiltinTab("builtin_tasks", ROUTE_TASKS, "任务"),
         BuiltinTab("builtin_rules", ROUTE_RULES, "规则"),
         BuiltinTab("builtin_trend", ROUTE_TREND, "趋势"),
         BuiltinTab("builtin_metrics", ROUTE_METRICS, "指标"),

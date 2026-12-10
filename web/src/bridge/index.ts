@@ -73,6 +73,7 @@ const mockTabs: PanelTabDto[] = [
   { tabId: 'builtin_plugin', name: '插件', order: 6, isBuiltin: true, enabled: true, route: 'plugin' },
   { tabId: 'builtin_debug', name: '自检', order: 7, isBuiltin: true, enabled: true, route: 'debug' },
   { tabId: 'builtin_settings', name: '设置', order: 8, isBuiltin: true, enabled: true, route: 'settings' },
+  { tabId: 'builtin_tasks', name: '任务', order: 9, isBuiltin: true, enabled: true, route: 'tasks' },
 ]
 /** 本地日期（yyyy-MM-dd），与 Kotlin 侧 `Dates.todayString()` 同格式 */
 function mockToday(): string {
@@ -1296,6 +1297,18 @@ const mockBridge: NativeBridge = {
         return { ok: false }
       case 'rules.page':
         return mockRulesPage()
+      case 'workflow.page':
+        // 浏览器调试没有宿主库：给空清单，页面显示空态
+        return { jobs: [], runs: [], plugins: [] }
+      case 'workflow.get':
+        return null
+      case 'workflow.save':
+        return { ok: false, jobId: 0, message: '浏览器调试模式不支持保存任务' }
+      case 'workflow.delete':
+      case 'workflow.enabled':
+        return false
+      case 'workflow.run':
+        return { ok: false, message: '浏览器调试模式不支持运行任务' }
       case 'trend.page': {
         const range = (params as { range?: string } | undefined)?.range ?? 'WEEK'
         return mockTrendPage(range)
@@ -1885,6 +1898,22 @@ const mockBridge: NativeBridge = {
         const { pluginId } = params as { pluginId: string }
         return { accepted: true, pluginId, state: 'ACCEPTED_SURFACE_PENDING' }
       }
+      case 'surface.config.get': {
+        const { pluginId } = params as { pluginId: string }
+        return { pluginId, urls: [], preferFastest: false, maxUrls: 5 }
+      }
+      case 'surface.config.set': {
+        const { pluginId, urls, preferFastest } = params as {
+          pluginId: string
+          urls: string[]
+          preferFastest: boolean
+        }
+        return { pluginId, urls, preferFastest }
+      }
+      case 'surface.probe': {
+        const { pluginId } = params as { pluginId: string }
+        return { candidates: [], pickedUrl: null, note: `${pluginId} 未配置地址` }
+      }
       case 'surface.skin.auth.status': {
         const { pluginId } = params as { pluginId: string }
         return { pluginId, granted: false, origin: null, records: [] }
@@ -1899,6 +1928,33 @@ const mockBridge: NativeBridge = {
         const { pluginId } = params as { pluginId: string }
         return { pluginId, revoked: 0, remaining: 0 }
       }
+      case 'plugin.dataset.auth.list': {
+        const { pluginId } = params as { pluginId: string }
+        return { pluginId, provider: [], consumer: [] }
+      }
+      case 'plugin.dataset.auth.grant': {
+        const grant = params as {
+          consumerPluginId: string
+          providerPluginId: string
+          providerInstanceId?: string
+          datasetKey: string
+          schemaVersion: number
+        }
+        return {
+          consumerPluginId: grant.consumerPluginId,
+          providerPluginId: grant.providerPluginId,
+          providerInstanceId: grant.providerInstanceId ?? '',
+          datasetKey: grant.datasetKey,
+          schemaVersion: grant.schemaVersion,
+          declarationDigest: '',
+        }
+      }
+      case 'plugin.dataset.auth.revoke':
+        return { revoked: 0 }
+      case 'plugin.dataset.auth.revokeAll':
+        return { asConsumer: 0, asProvider: 0 }
+      case 'plugin.dataset.clear':
+        return { cleared: 0 }
       case 'plugin.session.submit': {
         const { text } = params as { pluginId: string; key: string; text: string }
         mockWidgetActionCount += 1
@@ -2438,6 +2494,9 @@ const ANDROID_LONG_CALLS = new Set([
   'plugin.action',
   'plugin.session.submit',
   'http.fetch',
+  // 编排任务串行执行插件动作，可能远超 60s（实测一次采集 + 推送约 63s）
+  'workflow.run',
+  'workflow.trigger',
 ])
 
 function androidTimeoutOf(method: string): number | null {

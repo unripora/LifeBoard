@@ -54,6 +54,10 @@ object JsHostFunctions {
         // 宿主侧历史回补任务（逐日采集、任务环进度、可取消）；
         // Kotlin 回滚路径未实现时调用会报错，插件据此回退到自己的分批逻辑
         "ctx.backfill",
+        // 宿主驱动的通用后台任务（插件导出 taskStep，宿主按批调用）；
+        // 桌面 Rust 端已实现，Kotlin 端暂未接入驱动，调用会如实报错
+        "ctx.task.run",
+        "ctx.task.status",
         "ctx.log.d",
         "ctx.log.i",
         "ctx.log.w",
@@ -129,8 +133,15 @@ object JsHostFunctions {
         "ctx.live.state",
     )
 
+    /** 插件数据集总线，见 [JsDatasetBridge] */
+    val DATASET: List<String> = listOf(
+        "ctx.dataset.publish",
+        "ctx.dataset.query",
+        "ctx.dataset.info",
+    )
+
     /** 全部函数，注册时用。 */
-    val ALL: List<String> = CONTEXT + HTTP + CRYPTO + WS + STREAM + SESSION + LIVE
+    val ALL: List<String> = CONTEXT + HTTP + CRYPTO + WS + STREAM + SESSION + LIVE + DATASET
 
     /**
      * 函数名 → 所属能力组。
@@ -144,6 +155,7 @@ object JsHostFunctions {
         name.startsWith("ctx.stream.") -> "STREAM"
         name.startsWith("ctx.session.") -> "SESSION"
         name.startsWith("ctx.live.") -> "LIVE"
+        name.startsWith("ctx.dataset.") -> "DATASET"
         name.startsWith("ctx.crypto.") || name.startsWith("ctx.codec.") -> "CRYPTO"
         else -> "CONTEXT"
     }

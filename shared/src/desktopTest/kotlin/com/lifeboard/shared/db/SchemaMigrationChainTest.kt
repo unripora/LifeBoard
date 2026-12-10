@@ -38,25 +38,27 @@ class SchemaMigrationChainTest {
         DatabaseDriverFactory(migrate = true).create(dbFile.absolutePath)
 
     @Test
-    fun 全新建库后版本为22() {
+    fun 全新建库后版本为25() {
         assertEquals(
-            22L,
+            25L,
             newDriver().longValue("PRAGMA user_version"),
-            "目标版本必须与最新迁移链一致；21.sqm 引入了插件多账号实例",
+            "目标版本必须与最新迁移链一致；24.sqm 引入凭据 secret 列与「需重登」提示表",
         )
     }
 
     @Test
-    fun 建库后22张业务表全部存在() {
+    fun 建库后业务表全部存在() {
         val names = newDriver().stringColumn(
             "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
         )
         listOf(
             "task", "daily_record", "metric", "streak", "notification_log", "source_health",
             "raw_notification", "capture_rule", "custom_source", "app_usage",
-            "plugin_credential", "dashboard_tab", "dashboard_card", "app_log",
+            "plugin_credential", "plugin_credential_hint", "dashboard_tab", "dashboard_card", "app_log",
             "plugin_raw_record", "plugin_metric_query", "metric_meta", "plugin_instance",
+            "plugin_dataset", "plugin_dataset_state", "plugin_dataset_grant",
             "remote_profile", "remote_session_cache", "sync_uid", "sync_tombstone",
+            "workflow_job", "workflow_run",
         ).forEach { assertTrue(it in names, "缺表 $it，实际有：$names") }
 
         // M0 探针已删，不该再出现在正式库里
@@ -77,6 +79,8 @@ class SchemaMigrationChainTest {
             "index_raw_notification_packageName",
             "index_capture_rule_packageName",
             "index_plugin_credential_pluginId",
+            "index_plugin_credential_hint_pluginId",
+            "index_plugin_dataset_seq",
             "index_dashboard_card_tabId",
             "index_dashboard_card_tabId_type",
             "index_app_log_time",
@@ -88,6 +92,8 @@ class SchemaMigrationChainTest {
             "index_plugin_instance_pluginId",
             "index_remote_session_cache_host",
             "index_sync_uid_kind_uid",
+            "index_workflow_run_jobId",
+            "index_workflow_run_startedAt",
         ).forEach { assertTrue(it in defined, "缺索引 $it，实际有：$defined") }
 
         // v13->v14 把 (tabId, type) 从 UNIQUE 改成普通索引。
@@ -129,7 +135,7 @@ class SchemaMigrationChainTest {
     }
 
     @Test
-    fun 从v1空库逐版本迁移到22() {
+    fun 从v1空库逐版本迁移到25() {
         // 按 v1 的结构手工建一个「最老的库」：只有 6 张表、3 个索引，
         // 没有任何后来新增的列
         val driver = DatabaseDriverFactory(migrate = false).create(dbFile.absolutePath)
@@ -152,11 +158,11 @@ class SchemaMigrationChainTest {
             0,
         )
 
-        // 一次性跨完 1 -> 22，SQLDelight 会按顺序跑所有 .sqm
-        LifeBoardDb.Schema.migrate(driver, 1L, 22L).value
-        driver.writeUserVersion(22)
+        // 一次性跨完 1 -> 25，SQLDelight 会按顺序跑所有 .sqm
+        LifeBoardDb.Schema.migrate(driver, 1L, 25L).value
+        driver.writeUserVersion(25)
 
-        assertEquals(22L, driver.longValue("PRAGMA user_version"))
+        assertEquals(25L, driver.longValue("PRAGMA user_version"))
 
         // 后来新增的表都该出现
         val tables = driver.stringColumn(
@@ -168,6 +174,7 @@ class SchemaMigrationChainTest {
             "plugin_raw_record", "plugin_metric_query", "metric_meta",
             "plugin_instance",
             "remote_profile", "remote_session_cache", "sync_uid", "sync_tombstone",
+            "workflow_job", "workflow_run",
         ).forEach { assertTrue(it in tables, "迁移后缺表 $it，实际有：$tables") }
 
         // 老任务仍在，新列拿到的是迁移里写的默认值
@@ -262,6 +269,21 @@ class SchemaMigrationChainTest {
             1L,
             driver.longValue("SELECT count(*) FROM remote_session_cache"),
             "迁移后 remote_session_cache 应能正常写入",
+        )
+
+        // 23.sqm 引入的任务编排表：迁移后必须可写，且「且」状态有默认值
+        driver.execute(
+            null,
+            "INSERT INTO workflow_job " +
+                "(name, enabled, matchMode, triggersJson, actionsJson, remindLevel, " +
+                "finishRemindLevel, satisfiedTriggers, updatedAt) " +
+                "VALUES ('每天同步', 1, 'ANY', '[]', '[]', 1, 0, '{}', 0)",
+            0,
+        )
+        assertEquals(
+            1L,
+            driver.longValue("SELECT count(*) FROM workflow_job"),
+            "迁移后 workflow_job 应能正常写入",
         )
     }
 

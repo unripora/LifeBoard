@@ -58,6 +58,8 @@ type PluginErrorObject = import('./plugin-contract.js').PluginErrorObject;
 type PluginHealth = import('./plugin-contract.js').PluginHealth;
 type PluginMetric = import('./plugin-contract.js').PluginMetric;
 type Spacing = import('./plugin-contract.js').Spacing;
+type TaskStepRequest = import('./plugin-contract.js').TaskStepRequest;
+type TaskStepResult = import('./plugin-contract.js').TaskStepResult;
 type Tone = import('./plugin-contract.js').Tone;
 type UiNode = import('./plugin-contract.js').UiNode;
 
@@ -79,6 +81,7 @@ type LogApi = import('./ctx.js').LogApi;
 type MetricSample = import('./ctx.js').MetricSample;
 type PluginCtx = import('./ctx.js').PluginCtx;
 type RawRecord = import('./ctx.js').RawRecord;
+type TaskApi = import('./ctx.js').TaskApi;
 
 /**
  * 宿主注入的插件上下文。

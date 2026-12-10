@@ -1,0 +1,38 @@
+{
+  "id": "com.lifeboard.plugin.autoaccounting",
+  "name": "自动记账数据源",
+  "version": "0.1.0",
+  "versionCode": 1,
+  "apiVersion": 5,
+  "entry": "main.js",
+  "lifecycle": "onDemand",
+  "description": "把同机自动记账里已整理的账单发布到 LifeBoard 数据集，供 ezBookkeeping 等插件授权后读取；只读，不改自动记账的同步状态",
+  "author": "LifeBoard",
+  "defaultTabName": "记账",
+  "tabIcon": "receipt",
+  "requires": ["ctx.dataset"],
+  "actions": [
+    { "id": "publish-now", "name": "立即发布" },
+    { "id": "dry-run", "name": "预览（不写入）" },
+    { "id": "reset-index", "name": "重建索引" }
+  ],
+  "metrics": [
+    { "metricKey": "AA_PUBLISHED", "bucket": "COUNT", "displayName": "发布账单数", "aggregate": "latest" }
+  ],
+  "datasets": [
+    {
+      "key": "bills",
+      "schema": 1,
+      "displayName": "账单流水",
+      "maxRecords": 20000,
+      "maxRecordBytes": 8192
+    },
+    {
+      "key": "accounts",
+      "schema": 1,
+      "displayName": "账户清单",
+      "maxRecords": 1000,
+      "maxRecordBytes": 2048
+    }
+  ]
+}

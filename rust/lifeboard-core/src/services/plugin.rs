@@ -12,6 +12,7 @@ use crate::platform::plugin::{
     PluginInstallResult, PluginInstanceInfo, PluginInvoker, PluginScope, PluginSessions,
     PluginSummary,
 };
+use crate::services::plugin_task;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -227,6 +228,10 @@ impl PluginService {
         let (Some(host), Some(package_name)) = (self.host(), package_name) else {
             return false;
         };
+        // 覆盖安装会换掉正在执行的脚本，任务只能中途中断：拒绝并让用户等任务结束。
+        if plugin_busy(&package_name) {
+            return false;
+        }
         host.confirm_overwrite(&package_name)
     }
 
@@ -254,6 +259,11 @@ impl PluginService {
             return false;
         };
         if !enabled {
+            // 后台任务正在驱动这个插件的 taskStep：此时撤销信任会把运行时抽走，
+            // 任务只能以「中断」收场。拒绝并让界面提示任务结束再试。
+            if plugin_busy(plugin_id) {
+                return false;
+            }
             return host.revoke_trust(plugin_id);
         }
         let summary = self.find_installed(plugin_id);
@@ -265,6 +275,9 @@ impl PluginService {
 
     /// `plugin.uninstall`。
     pub fn uninstall(&self, plugin_id: &str, clear_data: bool) -> bool {
+        if plugin_busy(plugin_id) {
+            return false;
+        }
         self.host()
             .map(|host| host.uninstall(plugin_id, clear_data))
             .unwrap_or(false)
@@ -272,6 +285,9 @@ impl PluginService {
 
     /// `plugin.clearData`：清数据但保留包与信任关系。
     pub fn clear_data(&self, plugin_id: &str) -> bool {
+        if plugin_busy(plugin_id) {
+            return false;
+        }
         self.host()
             .map(|host| host.clear_plugin_data(plugin_id))
             .unwrap_or(false)
@@ -560,6 +576,16 @@ fn session_binding_value(
     }
 }
 
+/// 插件是否还有没跑完的后台任务。
+///
+/// 两条来源都要查：桌面由 Rust 驱动（`plugin_task` 的登记表），Android 在 Kotlin
+/// 里驱动 `taskStep`，只把任务写进 `background` 表（owner = pluginId）。
+/// 只查其中一条，另一端的「任务运行中禁止卸载/停用」就会形同虚设。
+fn plugin_busy(plugin_id: &str) -> bool {
+    plugin_task::is_plugin_running(plugin_id)
+        || crate::services::background::global().is_owner_running(plugin_id)
+}
+
 fn summary_json(item: &PluginSummary) -> Value {
     json!({
         "pluginId": item.plugin_id,
@@ -571,6 +597,8 @@ fn summary_json(item: &PluginSummary) -> Value {
         "trusted": item.trusted,
         "signatureHashes": item.signature_hashes,
         "needsLogin": item.needs_login,
+        "logo": item.logo,
+        "surfaceAvailable": item.surface_available,
     })
 }
 

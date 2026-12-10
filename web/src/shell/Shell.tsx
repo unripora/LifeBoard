@@ -16,6 +16,8 @@ import { useSurface } from '../store/surface'
 import { TabManagerDialog } from './TabManagerDialog'
 import { TaskIndicator } from './TaskIndicator'
 import { TopBar, type ShellPlatform } from './TopBar'
+import { AndroidTopbarSheet } from './AndroidTopbarSheet'
+import { defaultTabIcon } from './defaultTabIcon'
 
 /** 侧栏宽度偏好（U5）：存字符串到 settings，与其它设置项同一落库点 */
 const NAV_WIDTH_KEY = 'web.nav.width'
@@ -40,24 +42,6 @@ function detectPlatform(): ShellPlatform {
 /** 当前运行平台：页面布局（如面板单列判定）也要用，导出供其它页面读取 */
 export const PLATFORM: ShellPlatform = detectPlatform()
 
-/** 内置页签的默认图标；用户页签没有图标时回退首字 */
-function defaultTabIcon(route: string | null): string | null {
-  switch (route) {
-    case 'panel':
-    case 'rules':
-    case 'trend':
-    case 'metrics':
-    case 'remind':
-    case 'notice':
-    case 'plugin':
-    case 'debug':
-    case 'settings':
-      return `builtin:${route}`
-    default:
-      return null
-  }
-}
-
 /**
  * 页签壳（M4）。
  *
@@ -80,12 +64,54 @@ export function Shell() {
   const tabIcons = useChrome((state) => state.tabIcons)
   const loadChrome = useChrome((state) => state.load)
   const navResize = useRef<{ startX: number; base: number } | null>(null)
+  const contentRef = useRef<HTMLElement | null>(null)
+  const [sheetOpen, setSheetOpen] = useState(false)
   const navigate = useNavigate()
   const location = useLocation()
 
   useEffect(() => {
     void load()
   }, [load])
+
+  // Android 没有顶栏：列表滑到顶部后继续下拉，拉出顶栏卡片半屏。
+  // 只看 lb-content 的 scrollTop，页面内部有横向/纵向滚动时不会误触。
+  useEffect(() => {
+    if (PLATFORM !== 'android' || sheetOpen) return
+    let startY: number | null = null
+    let pulled = false
+    const onTouchStart = (event: TouchEvent) => {
+      const scroller = contentRef.current
+      if (!scroller || scroller.scrollTop > 0) {
+        startY = null
+        return
+      }
+      startY = event.touches[0]?.clientY ?? null
+      pulled = false
+    }
+    const onTouchMove = (event: TouchEvent) => {
+      if (startY == null || pulled) return
+      const scroller = contentRef.current
+      if (!scroller || scroller.scrollTop > 0) return
+      const delta = (event.touches[0]?.clientY ?? startY) - startY
+      if (delta < 64) return
+      pulled = true
+      setSheetOpen(true)
+    }
+    const onTouchEnd = () => {
+      startY = null
+      pulled = false
+    }
+    window.addEventListener('touchstart', onTouchStart, { passive: true })
+    window.addEventListener('touchmove', onTouchMove, { passive: true })
+    window.addEventListener('touchend', onTouchEnd, { passive: true })
+    window.addEventListener('touchcancel', onTouchEnd, { passive: true })
+    return () => {
+      window.removeEventListener('touchstart', onTouchStart)
+      window.removeEventListener('touchmove', onTouchMove)
+      window.removeEventListener('touchend', onTouchEnd)
+      window.removeEventListener('touchcancel', onTouchEnd)
+    }
+  }, [sheetOpen])
 
   // 本地预览用：浏览器模式不渲染自绘顶栏，点不到入口卡。
   // 带 ?surface=<pluginId> 直接进入覆盖层，方便核对 P0 效果；桌面壳内无此参数不触发。
@@ -313,12 +339,16 @@ export function Shell() {
           />
         </nav>
 
-        <main className="lb-content">
+        <main className="lb-content" ref={contentRef}>
           <Outlet />
         </main>
       </div>
 
       {managerOpen && <TabManagerDialog onClose={() => setManagerOpen(false)} />}
+
+      {PLATFORM === 'android' && (
+        <AndroidTopbarSheet open={sheetOpen} onClose={() => setSheetOpen(false)} />
+      )}
 
       {/* 沉浸式覆盖层：单实例、铺满视口，状态由 store/surface 驱动 */}
       <SurfaceHost />

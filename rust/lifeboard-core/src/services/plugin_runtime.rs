@@ -8,7 +8,9 @@ use crate::platform::plugin::{
     ActionResult, PagePurpose, PluginScope, PluginWeb, PluginWebPage, PluginWebRequest,
     PluginWebResult, PluginWidgets,
 };
+use crate::platform::SettingsStore;
 use crate::services::plugin_page;
+use crate::services::surface_config;
 use serde_json::{json, Value};
 
 /// `purpose:'surface'` 的运行时解析预算：覆盖冷启动、排队、同步执行与异步等待。
@@ -18,12 +20,21 @@ pub const SURFACE_BUDGET_MS: u32 = 2_500;
 ///
 /// `view` 不调用插件运行时，保持卡片/详情页原有行为；`surface` 才允许插件
 /// 在运行时决定地址，并为这次解析登记一份不可变快照（返回 `resolutionId`）。
+///
+/// 优先级：宿主「沉浸式」配置 > 插件运行时 `webPage()` > manifest `web.external`
+/// > 包内静态页面。配置由用户在详情页填写（局域网后端），一旦存在就以它为准。
 pub fn web_page(
     web: Option<&dyn PluginWeb>,
+    settings: Option<&dyn SettingsStore>,
     scope: &PluginScope,
     purpose: PagePurpose,
     budget_ms: u32,
 ) -> Value {
+    if purpose == PagePurpose::Surface {
+        if let Some(value) = config_page(web, settings, scope) {
+            return value;
+        }
+    }
     let Some(web) = web else {
         return unavailable(scope, purpose, "插件网页能力未装配");
     };
@@ -67,6 +78,44 @@ pub fn web_page(
     }
 }
 
+/// 宿主「沉浸式」配置优先：命中时直接用它登记快照，不再调用插件运行时。
+///
+/// 指纹与皮肤声明摘要仍取自插件自身入口：配置只换了地址，不应该让
+/// 插件已声明的皮肤能力凭空消失。拿不到插件入口时也允许只用配置地址。
+fn config_page(
+    web: Option<&dyn PluginWeb>,
+    settings: Option<&dyn SettingsStore>,
+    scope: &PluginScope,
+) -> Option<Value> {
+    let config = surface_config::load(settings, &scope.plugin_id)?;
+    let selection = surface_config::select(&config)?;
+    let target = plugin_page::validate_surface_url(&selection.url)?;
+    let mut page = web.and_then(|web| web.page(&scope.plugin_id)).unwrap_or(PluginWebPage {
+        entry: String::new(),
+        html: String::new(),
+        external: None,
+        package_fingerprint: None,
+        skin_declaration_digest: None,
+        surface_effects: None,
+        surface_chrome: None,
+    });
+    page.external = Some(target.url.clone());
+    let resolution_id = plugin_page::register(
+        &scope.plugin_id,
+        &scope.instance_id,
+        &target,
+        page.package_fingerprint.as_deref(),
+        page.skin_declaration_digest.as_deref(),
+    );
+    Some(page_value(
+        scope,
+        PagePurpose::Surface,
+        page,
+        Some((&target, resolution_id)),
+        selection.note.as_deref(),
+    ))
+}
+
 fn unavailable(scope: &PluginScope, purpose: PagePurpose, message: &str) -> Value {
     json!({
         "available": false,
@@ -79,6 +128,7 @@ fn unavailable(scope: &PluginScope, purpose: PagePurpose, message: &str) -> Valu
         "resolutionId": Value::Null,
         "origin": Value::Null,
         "skin": Value::Null,
+        "surface": Value::Null,
     })
 }
 
@@ -96,6 +146,15 @@ fn page_value(
     let skin = page.skin_declaration_digest.map(|digest| {
         json!({ "declarationDigest": digest })
     });
+    // M8：effects / chrome 只填声明过的字段；完全没有声明时 surface 为 null
+    let surface = if page.surface_effects.is_none() && page.surface_chrome.is_none() {
+        Value::Null
+    } else {
+        json!({
+            "effects": page.surface_effects.unwrap_or(Value::Null),
+            "chrome": page.surface_chrome.unwrap_or(Value::Null),
+        })
+    };
     json!({
         "available": true,
         "entry": page.entry,
@@ -107,6 +166,7 @@ fn page_value(
         "resolutionId": resolution_id,
         "origin": origin,
         "skin": skin,
+        "surface": surface,
     })
 }
 
@@ -235,13 +295,13 @@ mod tests {
     #[test]
     fn 未装配网页后端时降级而不报错() {
         let scope = PluginScope::plugin("com.demo");
-        let page = web_page(None, &scope, PagePurpose::View, SURFACE_BUDGET_MS);
+        let page = web_page(None, None, &scope, PagePurpose::View, SURFACE_BUDGET_MS);
         assert_eq!(page["available"], false);
         assert_eq!(page["message"], "插件网页能力未装配");
         assert_eq!(page["purpose"], "view");
         assert_eq!(page["resolutionId"], Value::Null);
 
-        let surface = web_page(None, &scope, PagePurpose::Surface, SURFACE_BUDGET_MS);
+        let surface = web_page(None, None, &scope, PagePurpose::Surface, SURFACE_BUDGET_MS);
         assert_eq!(surface["available"], false);
         assert_eq!(surface["purpose"], "surface");
 
@@ -253,6 +313,8 @@ mod tests {
 
     struct FakeWeb {
         surface: Option<String>,
+        effects: Option<Value>,
+        chrome: Option<Value>,
     }
 
     impl crate::platform::plugin::PluginWeb for FakeWeb {
@@ -263,6 +325,8 @@ mod tests {
                 external: None,
                 package_fingerprint: Some("pkg".to_string()),
                 skin_declaration_digest: None,
+                surface_effects: self.effects.clone(),
+                surface_chrome: self.chrome.clone(),
             })
         }
 
@@ -282,6 +346,8 @@ mod tests {
                 external: self.surface.clone(),
                 package_fingerprint: Some("pkg".to_string()),
                 skin_declaration_digest: None,
+                surface_effects: self.effects.clone(),
+                surface_chrome: self.chrome.clone(),
             })
         }
 
@@ -305,9 +371,11 @@ mod tests {
     fn surface_合法地址登记快照并返回解析id() {
         let web = FakeWeb {
             surface: Some("http://127.0.0.1:3000".to_string()),
+            effects: None,
+            chrome: None,
         };
         let scope = PluginScope::new("com.demo", "inst_1");
-        let page = web_page(Some(&web), &scope, PagePurpose::Surface, SURFACE_BUDGET_MS);
+        let page = web_page(Some(&web), None, &scope, PagePurpose::Surface, SURFACE_BUDGET_MS);
         assert_eq!(page["available"], true);
         assert_eq!(page["purpose"], "surface");
         assert_eq!(page["instanceId"], "inst_1");
@@ -324,14 +392,81 @@ mod tests {
     fn surface_非法地址回退到view页面() {
         let web = FakeWeb {
             surface: Some("https://example.com".to_string()),
+            effects: None,
+            chrome: None,
         };
         let scope = PluginScope::new("com.demo", "inst_1");
-        let page = web_page(Some(&web), &scope, PagePurpose::Surface, SURFACE_BUDGET_MS);
+        let page = web_page(Some(&web), None, &scope, PagePurpose::Surface, SURFACE_BUDGET_MS);
         assert_eq!(page["available"], true);
         assert_eq!(page["entry"], "web/index.html");
         assert_eq!(page["external"], Value::Null);
         assert_eq!(page["resolutionId"], Value::Null);
         assert!(page["message"].as_str().unwrap_or("").contains("不可用"));
+    }
+
+    #[test]
+    fn surface_声明随页面结果下发() {
+        let web = FakeWeb {
+            surface: Some("http://127.0.0.1:3000".to_string()),
+            effects: Some(json!({ "blur": 8, "accent": "#4f8cff" })),
+            chrome: Some(json!({ "collapse": "top-left", "close": "hidden" })),
+        };
+        let scope = PluginScope::new("com.demo", "inst_1");
+        let page = web_page(Some(&web), None, &scope, PagePurpose::Surface, SURFACE_BUDGET_MS);
+        assert_eq!(page["surface"]["effects"]["blur"], json!(8));
+        assert_eq!(page["surface"]["effects"]["accent"], json!("#4f8cff"));
+        assert_eq!(page["surface"]["chrome"]["collapse"], json!("top-left"));
+        assert_eq!(page["surface"]["chrome"]["close"], json!("hidden"));
+
+        let view = web_page(Some(&web), None, &scope, PagePurpose::View, SURFACE_BUDGET_MS);
+        assert_eq!(view["surface"]["chrome"]["collapse"], json!("top-left"));
+    }
+
+    #[derive(Default)]
+    struct FakeSettings(std::sync::Mutex<std::collections::BTreeMap<String, String>>);
+
+    impl crate::platform::SettingsStore for FakeSettings {
+        fn contains(&self, key: &str) -> bool {
+            self.0.lock().unwrap().contains_key(key)
+        }
+        fn get(&self, key: &str) -> String {
+            self.0.lock().unwrap().get(key).cloned().unwrap_or_default()
+        }
+        fn put(&self, key: &str, value: &str) {
+            self.0
+                .lock()
+                .unwrap()
+                .insert(key.to_string(), value.to_string());
+        }
+    }
+
+    #[test]
+    fn 宿主配置地址优先于运行时钩子() {
+        let settings = FakeSettings::default();
+        crate::services::surface_config::save(
+            Some(&settings),
+            "com.demo",
+            &["http://127.0.0.1:4100".to_string()],
+            false,
+        )
+        .expect("配置应保存成功");
+        let web = FakeWeb {
+            surface: Some("http://127.0.0.1:3000".to_string()),
+            effects: None,
+            chrome: None,
+        };
+        let scope = PluginScope::plugin("com.demo");
+        let page = web_page(
+            Some(&web),
+            Some(&settings),
+            &scope,
+            PagePurpose::Surface,
+            SURFACE_BUDGET_MS,
+        );
+        // 配置优先：即使插件运行时钩子给了别的地址，也用用户填写的那条
+        assert_eq!(page["external"], "http://127.0.0.1:4100/");
+        assert_eq!(page["origin"], "http://127.0.0.1:4100");
+        assert!(page["resolutionId"].as_str().is_some(), "配置地址也要登记快照");
     }
 
     #[test]

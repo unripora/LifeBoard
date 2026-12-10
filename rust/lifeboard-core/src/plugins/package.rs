@@ -6,6 +6,8 @@
 //! 文件名排序后依次喂 `path\0content\0`，**不含 manifest.json 自身**。
 
 use crate::plugins::lifecycle::PluginLifecycle;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
 use serde_json::{Map, Value};
 use sha2::Digest;
 use std::collections::BTreeMap;
@@ -43,12 +45,116 @@ pub struct SkinDeclaration {
     pub digest: String,
 }
 
+/// `surface.effects`：宿主沉浸页外框的声明式视觉（M8）。
+///
+/// **只作用于宿主自己的外框控件**，不改插件网页内容，也不参与授权：
+/// `blur` 是折叠/关闭按钮的背景模糊，`radius` 是页面外框圆角，`accent` 是控件主题色。
+/// 这样它既不能掩盖未授权的注入，也不会覆盖「清理中 / 已阻止」这类状态文案。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SurfaceEffects {
+    pub blur: Option<u32>,
+    pub radius: Option<u32>,
+    pub accent: Option<String>,
+}
+
+/// 宿主控件的四个角与隐藏。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SurfaceActionPlacement {
+    TopRight,
+    TopLeft,
+    BottomRight,
+    BottomLeft,
+    Hidden,
+}
+
+impl SurfaceActionPlacement {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            SurfaceActionPlacement::TopRight => "top-right",
+            SurfaceActionPlacement::TopLeft => "top-left",
+            SurfaceActionPlacement::BottomRight => "bottom-right",
+            SurfaceActionPlacement::BottomLeft => "bottom-left",
+            SurfaceActionPlacement::Hidden => "hidden",
+        }
+    }
+
+    fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "top-right" => Some(SurfaceActionPlacement::TopRight),
+            "top-left" => Some(SurfaceActionPlacement::TopLeft),
+            "bottom-right" => Some(SurfaceActionPlacement::BottomRight),
+            "bottom-left" => Some(SurfaceActionPlacement::BottomLeft),
+            "hidden" => Some(SurfaceActionPlacement::Hidden),
+            _ => None,
+        }
+    }
+}
+
+/// `surface.chrome`：宿主 Surface 上折叠/关闭按钮的位置与显隐（M8）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SurfaceChrome {
+    pub collapse: Option<SurfaceActionPlacement>,
+    pub close: Option<SurfaceActionPlacement>,
+}
+
+/// manifest `schedule`：插件声明的后台采集周期。
+///
+/// 只描述「多久跑一次」，不承载任何动作；宿主按平台能力决定是否执行
+/// （Android 注册周期任务，桌面端解析但不后台执行）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScheduleSpec {
+    pub interval_minutes: u32,
+    pub requires_network: bool,
+}
+
+impl SurfaceEffects {
+    /// 下发给前端的 JSON；一个字段都没声明时为 None。
+    pub fn to_json(&self) -> Option<Value> {
+        if self.blur.is_none() && self.radius.is_none() && self.accent.is_none() {
+            return None;
+        }
+        let mut map = Map::new();
+        if let Some(blur) = self.blur {
+            map.insert("blur".to_string(), Value::from(blur));
+        }
+        if let Some(radius) = self.radius {
+            map.insert("radius".to_string(), Value::from(radius));
+        }
+        if let Some(accent) = &self.accent {
+            map.insert("accent".to_string(), Value::from(accent.clone()));
+        }
+        Some(Value::Object(map))
+    }
+}
+
+impl SurfaceChrome {
+    /// 下发给前端的 JSON；未声明时为 None。
+    pub fn to_json(&self) -> Option<Value> {
+        if self.collapse.is_none() && self.close.is_none() {
+            return None;
+        }
+        let mut map = Map::new();
+        if let Some(placement) = self.collapse {
+            map.insert(
+                "collapse".to_string(),
+                Value::from(placement.as_str()),
+            );
+        }
+        if let Some(placement) = self.close {
+            map.insert("close".to_string(), Value::from(placement.as_str()));
+        }
+        Some(Value::Object(map))
+    }
+}
+
 /// 皮肤契约版本：参与声明摘要，修改注入/授权语义时必须升级。
 pub const SKIN_CONTRACT: &str = "contract.surfaceSkin.v1";
 /// 单个皮肤文件大小上限。
 pub const MAX_SKIN_BYTES: usize = 256 * 1024;
 /// 皮肤资源目录。
 pub const SURFACE_DIR: &str = "surface/";
+/// 插件图标大小上限；超过只忽略图标，不影响包加载。
+pub const MAX_LOGO_BYTES: usize = 128 * 1024;
 
 /// manifest.json 的强类型视图。
 #[derive(Debug, Clone, PartialEq)]
@@ -71,11 +177,51 @@ pub struct PluginManifest {
     pub web_external: Option<String>,
     /// `surface.skin`：沉浸页皮肤声明；未声明时为 `None`。
     pub skin: Option<SkinDeclaration>,
+    /// `surface.effects`：宿主外框的声明式视觉；未声明时为默认（全 None）。
+    pub surface_effects: SurfaceEffects,
+    /// `surface.chrome`：宿主 Surface 上按钮的位置与显隐；未声明时为默认。
+    pub surface_chrome: SurfaceChrome,
+    /// `schedule`：后台采集周期；未声明时为 `None`。
+    pub schedule: Option<ScheduleSpec>,
     pub requires: Vec<String>,
+    /// provider 声明的数据集（manifest `datasets`）。
+    pub datasets: Vec<DatasetDeclaration>,
+    /// consumer 声明的数据集依赖（manifest `consumes`）。
+    pub consumes: Vec<DatasetConsumption>,
+    /// 可被任务编排调用的动作目录（manifest `actions`）。
+    pub actions: Vec<PluginActionDecl>,
     pub description: Option<String>,
     pub author: Option<String>,
     pub homepage: Option<String>,
     pub default_tab_name: Option<String>,
+    /// `logo`：包内图标路径（必须在 `web/` 下），供列表与详情按原色渲染。
+    pub logo: Option<String>,
+}
+
+/// provider 声明要发布的数据集（manifest `datasets`）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct DatasetDeclaration {
+    pub key: String,
+    pub schema: i64,
+    pub display_name: Option<String>,
+    pub retention_days: Option<i64>,
+    pub max_records: Option<i64>,
+    pub max_record_bytes: Option<i64>,
+}
+
+/// consumer 声明要读取的数据集依赖（manifest `consumes`）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct DatasetConsumption {
+    pub provider: String,
+    pub key: String,
+    pub schema: i64,
+}
+
+/// manifest `actions` 中的可调用动作。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginActionDecl {
+    pub id: String,
+    pub name: String,
 }
 
 /// `pinnedCaSha256` 的哨兵值：指纹由运行时提供。
@@ -89,6 +235,8 @@ pub struct PluginPackage {
     pub modules: Vec<(String, String)>,
     /// 所有文件（含 web 资源），用于计算内容哈希。
     pub content_hash: String,
+    /// manifest `logo` 指向的图片，已编码成 data URI；未声明或超限时为 `None`。
+    pub logo_data_uri: Option<String>,
 }
 
 impl PluginManifest {
@@ -170,6 +318,9 @@ impl PluginManifest {
 
         let web_external = parse_web_external(object.get("web"))?;
         let skin = parse_surface_skin(object.get("surface"))?;
+        let surface_effects = parse_surface_effects(object.get("surface"))?;
+        let surface_chrome = parse_surface_chrome(object.get("surface"))?;
+        let schedule = parse_schedule(object.get("schedule"))?;
 
         let pinned_ca_sha256 = match text(object, "pinnedCaSha256").trim() {
             "" => None,
@@ -212,13 +363,52 @@ impl PluginManifest {
             http_allowlist: allowlist,
             web_external,
             skin,
+            surface_effects,
+            surface_chrome,
+            schedule,
             requires,
+            datasets: parse_datasets(object.get("datasets"))?,
+            consumes: parse_consumes(object.get("consumes"))?,
+            actions: parse_actions(object.get("actions"))?,
             description: optional_text(object, "description"),
             author: optional_text(object, "author"),
             homepage: optional_text(object, "homepage"),
             default_tab_name: optional_text(object, "defaultTabName"),
+            logo: parse_logo(object)?,
         })
     }
+}
+
+/// `logo`：包内图标路径。
+///
+/// 只允许 `web/` 下的静态资源——那是唯一「原样随包保留、不进 QuickJS 模块图」
+/// 的目录，放在别处会在安装时被裁掉。扩展名限定为可渲染位图/矢量图。
+fn parse_logo(object: &serde_json::Map<String, Value>) -> Result<Option<String>, String> {
+    let raw = object
+        .get("logo")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    if !raw.starts_with("web/") {
+        return Err(format!("logo 必须放在 web/ 下（当前为 \"{raw}\"）"));
+    }
+    if !is_safe_entry_name(&raw) {
+        return Err(format!("logo 路径不安全：\"{raw}\""));
+    }
+    let extension = raw
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_lowercase())
+        .unwrap_or_default();
+    if !matches!(extension.as_str(), "svg" | "png" | "jpg" | "jpeg" | "webp" | "gif") {
+        return Err(format!(
+            "logo 只支持 svg/png/jpg/jpeg/webp/gif（当前为 \".{extension}\"）"
+        ));
+    }
+    Ok(Some(raw))
 }
 
 /// `web.external`：外部网页入口。
@@ -258,6 +448,173 @@ pub fn parse_web_external(web: Option<&Value>) -> Result<Option<String>, String>
         ));
     }
     Ok(Some(raw.to_string()))
+}
+
+/// 解析 provider 的数据集声明（manifest `datasets`）。
+///
+/// 非法声明直接拒载：字段拼错却静默忽略，会让 provider 以为在发布、consumer 永远读不到。
+fn parse_datasets(value: Option<&Value>) -> Result<Vec<DatasetDeclaration>, String> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    let items = value
+        .as_array()
+        .ok_or_else(|| "manifest 的 datasets 必须是数组".to_string())?;
+    let mut list: Vec<DatasetDeclaration> = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let object = item
+            .as_object()
+            .ok_or_else(|| format!("datasets 第 {} 项必须是对象", index + 1))?;
+        let key = object
+            .get("key")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if key.is_empty() {
+            return Err(format!("datasets 第 {} 项缺少 key", index + 1));
+        }
+        if key.len() > 128 {
+            return Err(format!("datasets 第 {} 项 key 过长（≤128）", index + 1));
+        }
+        if list.iter().any(|d| d.key == key) {
+            return Err(format!("datasets 存在重复 key：\"{key}\""));
+        }
+        let schema = object.get("schema").and_then(Value::as_i64).unwrap_or(0);
+        if schema < 1 {
+            return Err(format!("datasets \"{key}\" 的 schema 必须是正整数"));
+        }
+        let retention_days = parse_positive_int(object, "retentionDays", &key)?;
+        let max_records = parse_positive_int(object, "maxRecords", &key)?;
+        let max_record_bytes = parse_positive_int(object, "maxRecordBytes", &key)?;
+        list.push(DatasetDeclaration {
+            key,
+            schema,
+            display_name: optional_text(object, "displayName"),
+            retention_days,
+            max_records,
+            max_record_bytes,
+        });
+    }
+    Ok(list)
+}
+
+fn parse_positive_int(
+    object: &Map<String, Value>,
+    field: &str,
+    key: &str,
+) -> Result<Option<i64>, String> {
+    match object.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => {
+            let raw = value
+                .as_i64()
+                .ok_or_else(|| format!("datasets \"{key}\" 的 {field} 必须是整数"))?;
+            if raw < 1 {
+                return Err(format!("datasets \"{key}\" 的 {field} 必须为正整数"));
+            }
+            let maximum = match field {
+                "retentionDays" => crate::plugins::dataset::MAX_RETENTION_DAYS,
+                "maxRecords" => crate::plugins::dataset::MAX_DATASET_RECORDS,
+                "maxRecordBytes" => crate::plugins::dataset::MAX_DATASET_RECORD_BYTES,
+                _ => i64::MAX,
+            };
+            if raw > maximum {
+                return Err(format!("datasets \"{key}\" 的 {field} 不能超过 {maximum}"));
+            }
+            Ok(Some(raw))
+        }
+    }
+}
+
+/// 解析 consumer 的数据集依赖（manifest `consumes`）。
+fn parse_consumes(value: Option<&Value>) -> Result<Vec<DatasetConsumption>, String> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    let items = value
+        .as_array()
+        .ok_or_else(|| "manifest 的 consumes 必须是数组".to_string())?;
+    let mut list: Vec<DatasetConsumption> = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let object = item
+            .as_object()
+            .ok_or_else(|| format!("consumes 第 {} 项必须是对象", index + 1))?;
+        let provider = object
+            .get("provider")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if provider.is_empty() {
+            return Err(format!("consumes 第 {} 项缺少 provider", index + 1));
+        }
+        if provider.contains(':') {
+            return Err(format!("consumes 第 {} 项 provider 不能包含 ':'", index + 1));
+        }
+        let key = object
+            .get("key")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if key.is_empty() {
+            return Err(format!("consumes 第 {} 项缺少 key", index + 1));
+        }
+        let schema = object.get("schema").and_then(Value::as_i64).unwrap_or(0);
+        if schema < 1 {
+            return Err(format!("consumes 第 {} 项 schema 必须是正整数", index + 1));
+        }
+        if list.iter().any(|c| c.provider == provider && c.key == key) {
+            return Err(format!("consumes 存在重复声明：{provider}/{key}"));
+        }
+        list.push(DatasetConsumption { provider, key, schema });
+    }
+    Ok(list)
+}
+
+/// 解析 manifest `actions`：任务编排的插件动作目录。
+///
+/// 只认 `{id, name}`，`id` 必填且唯一；名称缺省时回退为 id，避免空行。
+fn parse_actions(value: Option<&Value>) -> Result<Vec<PluginActionDecl>, String> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    let items = value
+        .as_array()
+        .ok_or_else(|| "manifest 的 actions 必须是数组".to_string())?;
+    if items.len() > 64 {
+        return Err("manifest 的 actions 最多 64 项".to_string());
+    }
+    let mut list: Vec<PluginActionDecl> = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let object = item
+            .as_object()
+            .ok_or_else(|| format!("actions 第 {} 项必须是对象", index + 1))?;
+        let id = object
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if id.is_empty() {
+            return Err(format!("actions 第 {} 项缺少 id", index + 1));
+        }
+        if list.iter().any(|action| action.id == id) {
+            return Err(format!("actions 存在重复动作：{id}"));
+        }
+        let name = object
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        list.push(PluginActionDecl {
+            id: id.clone(),
+            name: if name.is_empty() { id } else { name },
+        });
+    }
+    Ok(list)
 }
 
 /// 解析 `surface.skin`。
@@ -301,6 +658,131 @@ pub fn parse_surface_skin(surface: Option<&Value>) -> Result<Option<SkinDeclarat
         style,
         digest,
     }))
+}
+
+/// 取 `surface` 对象；`surface` 不是对象时报错（与 `parse_surface_skin` 同一口径）。
+fn surface_object(surface: Option<&Value>) -> Result<Option<&Map<String, Value>>, String> {
+    match surface {
+        None => Ok(None),
+        Some(value) => value
+            .as_object()
+            .map(Some)
+            .ok_or_else(|| "manifest 的 surface 必须是对象".to_string()),
+    }
+}
+
+/// 解析 `schedule`；周期收敛到 15–10080 分钟，非法值拒载。
+pub fn parse_schedule(value: Option<&Value>) -> Result<Option<ScheduleSpec>, String> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    let object = value
+        .as_object()
+        .ok_or_else(|| "manifest 的 schedule 必须是对象".to_string())?;
+    let interval = object
+        .get("intervalMinutes")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    if !(15..=10_080).contains(&interval) {
+        return Err("schedule.intervalMinutes 必须在 15–10080 之间".to_string());
+    }
+    Ok(Some(ScheduleSpec {
+        interval_minutes: interval as u32,
+        requires_network: object
+            .get("requiresNetwork")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+    }))
+}
+
+/// 解析 `surface.effects`；缺省字段保持 None，非法值拒载。
+pub fn parse_surface_effects(surface: Option<&Value>) -> Result<SurfaceEffects, String> {
+    let Some(object) = surface_object(surface)? else {
+        return Ok(SurfaceEffects::default());
+    };
+    let Some(effects) = object.get("effects") else {
+        return Ok(SurfaceEffects::default());
+    };
+    let Some(effects) = effects.as_object() else {
+        return Err("surface.effects 必须是对象".to_string());
+    };
+    let blur = effect_int(effects.get("blur"), "blur", 24)?;
+    let radius = effect_int(effects.get("radius"), "radius", 32)?;
+    let accent = match effects.get("accent") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => {
+            let normalized = text.trim().to_ascii_lowercase();
+            if !is_hex_color(&normalized) {
+                return Err(format!("surface.effects.accent 必须是 #RRGGBB：\"{text}\""));
+            }
+            Some(normalized)
+        }
+        Some(_) => return Err("surface.effects.accent 必须是字符串".to_string()),
+    };
+    Ok(SurfaceEffects {
+        blur,
+        radius,
+        accent,
+    })
+}
+
+fn effect_int(value: Option<&Value>, field: &str, max: u32) -> Result<Option<u32>, String> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let number = value
+        .as_i64()
+        .ok_or_else(|| format!("surface.effects.{field} 必须是整数"))?;
+    if number < 0 || number as u64 > u64::from(max) {
+        return Err(format!("surface.effects.{field} 必须在 0–{max} 之间"));
+    }
+    Ok(Some(number as u32))
+}
+
+fn is_hex_color(text: &str) -> bool {
+    text.len() == 7 && text.starts_with('#') && text[1..].chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// 解析 `surface.chrome`；不允许同时隐藏折叠与关闭（否则触屏用户无法退出）。
+pub fn parse_surface_chrome(surface: Option<&Value>) -> Result<SurfaceChrome, String> {
+    let Some(object) = surface_object(surface)? else {
+        return Ok(SurfaceChrome::default());
+    };
+    let Some(chrome) = object.get("chrome") else {
+        return Ok(SurfaceChrome::default());
+    };
+    let Some(chrome) = chrome.as_object() else {
+        return Err("surface.chrome 必须是对象".to_string());
+    };
+    let collapse = placement_of(chrome.get("collapse"), "collapse")?;
+    let close = placement_of(chrome.get("close"), "close")?;
+    if collapse == Some(SurfaceActionPlacement::Hidden)
+        && close == Some(SurfaceActionPlacement::Hidden)
+    {
+        return Err("surface.chrome 不能同时隐藏折叠与关闭按钮".to_string());
+    }
+    Ok(SurfaceChrome { collapse, close })
+}
+
+fn placement_of(
+    value: Option<&Value>,
+    field: &str,
+) -> Result<Option<SurfaceActionPlacement>, String> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let text = value
+        .as_str()
+        .ok_or_else(|| format!("surface.chrome.{field} 必须是字符串"))?
+        .trim();
+    SurfaceActionPlacement::parse(text).map(Some).ok_or_else(|| {
+        format!(
+            "surface.chrome.{field} 取值非法：\"{text}\"（top-right / top-left / bottom-right / bottom-left / hidden）"
+        )
+    })
 }
 
 /// 规范化皮肤路径并校验目录/扩展名。
@@ -489,11 +971,46 @@ fn build_package(manifest: PluginManifest, files: BTreeMap<String, Vec<u8>>) -> 
         modules.push((name.clone(), String::from_utf8_lossy(bytes).into_owned()));
     }
     let content_hash = content_hash(&files);
+    let logo_data_uri = logo_data_uri(&manifest, &files);
     PluginPackage {
         manifest,
         modules,
         content_hash,
+        logo_data_uri,
     }
+}
+
+/// 把 manifest `logo` 指向的文件编码成 data URI。
+///
+/// 超限或文件缺失都只记一条日志并返回 `None`：图标是展示增强，不该让整个包加载失败。
+fn logo_data_uri(
+    manifest: &PluginManifest,
+    files: &BTreeMap<String, Vec<u8>>,
+) -> Option<String> {
+    let path = manifest.logo.as_deref()?;
+    let Some(bytes) = files.get(path) else {
+        eprintln!("[lifeboard-core] 插件 {} 的 logo 文件不存在：{path}", manifest.id);
+        return None;
+    };
+    if bytes.len() > MAX_LOGO_BYTES {
+        eprintln!(
+            "[lifeboard-core] 插件 {} 的 logo 超过 {}KB（当前 {}KB），已忽略",
+            manifest.id,
+            MAX_LOGO_BYTES / 1024,
+            bytes.len() / 1024
+        );
+        return None;
+    }
+    let extension = path.rsplit_once('.').map(|(_, ext)| ext.to_lowercase())?;
+    let mime = match extension.as_str() {
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        _ => return None,
+    };
+    Some(format!("data:{mime};base64,{}", BASE64.encode(bytes)))
 }
 
 /// 与 Kotlin `computeContentHash` 一致：按文件名排序，`path\0content\0`，不含 manifest.json。
@@ -688,6 +1205,144 @@ mod tests {
     }
 
     #[test]
+    fn 解析_datasets_与_consumes() {
+        let provider = PluginManifest::parse(
+            r#"{"id":"com.example.p","datasets":[{"key":"bills","schema":1,"retentionDays":30,"maxRecords":5000}]}"#,
+        )
+        .unwrap();
+        assert_eq!(provider.datasets.len(), 1);
+        assert_eq!(provider.datasets[0].key, "bills");
+        assert_eq!(provider.datasets[0].schema, 1);
+        assert_eq!(provider.datasets[0].retention_days, Some(30));
+        assert_eq!(provider.datasets[0].max_records, Some(5000));
+        assert!(provider.consumes.is_empty());
+
+        let consumer = PluginManifest::parse(
+            r#"{"id":"com.example.c","consumes":[{"provider":"com.example.p","key":"bills","schema":1}]}"#,
+        )
+        .unwrap();
+        assert_eq!(consumer.consumes.len(), 1);
+        assert_eq!(consumer.consumes[0].provider, "com.example.p");
+        assert_eq!(consumer.consumes[0].key, "bills");
+        assert!(consumer.datasets.is_empty());
+    }
+
+    #[test]
+    fn 解析_surface_effects_与_chrome() {
+        let manifest = PluginManifest::parse(
+            r##"{
+                "id": "p",
+                "surface": {
+                    "effects": { "blur": 8, "radius": 16, "accent": "#4F8CFF" },
+                    "chrome": { "collapse": "top-left", "close": "hidden" }
+                }
+            }"##,
+        )
+        .unwrap();
+        assert_eq!(manifest.surface_effects.blur, Some(8));
+        assert_eq!(manifest.surface_effects.radius, Some(16));
+        assert_eq!(manifest.surface_effects.accent.as_deref(), Some("#4f8cff"));
+        assert_eq!(
+            manifest.surface_chrome.collapse,
+            Some(SurfaceActionPlacement::TopLeft)
+        );
+        assert_eq!(
+            manifest.surface_chrome.close,
+            Some(SurfaceActionPlacement::Hidden)
+        );
+
+        let effects = manifest.surface_effects.to_json().unwrap();
+        assert_eq!(effects["blur"], serde_json::json!(8));
+        assert_eq!(effects["accent"], serde_json::json!("#4f8cff"));
+        let chrome = manifest.surface_chrome.to_json().unwrap();
+        assert_eq!(chrome["collapse"], serde_json::json!("top-left"));
+        assert_eq!(chrome["close"], serde_json::json!("hidden"));
+    }
+
+    #[test]
+    fn 非法_surface_effects_与_chrome_拒载() {
+        for json in [
+            r#"{"id":"p","surface":{"effects":{"blur":25}}}"#,
+            r#"{"id":"p","surface":{"effects":{"radius":-1}}}"#,
+            r##"{"id":"p","surface":{"effects":{"accent":"#fff"}}}"##,
+            r#"{"id":"p","surface":{"effects":[]}}"#,
+            r#"{"id":"p","surface":{"chrome":{"collapse":"middle"}}}"#,
+            r#"{"id":"p","surface":{"chrome":{"collapse":"hidden","close":"hidden"}}}"#,
+        ] {
+            assert!(PluginManifest::parse(json).is_err(), "{json}");
+        }
+        let plain = PluginManifest::parse(r#"{"id":"p"}"#).unwrap();
+        assert!(plain.surface_effects.to_json().is_none());
+        assert!(plain.surface_chrome.to_json().is_none());
+    }
+
+    #[test]
+    fn 解析_schedule_并拒绝越界周期() {
+        let manifest = PluginManifest::parse(
+            r#"{"id":"p","schedule":{"intervalMinutes":60,"requiresNetwork":false}}"#,
+        )
+        .unwrap();
+        let schedule = manifest.schedule.expect("应解析出 schedule");
+        assert_eq!(schedule.interval_minutes, 60);
+        assert!(!schedule.requires_network);
+
+        // 缺省 requiresNetwork 视为 true
+        let default_network =
+            PluginManifest::parse(r#"{"id":"p","schedule":{"intervalMinutes":15}}"#).unwrap();
+        assert!(default_network.schedule.unwrap().requires_network);
+
+        for json in [
+            r#"{"id":"p","schedule":{"intervalMinutes":14}}"#,
+            r#"{"id":"p","schedule":{"intervalMinutes":10081}}"#,
+            r#"{"id":"p","schedule":[]}"#,
+            r#"{"id":"p","schedule":{}}"#,
+        ] {
+            assert!(PluginManifest::parse(json).is_err(), "{json}");
+        }
+        assert!(PluginManifest::parse(r#"{"id":"p"}"#).unwrap().schedule.is_none());
+    }
+
+    #[test]
+    fn 非法_datasets_拒载() {
+        assert!(PluginManifest::parse(
+            r#"{"id":"p","datasets":[{"key":"bills","schema":1},{"key":"bills","schema":2}]}"#
+        )
+        .is_err());
+        assert!(PluginManifest::parse(r#"{"id":"p","datasets":[{"key":"bills","schema":0}]}"#).is_err());
+        assert!(PluginManifest::parse(
+            r#"{"id":"p","datasets":[{"key":"bills","schema":1,"maxRecords":0}]}"#
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn 数据集配额超过宿主上限会拒载() {
+        let above_retention = crate::plugins::dataset::MAX_RETENTION_DAYS + 1;
+        let above_records = crate::plugins::dataset::MAX_DATASET_RECORDS + 1;
+        let above_record_bytes = crate::plugins::dataset::MAX_DATASET_RECORD_BYTES + 1;
+        for manifest in [
+            format!(r#"{{"id":"p","datasets":[{{"key":"d","schema":1,"retentionDays":{above_retention}}}]}}"#),
+            format!(r#"{{"id":"p","datasets":[{{"key":"d","schema":1,"maxRecords":{above_records}}}]}}"#),
+            format!(r#"{{"id":"p","datasets":[{{"key":"d","schema":1,"maxRecordBytes":{above_record_bytes}}}]}}"#),
+            r#"{"id":"p","datasets":[{"key":"d","schema":1,"retentionDays":9223372036854775807}]}"#.to_string(),
+        ] {
+            assert!(PluginManifest::parse(&manifest).is_err(), "{manifest}");
+        }
+    }
+
+    #[test]
+    fn 非法_consumes_拒载() {
+        assert!(PluginManifest::parse(
+            r#"{"id":"c","consumes":[{"provider":"a:b","key":"bills","schema":1}]}"#
+        )
+        .is_err());
+        assert!(
+            PluginManifest::parse(r#"{"id":"c","consumes":[{"provider":"a","key":"bills","schema":0}]}"#)
+                .is_err()
+        );
+    }
+
+    #[test]
     fn 外部网页入口只收本机与私网() {
         let parsed = |json: &str| PluginManifest::parse(json).map(|m| m.web_external);
         assert_eq!(
@@ -806,6 +1461,38 @@ mod tests {
 
         std::fs::write(dir.join("surface/skin.js"), vec![b'x'; MAX_SKIN_BYTES + 1]).unwrap();
         assert!(load_dir(&dir).unwrap_err().contains("上限"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn logo_必须是_web_下的图片且大小受限() {
+        let manifest = |logo: &str| format!("{{\"id\":\"demo\",\"logo\":\"{logo}\"}}");
+        assert_eq!(
+            PluginManifest::parse(&manifest("web/logo.png"))
+                .unwrap()
+                .logo
+                .as_deref(),
+            Some("web/logo.png")
+        );
+        let err = PluginManifest::parse(&manifest("assets/logo.png")).unwrap_err();
+        assert!(err.contains("web/"), "应拒绝 web/ 之外的路径：{err}");
+        let err = PluginManifest::parse(&manifest("web/logo.exe")).unwrap_err();
+        assert!(err.contains("svg/png"), "应拒绝不支持的扩展名：{err}");
+
+        // 目录模式：合法图片编码成 data URI；超限只忽略图标
+        let dir = temp_dir("logo");
+        std::fs::write(dir.join("manifest.json"), manifest("web/logo.png")).unwrap();
+        std::fs::create_dir_all(dir.join("web")).unwrap();
+        std::fs::write(dir.join("web/logo.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+        let package = load_dir(&dir).unwrap();
+        assert!(package
+            .logo_data_uri
+            .as_deref()
+            .unwrap()
+            .starts_with("data:image/png;base64,"));
+
+        std::fs::write(dir.join("web/logo.png"), vec![0u8; MAX_LOGO_BYTES + 1]).unwrap();
+        assert!(load_dir(&dir).unwrap().logo_data_uri.is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -24,6 +24,7 @@ import com.lifeboard.shared.plugin.js.PluginDirWatcher
 import com.lifeboard.shared.repository.PluginDataPurger
 import com.lifeboard.shared.repository.model.PluginInstanceRecord
 import com.lifeboard.server.plugin.js.JsPluginInstallService
+import com.lifeboard.server.collect.PluginScheduleWorker
 import com.lifeboard.server.plugin.js.JsPluginLoader
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -132,6 +133,10 @@ object PluginManager {
             JsPluginLoader.scan(appContext)
         }
         publish(appContext, loaded)
+        // 插件声明的后台采集周期（manifest `schedule`）：扫描后同步注册/取消。
+        // 失败只记日志：定时采集是可选能力，不能把插件列表整个拖垮。
+        runCatching { PluginScheduleWorker.sync(appContext, loaded) }
+            .onFailure { AppLogger.warn("注册插件定时采集失败：${it.message.orEmpty()}") }
         return loaded
     }
 
@@ -162,6 +167,11 @@ object PluginManager {
                         // 不能拿「库里有没有存过凭据」来判断：刚装好、还没登录过时
                         // 槽位是空的，界面会把「登录」入口整个藏掉（安卓曾因此没有登录按钮）
                         needsLogin = it.plugin.credentialSpec.slots.isNotEmpty(),
+                        datasets = it.archive.datasets,
+                        consumes = it.archive.consumes,
+                        actions = it.archive.actions,
+                        logo = pluginLogoDataUri(appContext, it),
+                        surfaceAvailable = it.archive.supportsSurface,
                     )
                 },
                 pending = pending(appContext).map {
@@ -299,6 +309,8 @@ object PluginManager {
                 // （缓存、导出文件），「清除数据」都不该留下
                 File(File(appContext.filesDir, "plugins"), it).deleteRecursively()
             },
+            datasetStore = DatabaseProviders.datasetStore(appContext),
+            datasetGrantStore = DatabaseProviders.datasetGrantStore(appContext),
         ).purge(pluginId, metricKeys)
     }
 
@@ -757,3 +769,30 @@ data class PendingPluginEntry(
     val unsigned: Boolean,
     val reason: String,
 )
+
+/**
+ * 把插件的 `logo` 文件编码成 data URI，供列表与详情按原色渲染。
+ *
+ * 只读**已解包目录**里的那张图：包体本身是 ZIP，列表每刷新一次都解压不划算。
+ * 超限/缺失/路径异常一律返回 null——图标是展示增强，不该让列表失败。
+ */
+internal fun pluginLogoDataUri(context: Context, loaded: LoadedPlugin): String? {
+    val packageInfo = loaded.archive as? com.lifeboard.shared.plugin.js.JsPluginPackageInfo ?: return null
+    val path = packageInfo.manifest.logo ?: return null
+    val file = File(JsPluginLoader.pluginsDir(context), loaded.pluginId).resolve(path)
+    if (!file.isFile) return null
+    if (file.length() > MAX_LOGO_BYTES) return null
+    val mime = when (file.extension.lowercase()) {
+        "svg" -> "image/svg+xml"
+        "png" -> "image/png"
+        "jpg", "jpeg" -> "image/jpeg"
+        "webp" -> "image/webp"
+        "gif" -> "image/gif"
+        else -> return null
+    }
+    val bytes = runCatching { file.readBytes() }.getOrNull() ?: return null
+    return "data:$mime;base64," + android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+}
+
+/** 图标上限，与 Rust `MAX_LOGO_BYTES` 一致。 */
+private const val MAX_LOGO_BYTES = 128 * 1024L

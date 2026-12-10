@@ -7,7 +7,8 @@ use super::PluginRegistry;
 use chrono::Local;
 use lifeboard_core::platform::plugin::{
     ActionResult, AuthState, CollectOutcome, LoginField, LoginResult, PluginDetailStore,
-    PluginHealth, PluginInvoker, PluginRawGroup, PluginRawPage, PluginScope, RawRecord,
+    PluginHealth, PluginInvoker, PluginRawGroup, PluginRawPage, PluginScope,
+    PluginTaskStepRequest, PluginTaskStepResult, RawRecord,
 };
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -265,6 +266,52 @@ impl PluginInvoker for DesktopInvoker {
         // 表现就是「点了发送没反应」。
         let args = json!([{ "type": "submit", "payload": text }]);
         self.call(scope, "sessionEvent", args).is_ok()
+    }
+
+    fn supports_task_step(&self) -> bool {
+        true
+    }
+
+    /// 调用插件导出的 `taskStep(request)`。
+    ///
+    /// 走同一条插件线程（`RuntimeWorker.call`），因此批次之间用户调用可以插队；
+    /// 单批超时由插件的 `budgetMs` 自律，宿主不做跨线程中断（见 M0.9 结论）。
+    fn task_step(
+        &self,
+        scope: &PluginScope,
+        request: &PluginTaskStepRequest,
+    ) -> Result<PluginTaskStepResult, String> {
+        let args = json!([{
+            "taskId": request.task_id,
+            "kind": request.kind,
+            "cursor": request.cursor,
+            "done": request.done,
+            "total": request.total,
+            "budgetMs": request.budget_ms,
+        }]);
+        let value = self.call(scope, "taskStep", args)?;
+        let object = value
+            .as_object()
+            .ok_or_else(|| "taskStep 返回的不是对象".to_string())?;
+        Ok(PluginTaskStepResult {
+            cursor: object
+                .get("cursor")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            done: object.get("done").and_then(Value::as_i64),
+            message: object
+                .get("message")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            finished: object
+                .get("finished")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            failed: object
+                .get("failed")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        })
     }
 }
 

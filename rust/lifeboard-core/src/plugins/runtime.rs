@@ -44,7 +44,11 @@ impl PluginRuntime {
         async_host: Option<Box<dyn AsyncHost>>,
         policy: PluginRuntimePolicy,
     ) -> Result<Self, String> {
-        let mut dispatcher = CtxDispatcher::new(package.manifest.id.clone(), backend);
+        let mut dispatcher = CtxDispatcher::new(package.manifest.id.clone(), backend)
+            .with_datasets(
+                package.manifest.datasets.clone(),
+                package.manifest.consumes.clone(),
+            );
         if let Some(host) = async_host {
             dispatcher = dispatcher.with_async_host(host);
         }
@@ -347,6 +351,7 @@ mod tests {
             manifest,
             modules: vec![("main.js".to_string(), entry_source.to_string())],
             content_hash: String::new(),
+            logo_data_uri: None,
         }
     }
 

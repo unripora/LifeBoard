@@ -174,6 +174,7 @@ class AndroidHostPluginInvoker(
                                 put("tone", card.tone)
                                 card.actionId?.let { put("actionId", it) }
                                 card.actionValue?.let { put("actionValue", it) }
+                                card.launch?.let { put("launch", it) }
                             },
                         )
                     }
@@ -293,6 +294,9 @@ class AndroidHostPluginWeb(
                 page.external?.let { put("external", it) }
                 page.packageFingerprint?.let { put("packageFingerprint", it) }
                 page.skinDeclarationDigest?.let { put("skinDeclarationDigest", it) }
+                // M8：manifest 里已校验过的声明，原样作为 JSON 对象交给核心
+                page.surfaceEffects?.let { put("surfaceEffects", Json.parseToJsonElement(it)) }
+                page.surfaceChrome?.let { put("surfaceChrome", Json.parseToJsonElement(it)) }
             }.toString()
         }
     }

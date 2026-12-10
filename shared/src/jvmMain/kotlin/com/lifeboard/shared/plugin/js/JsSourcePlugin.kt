@@ -355,6 +355,15 @@ class JsSourcePlugin(
      * @return JS 返回的 JSON 文本；调用失败或未实现时返回 null，
      *   由各方法退到契约允许的安全默认值
      */
+    /**
+     * 宿主驱动任务的一步。
+     *
+     * 与其它契约方法走同一条串行化路径：任务批次与用户调用（详情页/列表）
+     * 排队进入插件线程，批次之间自然让出。
+     */
+    internal suspend fun invokeTaskStep(context: PluginContext, argsJson: String): String? =
+        invoke(context, "taskStep", argsJson)
+
     private suspend fun invoke(
         context: PluginContext,
         function: String,

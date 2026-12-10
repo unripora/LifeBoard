@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { bridge } from '../../bridge'
 import type { AppInfoDto } from '../../bridge/types'
 import { Card } from '../Card'
+import { HintTip } from './HintTip'
 import { SubPage } from './SubPage'
 
 /**
@@ -60,6 +61,11 @@ export function AboutPanel({ onBack }: { onBack: () => void }) {
         <div className="lb-about-rows">
           <AboutRow
             label="版本号"
+            hint={
+              info && info.buildNumber > 0
+                ? '版本号里的括号是构建号，每次构建自动递增，用来区分同一版本名的不同构建。'
+                : undefined
+            }
             value={
               info
                 ? info.buildNumber > 0
@@ -76,21 +82,18 @@ export function AboutPanel({ onBack }: { onBack: () => void }) {
           <AboutRow label="目标版本" value={info?.targetPlatform ?? '读取中…'} />
           <AboutRow label="更新时间" value={info?.updatedAt || '未知'} />
         </div>
-
-        {info && info.buildNumber > 0 && (
-          <p className="lb-hint">
-            版本号里的括号是构建号，每次构建自动递增，用来区分同一版本名的不同构建。
-          </p>
-        )}
       </Card>
     </SubPage>
   )
 }
 
-function AboutRow({ label, value }: { label: string; value: string }) {
+function AboutRow({ label, value, hint }: { label: string; value: string; hint?: string }) {
   return (
     <div className="lb-about-row">
-      <span>{label}</span>
+      <span>
+        {label}
+        {hint && <HintTip text={hint} />}
+      </span>
       <span>{value}</span>
     </div>
   )

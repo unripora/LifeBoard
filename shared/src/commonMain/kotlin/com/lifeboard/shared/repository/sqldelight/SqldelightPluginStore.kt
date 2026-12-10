@@ -24,6 +24,14 @@ class SqldelightPluginStore(private val db: LifeBoardDb) : PluginStore {
         instanceId: String,
     ): String? = q.selectCredential(pluginId, instanceId, slot).executeAsOneOrNull()
 
+    override suspend fun isCredentialSecret(
+        pluginId: String,
+        slot: String,
+        instanceId: String,
+    ): Boolean? = q.selectCredentialSecret(pluginId, instanceId, slot)
+        .executeAsOneOrNull()
+        ?.let { it != 0L }
+
     override suspend fun getCredentialSlots(pluginId: String, instanceId: String): List<String> =
         q.selectCredentialSlots(pluginId, instanceId).executeAsList()
 
@@ -34,7 +42,10 @@ class SqldelightPluginStore(private val db: LifeBoardDb) : PluginStore {
             cipherText = row.cipherText,
             updatedAt = row.updatedAt,
             instanceId = row.instanceId,
+            secret = if (row.secret) 1L else 0L,
         )
+        // 本机重新写入即视为已重新登录，清掉该槽位的「需重登」提示
+        q.deleteCredentialHint(row.pluginId, row.instanceId, row.slot)
     }
 
     override suspend fun deleteCredentialsByPlugin(pluginId: String): Int =

@@ -1,6 +1,7 @@
 //! 桥方法清单与注册（Phase 5）。
 //!
-//! [`BRIDGE_METHODS`] 与 Kotlin `BridgeContract.IMPLEMENTED` 逐项一致（88 个）。
+//! [`BRIDGE_METHODS`] 共 94 项；其中 `workflow.*` 由 Rust 独占实现，
+//! 其余与 Kotlin `BridgeContract.IMPLEMENTED` 逐项一致。
 //! 已迁移的业务域注册真实处理器；其余显式返回 `NOT_MIGRATED`，避免外壳
 //! 把「还没做」误当成「方法不存在」或「参数错误」。
 
@@ -12,7 +13,7 @@ use crate::services::AppServices;
 use serde_json::{json, Value};
 
 /// 全部业务桥方法（与 `BridgeContract.IMPLEMENTED` 一致）。
-pub const BRIDGE_METHODS: [&str; 88] = [
+pub const BRIDGE_METHODS: [&str; 94] = [
     "app.info",
     "settings.get",
     "settings.set",
@@ -101,10 +102,16 @@ pub const BRIDGE_METHODS: [&str; 88] = [
     "notice.raw.clear",
     "notice.match.test",
     "app.ipc.debug",
+    "workflow.page",
+    "workflow.get",
+    "workflow.save",
+    "workflow.delete",
+    "workflow.enabled",
+    "workflow.run",
 ];
 
 /// 已迁移到 Rust Core 的方法（用于进度门禁与文档同步）。
-pub const MIGRATED_METHODS: [&str; 88] = [
+pub const MIGRATED_METHODS: [&str; 94] = [
     "panel.list",
     "panel.tab.create",
     "panel.tab.rename",
@@ -193,6 +200,12 @@ pub const MIGRATED_METHODS: [&str; 88] = [
     "plugin.header.list",
     "panel.widget.list",
     "panel.widget.tree",
+    "workflow.page",
+    "workflow.get",
+    "workflow.save",
+    "workflow.delete",
+    "workflow.enabled",
+    "workflow.run",
 ];
 
 /// 注册全部方法。
@@ -238,7 +251,66 @@ pub fn register_all(dispatcher: &mut Dispatcher, services: Option<&AppServices>)
         register_plugins(dispatcher, services);
         register_plugin_runtime(dispatcher, services);
         register_skin_auth(dispatcher, services);
+        register_surface_config(dispatcher, services);
+        register_dataset_auth(dispatcher, services);
+        register_workflow(dispatcher, services);
     }
+}
+
+fn register_workflow(dispatcher: &mut Dispatcher, services: &AppServices) {
+    use crate::services::workflow::{dto::WorkflowJob, WorkflowService};
+
+    let service = WorkflowService::from_services(services);
+
+    let page = service.clone();
+    dispatcher.register("workflow.page", move |_| Ok(page.page()));
+
+    let get = service.clone();
+    dispatcher.register("workflow.get", move |params| {
+        Ok(get.get(params::int(params, "id")?))
+    });
+
+    let save = service.clone();
+    dispatcher.register("workflow.save", move |params| {
+        let value = params::object(params, "job")?.clone();
+        let job: WorkflowJob = serde_json::from_value(value)
+            .map_err(|error| params::invalid(format!("任务参数不合法：{error}")))?;
+        Ok(save.save(job))
+    });
+
+    let delete = service.clone();
+    dispatcher.register("workflow.delete", move |params| {
+        Ok(json!(delete.delete(params::int(params, "id")?)))
+    });
+
+    let enabled = service.clone();
+    dispatcher.register("workflow.enabled", move |params| {
+        Ok(json!(enabled.set_enabled(
+            params::int(params, "id")?,
+            params::boolean(params, "enabled")?,
+        )))
+    });
+
+    let run = service.clone();
+    dispatcher.register("workflow.run", move |params| {
+        Ok(run.run(params::int(params, "id")?))
+    });
+
+    // 平台扩展方法：Android 闹钟与 Worker 直接调用，不进 BRIDGE_METHODS 的 94 项清单。
+    let schedule = service.clone();
+    dispatcher.register("workflow.schedule", move |_| Ok(schedule.schedule()));
+
+    let trigger = service;
+    dispatcher.register("workflow.trigger", move |params| {
+        let at_millis = params
+            .and_then(|value| value.get("atMillis"))
+            .and_then(Value::as_i64);
+        Ok(trigger.trigger(
+            params::int(params, "jobId")?,
+            params::int(params, "triggerId")?,
+            at_millis,
+        ))
+    });
 }
 
 fn register_plugins(dispatcher: &mut Dispatcher, services: &AppServices) {
@@ -533,6 +605,7 @@ fn register_plugin_runtime(dispatcher: &mut Dispatcher, services: &AppServices) 
     });
 
     let page_web = web.clone();
+    let page_settings = services.settings_arc();
     dispatcher.register("plugin.web.page", move |params| {
         let plugin_id = params::string(params, "pluginId")?;
         let instance_id = params::optional_string(params, "instanceId").unwrap_or_default();
@@ -542,6 +615,7 @@ fn register_plugin_runtime(dispatcher: &mut Dispatcher, services: &AppServices) 
         let scope = crate::platform::plugin::PluginScope::new(plugin_id, instance_id);
         Ok(plugin_runtime::web_page(
             page_web.as_deref(),
+            page_settings.as_deref(),
             &scope,
             purpose,
             plugin_runtime::SURFACE_BUDGET_MS,
@@ -599,6 +673,353 @@ fn register_plugin_runtime(dispatcher: &mut Dispatcher, services: &AppServices) 
             &scope,
             &widget_id,
         ))
+    });
+}
+
+/// 沉浸页地址配置：读取、保存与手动测速。
+///
+/// 与 `surface.enter` / `surface.skin.*` 同类，属于宿主级扩展方法，
+/// 不进 `BRIDGE_METHODS` 的 88 项清单（那 88 项要与 Kotlin 契约表一致）。
+fn register_surface_config(dispatcher: &mut Dispatcher, services: &AppServices) {
+    use crate::services::plugin_page;
+    use crate::services::surface_config;
+
+    let get_settings = services.settings_arc();
+    dispatcher.register("surface.config.get", move |params| {
+        let plugin_id = params::string(params, "pluginId")?;
+        let config =
+            surface_config::load(get_settings.as_deref(), &plugin_id).unwrap_or_default();
+        Ok(json!({
+            "pluginId": plugin_id,
+            "urls": config.urls,
+            "preferFastest": config.prefer_fastest,
+            "maxUrls": surface_config::MAX_URLS,
+        }))
+    });
+
+    let set_settings = services.settings_arc();
+    dispatcher.register("surface.config.set", move |params| {
+        let plugin_id = params::string(params, "pluginId")?;
+        let urls = params
+            .and_then(|value| value.get("urls"))
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let prefer_fastest = params
+            .and_then(|value| value.get("preferFastest"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        // 校验失败明确回错，前端把原因展示给用户；不静默丢掉坏地址
+        let config =
+            surface_config::save(set_settings.as_deref(), &plugin_id, &urls, prefer_fastest)
+                .map_err(|message| BridgeError::new("SURFACE_CONFIG_INVALID", message))?;
+        // 地址变了，旧解析快照（含皮肤绑定）立即失效，下次进入重新解析
+        plugin_page::invalidate_plugin(&plugin_id);
+        Ok(json!({
+            "pluginId": plugin_id,
+            "urls": config.urls,
+            "preferFastest": config.prefer_fastest,
+        }))
+    });
+
+    let probe_settings = services.settings_arc();
+    dispatcher.register("surface.probe", move |params| {
+        let plugin_id = params::string(params, "pluginId")?;
+        let Some(config) = surface_config::load(probe_settings.as_deref(), &plugin_id) else {
+            return Ok(json!({
+                "candidates": [],
+                "pickedUrl": Value::Null,
+                "note": "还没有配置地址",
+            }));
+        };
+        let valid: Vec<String> = config
+            .urls
+            .iter()
+            .filter(|url| plugin_page::validate_surface_url(url).is_some())
+            .cloned()
+            .collect();
+        let candidates = surface_config::probe_urls(&valid);
+        let picked = candidates
+            .iter()
+            .filter(|item| item.ok)
+            .min_by_key(|item| item.ms)
+            .map(|item| item.url.clone())
+            .or_else(|| valid.first().cloned());
+        Ok(json!({
+            "candidates": candidates
+                .iter()
+                .map(|item| json!({ "url": item.url, "ok": item.ok, "ms": item.ms }))
+                .collect::<Vec<_>>(),
+            "pickedUrl": picked,
+            "note": Value::Null,
+        }))
+    });
+}
+
+fn register_dataset_auth(dispatcher: &mut Dispatcher, services: &AppServices) {
+    use crate::plugins::dataset::{declaration_digest, DatasetGrantRecord, DatasetGrantRequest};
+    use crate::plugins::dataset_store;
+
+    // 宿主级扩展方法：与 `surface.skin.auth.*` 同类，不进 BRIDGE_METHODS 的 88 项清单。
+    // 插件只能读到数据，授权只能由这两组方法在用户操作下写入/撤销。
+    let list_host = services.plugin_host_arc();
+    let list_db = services.db_arc();
+    dispatcher.register("plugin.dataset.auth.list", move |params| {
+        let plugin_id = params::string(params, "pluginId")?;
+        let summaries = list_host
+            .as_deref()
+            .map(|host| host.refresh())
+            .unwrap_or_default();
+        let summary = summaries.iter().find(|item| item.plugin_id == plugin_id);
+
+        let provider_grants = dataset_store::grants_by_provider(&list_db, &plugin_id)
+            .map_err(internal)?;
+        let consumer_grants = dataset_store::grants_by_consumer(&list_db, &plugin_id)
+            .map_err(internal)?;
+
+        let provider_rows: Vec<Value> = summary
+            .map(|item| item.datasets.clone())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|declaration| {
+                let instances =
+                    dataset_store::instances(&list_db, &plugin_id, &declaration.key)
+                        .unwrap_or_default();
+                let usage: Vec<Value> = instances
+                    .iter()
+                    .map(|instance| {
+                        let info = dataset_store::info(
+                            &list_db,
+                            &plugin_id,
+                            instance,
+                            &declaration.key,
+                        )
+                        .ok()
+                        .flatten();
+                        json!({
+                            "instanceId": instance,
+                            "recordCount": info.as_ref().map(|item| item.record_count).unwrap_or(0),
+                            "totalBytes": info.as_ref().map(|item| item.total_bytes).unwrap_or(0),
+                        })
+                    })
+                    .collect();
+                let grants: Vec<Value> = provider_grants
+                    .iter()
+                    .filter(|grant| {
+                        grant.dataset_key == declaration.key
+                            && grant.schema_version == declaration.schema
+                    })
+                    .map(|grant| {
+                        json!({
+                            "consumerPluginId": grant.consumer_plugin_id,
+                            "consumerName": summaries
+                                .iter()
+                                .find(|item| item.plugin_id == grant.consumer_plugin_id)
+                                .map(|item| item.display_name.clone()),
+                            "providerInstanceId": grant.provider_instance_id,
+                            "grantedAt": grant.granted_at,
+                        })
+                    })
+                    .collect();
+                json!({
+                    "key": declaration.key,
+                    "schema": declaration.schema,
+                    "displayName": declaration.display_name,
+                    "instances": instances,
+                    "usage": usage,
+                    "grants": grants,
+                })
+            })
+            .collect();
+
+        let consumer_rows: Vec<Value> = summary
+            .map(|item| item.consumes.clone())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|consumption| {
+                let provider = summaries
+                    .iter()
+                    .find(|item| item.plugin_id == consumption.provider);
+                let declaration = provider.and_then(|item| {
+                    item.datasets
+                        .iter()
+                        .find(|dataset| dataset.key == consumption.key)
+                });
+                let instances =
+                    dataset_store::instances(&list_db, &consumption.provider, &consumption.key)
+                        .unwrap_or_default();
+                let usage: Vec<Value> = instances
+                    .iter()
+                    .map(|instance| {
+                        let info = dataset_store::info(
+                            &list_db,
+                            &consumption.provider,
+                            instance,
+                            &consumption.key,
+                        )
+                        .ok()
+                        .flatten();
+                        json!({
+                            "instanceId": instance,
+                            "recordCount": info.as_ref().map(|item| item.record_count).unwrap_or(0),
+                            "totalBytes": info.as_ref().map(|item| item.total_bytes).unwrap_or(0),
+                        })
+                    })
+                    .collect();
+                let grants: Vec<Value> = consumer_grants
+                    .iter()
+                    .filter(|grant| {
+                        grant.provider_plugin_id == consumption.provider
+                            && grant.dataset_key == consumption.key
+                            && grant.schema_version == consumption.schema
+                    })
+                    .map(|grant| {
+                        json!({
+                            "providerInstanceId": grant.provider_instance_id,
+                            "grantedAt": grant.granted_at,
+                        })
+                    })
+                    .collect();
+                json!({
+                    "providerPluginId": consumption.provider,
+                    "providerName": provider.map(|item| item.display_name.clone()),
+                    "datasetKey": consumption.key,
+                    "schemaVersion": consumption.schema,
+                    "displayName": declaration.and_then(|item| item.display_name.clone()),
+                    "declarationSchema": declaration.map(|item| item.schema),
+                    "instances": instances,
+                    "usage": usage,
+                    "grants": grants,
+                })
+            })
+            .collect();
+
+        Ok(json!({
+            "pluginId": plugin_id,
+            "provider": provider_rows,
+            "consumer": consumer_rows,
+        }))
+    });
+
+    let grant_host = services.plugin_host_arc();
+    let grant_db = services.db_arc();
+    dispatcher.register("plugin.dataset.auth.grant", move |params| {
+        let consumer_plugin_id = params::string(params, "consumerPluginId")?;
+        let provider_plugin_id = params::string(params, "providerPluginId")?;
+        let provider_instance_id = params::optional_string(params, "providerInstanceId")
+            .unwrap_or_default();
+        let dataset_key = params::string(params, "datasetKey")?;
+        let schema_version = params::int(params, "schemaVersion")?;
+
+        let host = grant_host
+            .as_deref()
+            .ok_or_else(|| BridgeError::new("DATASET_UNAVAILABLE", "当前宿主未装配插件能力"))?;
+        let summaries = host.refresh();
+        let provider = summaries
+            .iter()
+            .find(|item| item.plugin_id == provider_plugin_id)
+            .ok_or_else(|| BridgeError::new("DATASET_PROVIDER_MISSING", "数据提供方未安装"))?;
+        let declaration = provider
+            .datasets
+            .iter()
+            .find(|item| item.key == dataset_key)
+            .ok_or_else(|| BridgeError::new("DATASET_NOT_DECLARED", "提供方没有声明该数据集"))?;
+        if declaration.schema != schema_version {
+            return Err(BridgeError::new(
+                "DATASET_SCHEMA_MISMATCH",
+                "数据集 schema 与提供方声明不一致",
+            ));
+        }
+        let consumer = summaries
+            .iter()
+            .find(|item| item.plugin_id == consumer_plugin_id)
+            .ok_or_else(|| BridgeError::new("DATASET_CONSUMER_MISSING", "数据使用方未安装"))?;
+        let consumption = consumer
+            .consumes
+            .iter()
+            .find(|item| item.provider == provider_plugin_id && item.key == dataset_key)
+            .ok_or_else(|| {
+                BridgeError::new("DATASET_NOT_CONSUMED", "使用方没有声明读取该数据集")
+            })?;
+        if consumption.schema != schema_version {
+            return Err(BridgeError::new(
+                "DATASET_SCHEMA_MISMATCH",
+                "数据集 schema 与使用方声明不一致",
+            ));
+        }
+        let instances = dataset_store::instances(&grant_db, &provider_plugin_id, &dataset_key)
+            .map_err(internal)?;
+        if !instances.iter().any(|item| item == &provider_instance_id) {
+            return Err(BridgeError::new(
+                "DATASET_INSTANCE_MISSING",
+                "该账号实例还没有发布数据",
+            ));
+        }
+
+        let digest = declaration_digest(
+            &provider_plugin_id,
+            &declaration.key,
+            declaration.schema,
+            declaration.display_name.as_deref(),
+        );
+        let record = DatasetGrantRecord {
+            consumer_plugin_id: consumer_plugin_id.clone(),
+            provider_plugin_id: provider_plugin_id.clone(),
+            provider_instance_id: provider_instance_id.clone(),
+            dataset_key: dataset_key.clone(),
+            schema_version,
+            declaration_digest: digest.clone(),
+            granted_at: 0,
+        };
+        dataset_store::grant(&grant_db, &record).map_err(internal)?;
+        Ok(json!({
+            "consumerPluginId": consumer_plugin_id,
+            "providerPluginId": provider_plugin_id,
+            "providerInstanceId": provider_instance_id,
+            "datasetKey": dataset_key,
+            "schemaVersion": schema_version,
+            "declarationDigest": digest,
+        }))
+    });
+
+    let revoke_db = services.db_arc();
+    dispatcher.register("plugin.dataset.auth.revoke", move |params| {
+        let request = DatasetGrantRequest {
+            consumer_plugin_id: params::string(params, "consumerPluginId")?,
+            provider_plugin_id: params::string(params, "providerPluginId")?,
+            provider_instance_id: params::optional_string(params, "providerInstanceId")
+                .unwrap_or_default(),
+            dataset_key: params::string(params, "datasetKey")?,
+            schema_version: params::int(params, "schemaVersion")?,
+        };
+        let revoked = dataset_store::revoke(&revoke_db, &request).map_err(internal)?;
+        Ok(json!({ "revoked": revoked }))
+    });
+
+    let revoke_all_db = services.db_arc();
+    dispatcher.register("plugin.dataset.auth.revokeAll", move |params| {
+        let plugin_id = params::string(params, "pluginId")?;
+        let as_consumer =
+            dataset_store::revoke_by_consumer(&revoke_all_db, &plugin_id).map_err(internal)?;
+        let as_provider =
+            dataset_store::revoke_by_provider(&revoke_all_db, &plugin_id).map_err(internal)?;
+        Ok(json!({ "asConsumer": as_consumer, "asProvider": as_provider }))
+    });
+
+    // 只清空指定 provider 的单个数据集，不影响其他数据集或其他插件
+    let clear_db = services.db_arc();
+    dispatcher.register("plugin.dataset.clear", move |params| {
+        let provider_plugin_id = params::string(params, "providerPluginId")?;
+        let dataset_key = params::string(params, "datasetKey")?;
+        let cleared = dataset_store::clear(&clear_db, &provider_plugin_id, &dataset_key)
+            .map_err(internal)?;
+        Ok(json!({ "cleared": cleared }))
     });
 }
 
@@ -1204,6 +1625,36 @@ fn register_tasks(dispatcher: &mut Dispatcher, services: &AppServices) {
         Ok(json!({ "ok": crate::services::background::global().cancel(task_id) }))
     });
 
+    // 宿主驱动任务的写接口：Android 的 Kotlin 驱动经这条桥登记/上报/结束任务。
+    // 不加入 BRIDGE_METHODS，避免破坏与 Kotlin BridgeContract 的 88 项一致性。
+    dispatcher.register("app.task.start", |params| {
+        let title = params::string(params, "title")?;
+        let detail = params::optional_string(params, "detail").unwrap_or_default();
+        // 插件任务带上 pluginId：端侧驱动（Android）不在 Rust 任务登记表里，
+        // 生命周期操作只能靠 owner 判断「这个插件还在跑任务」。
+        let owner = params::optional_string(params, "pluginId");
+        let handle = crate::services::background::global()
+            .start_with_owner(owner.as_deref(), &title, &detail);
+        Ok(json!({ "taskId": handle.id }))
+    });
+    dispatcher.register("app.task.progress", |params| {
+        let task_id = params::int(params, "taskId")?;
+        let detail = params::string(params, "detail")?;
+        crate::services::background::global().progress(task_id, &detail);
+        Ok(json!({ "ok": true }))
+    });
+    dispatcher.register("app.task.finish", |params| {
+        let task_id = params::int(params, "taskId")?;
+        let detail = params::optional_string(params, "detail");
+        let error = params::optional_string(params, "error");
+        crate::services::background::global().finish(task_id, detail.as_deref(), error);
+        Ok(json!({ "ok": true }))
+    });
+    dispatcher.register("app.task.cancelled", |params| {
+        let task_id = params::int(params, "taskId")?;
+        Ok(json!({ "cancelled": crate::services::background::global().cancelled(task_id) }))
+    });
+
     let get_db = services.db_arc();
     dispatcher.register("panel.task.get", move |params| {
         let task_id = params::int(params, "taskId")?;
@@ -1416,14 +1867,14 @@ mod tests {
 
     #[test]
     fn 全部桥方法都已注册且未迁移项明确报错() {
-        assert_eq!(MIGRATED_METHODS.len(), 88);
+        assert_eq!(MIGRATED_METHODS.len(), 94);
         let mut dispatcher = Dispatcher::new();
         register_all(&mut dispatcher, None);
         let registered = dispatcher.implemented_methods();
         for method in ["core.version", "system.usage", "system.trim"] {
             assert!(registered.contains(&method), "缺少注册：{method}");
         }
-        // 3 个内核方法 + surface.enter 都不依赖业务服务，装配与否都注册
+        // 3 个内核方法 + surface.enter + surface.skin.* 等宿主扩展都不依赖业务服务
         assert_eq!(registered.len(), BRIDGE_METHODS.len() + 4);
         for method in BRIDGE_METHODS {
             assert!(registered.contains(&method), "缺少注册：{method}");
@@ -1511,6 +1962,11 @@ mod tests {
                 "http.fetch" => json!({ "pluginId": "com.demo", "url": "https://example.com" }),
                 "panel.widget.tree" => json!({ "pluginId": "com.demo", "widgetId": "w1" }),
                 "app.task.cancel" => json!({ "taskId": 0 }),
+                "workflow.get" => json!({ "id": 0 }),
+                "workflow.save" => json!({ "job": { "name": "" } }),
+                "workflow.delete" => json!({ "id": 0 }),
+                "workflow.enabled" => json!({ "id": 0, "enabled": true }),
+                "workflow.run" => json!({ "id": 0 }),
                 _ => json!({}),
             };
             let envelope = dispatcher.dispatch(method, Some(&params));
@@ -1526,7 +1982,10 @@ mod tests {
 
         let list = dispatcher.dispatch("panel.list", None);
         assert_eq!(list["ok"], true);
-        assert_eq!(list["result"]["tabs"].as_array().unwrap().len(), 9);
+        assert_eq!(
+            list["result"]["tabs"].as_array().unwrap().len(),
+            crate::services::dashboard::BUILTIN_TABS.len()
+        );
 
         let created = dispatcher.dispatch(
             "panel.tab.create",
@@ -1723,5 +2182,231 @@ mod tests {
         register_all(&mut dispatcher, None);
         let envelope = dispatcher.dispatch("nope.nope", None);
         assert_eq!(envelope["error"]["code"], "METHOD_NOT_FOUND");
+    }
+
+    /// 只提供刷新结果的宿主：数据集授权桥只依赖摘要里的声明与实例。
+    struct DatasetOnlyHost(Vec<crate::platform::plugin::PluginSummary>);
+
+    impl crate::platform::plugin::PluginHost for DatasetOnlyHost {
+        fn engine_available(&self) -> bool {
+            true
+        }
+        fn refresh(&self) -> Vec<crate::platform::plugin::PluginSummary> {
+            self.0.clone()
+        }
+        fn pending(&self) -> Vec<crate::platform::plugin::PendingPlugin> {
+            Vec::new()
+        }
+        fn broken(&self) -> Vec<crate::platform::plugin::PendingPlugin> {
+            Vec::new()
+        }
+        fn install(&self, _: &str) -> crate::platform::plugin::PluginInstallResult {
+            crate::platform::plugin::PluginInstallResult::Failed {
+                reason: "test".to_string(),
+            }
+        }
+        fn confirm_overwrite(&self, _: &str) -> bool {
+            false
+        }
+        fn discard_staged(&self) {}
+        fn trust(&self, _: &str, _: &[String]) -> bool {
+            false
+        }
+        fn revoke_trust(&self, _: &str) -> bool {
+            false
+        }
+        fn uninstall(&self, _: &str, _: bool) -> bool {
+            false
+        }
+        fn clear_plugin_data(&self, _: &str) -> bool {
+            false
+        }
+        fn uninstall_pending(&self, _: &str) -> bool {
+            false
+        }
+    }
+
+    fn dataset_host() -> Arc<dyn crate::platform::plugin::PluginHost> {
+        use crate::platform::plugin::{
+            PluginDatasetConsumptionSummary, PluginDatasetDeclarationSummary, PluginSummary,
+        };
+        Arc::new(DatasetOnlyHost(vec![
+            PluginSummary {
+                plugin_id: "com.provider".to_string(),
+                display_name: "提供方".to_string(),
+                trusted: true,
+                datasets: vec![PluginDatasetDeclarationSummary {
+                    key: "bills".to_string(),
+                    schema: 1,
+                    display_name: Some("账单".to_string()),
+                }],
+                ..Default::default()
+            },
+            PluginSummary {
+                plugin_id: "com.consumer".to_string(),
+                display_name: "消费方".to_string(),
+                trusted: true,
+                consumes: vec![PluginDatasetConsumptionSummary {
+                    provider: "com.provider".to_string(),
+                    key: "bills".to_string(),
+                    schema: 1,
+                }],
+                ..Default::default()
+            },
+        ]))
+    }
+
+    #[test]
+    fn 数据集授权桥完成发布授权读取与撤销闭环() {
+        use crate::plugins::dataset::{
+            DatasetPublishRecord, DatasetPublishRequest, DatasetWriteMode,
+            DEFAULT_MAX_RECORD_BYTES, DEFAULT_MAX_RECORDS,
+        };
+        use crate::plugins::dataset_store;
+
+        let path = std::env::temp_dir().join(format!(
+            "lb-dataset-bridge-{}-{}.db",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_file(&path);
+        let db = Arc::new(crate::db::Db::open(&path).unwrap());
+        let services = AppServices::new(db.clone())
+            .with_settings(Arc::new(MemorySettings::default()))
+            .with_plugin_host(dataset_host());
+
+        // provider 先发布一条数据，授权列表才会给出可授权的账号实例
+        dataset_store::publish(
+            &db,
+            &DatasetPublishRequest {
+                provider_plugin_id: "com.provider".to_string(),
+                provider_instance_id: String::new(),
+                dataset_key: "bills".to_string(),
+                schema_version: 1,
+                mode: DatasetWriteMode::Upsert,
+                cursor: String::new(),
+                records: vec![DatasetPublishRecord {
+                    id: "b1".to_string(),
+                    timestamp: 1,
+                    payload: r#"{"amount":18}"#.to_string(),
+                }],
+                max_records: DEFAULT_MAX_RECORDS,
+                max_record_bytes: DEFAULT_MAX_RECORD_BYTES,
+                retention_days: None,
+            },
+        )
+        .unwrap();
+
+        let mut dispatcher = Dispatcher::new();
+        register_all(&mut dispatcher, Some(&services));
+
+        let listed = dispatcher.dispatch(
+            "plugin.dataset.auth.list",
+            Some(&json!({ "pluginId": "com.consumer" })),
+        );
+        assert_eq!(listed["ok"], true);
+        let rows = listed["result"]["consumer"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["providerName"], "提供方");
+        assert_eq!(rows[0]["instances"][0], "");
+
+        let granted = dispatcher.dispatch(
+            "plugin.dataset.auth.grant",
+            Some(&json!({
+                "consumerPluginId": "com.consumer",
+                "providerPluginId": "com.provider",
+                "providerInstanceId": "",
+                "datasetKey": "bills",
+                "schemaVersion": 1,
+            })),
+        );
+        assert_eq!(granted["ok"], true);
+        let digest = granted["result"]["declarationDigest"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let request = crate::plugins::dataset::DatasetGrantRequest {
+            consumer_plugin_id: "com.consumer".to_string(),
+            provider_plugin_id: "com.provider".to_string(),
+            provider_instance_id: String::new(),
+            dataset_key: "bills".to_string(),
+            schema_version: 1,
+        };
+        assert!(dataset_store::grant_is_valid(&db, &request, &digest).unwrap());
+
+        // 未发布的账号实例不能授权
+        let missing = dispatcher.dispatch(
+            "plugin.dataset.auth.grant",
+            Some(&json!({
+                "consumerPluginId": "com.consumer",
+                "providerPluginId": "com.provider",
+                "providerInstanceId": "inst_missing",
+                "datasetKey": "bills",
+                "schemaVersion": 1,
+            })),
+        );
+        assert_eq!(missing["error"]["code"], "DATASET_INSTANCE_MISSING");
+
+        let revoked = dispatcher.dispatch(
+            "plugin.dataset.auth.revoke",
+            Some(&json!({
+                "consumerPluginId": "com.consumer",
+                "providerPluginId": "com.provider",
+                "providerInstanceId": "",
+                "datasetKey": "bills",
+                "schemaVersion": 1,
+            })),
+        );
+        assert_eq!(revoked["result"]["revoked"], 1);
+        assert!(!dataset_store::grant_is_valid(&db, &request, &digest).unwrap());
+    }
+
+    #[test]
+    fn 任务写接口可登记上报取消与结束() {
+        let services = services();
+        let mut dispatcher = Dispatcher::new();
+        register_all(&mut dispatcher, Some(&services));
+
+        let started = dispatcher.dispatch(
+            "app.task.start",
+            Some(&json!({ "title": "同步账单（测试）", "detail": "准备中" })),
+        );
+        let task_id = started["result"]["taskId"]
+            .as_i64()
+            .expect("应返回任务 id");
+
+        let progressed = dispatcher.dispatch(
+            "app.task.progress",
+            Some(&json!({ "taskId": task_id, "detail": "已处理 3 / 10 条" })),
+        );
+        assert_eq!(progressed["result"]["ok"], true);
+
+        let snapshot = dispatcher.dispatch("app.tasks", None);
+        let list = snapshot["result"]["tasks"].as_array().unwrap();
+        let task = list
+            .iter()
+            .find(|item| item["id"] == task_id)
+            .expect("快照里应能找到刚登记的任务");
+        assert_eq!(task["detail"], "已处理 3 / 10 条");
+
+        let before = dispatcher.dispatch(
+            "app.task.cancelled",
+            Some(&json!({ "taskId": task_id })),
+        );
+        assert_eq!(before["result"]["cancelled"], false);
+
+        let cancel = dispatcher.dispatch("app.task.cancel", Some(&json!({ "taskId": task_id })));
+        assert_eq!(cancel["result"]["ok"], true);
+        let after = dispatcher.dispatch(
+            "app.task.cancelled",
+            Some(&json!({ "taskId": task_id })),
+        );
+        assert_eq!(after["result"]["cancelled"], true);
+
+        let finished = dispatcher.dispatch(
+            "app.task.finish",
+            Some(&json!({ "taskId": task_id, "detail": "完成" })),
+        );
+        assert_eq!(finished["result"]["ok"], true);
     }
 }

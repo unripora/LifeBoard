@@ -1,0 +1,45 @@
+{
+  "id": "com.lifeboard.plugin.ezbookkeeping",
+  "name": "ezBookkeeping 同步",
+  "version": "0.1.0",
+  "versionCode": 1,
+  "apiVersion": 5,
+  "entry": "main.js",
+  "lifecycle": "onDemand",
+  "description": "读取自动记账发布的账单数据集（需授权），按账户/分类映射推送到自建 ezBookkeeping；支持手动记账与打开网页",
+  "author": "LifeBoard",
+  "defaultTabName": "记账",
+  "tabIcon": "wallet",
+  "requires": ["ctx.dataset", "contract.surfacePage.v1"],
+  "actions": [
+    { "id": "sync-now", "name": "立即同步" },
+    { "id": "sync-dry-run", "name": "预览同步" },
+    { "id": "sync-accounts", "name": "同步账户" },
+    { "id": "retry-all", "name": "全部重试" }
+  ],
+  "consumes": [
+    {
+      "provider": "com.lifeboard.plugin.autoaccounting",
+      "key": "bills",
+      "schema": 1
+    },
+    {
+      "provider": "com.lifeboard.plugin.autoaccounting",
+      "key": "accounts",
+      "schema": 1
+    }
+  ],
+  "metrics": [
+    { "metricKey": "EB_SYNCED", "bucket": "COUNT", "displayName": "同步账单数", "aggregate": "latest" }
+  ],
+  "credentialSpec": [
+    { "name": "ebBaseUrl", "displayName": "ezBookkeeping 地址", "required": true, "secret": false },
+    { "name": "ebLoginName", "displayName": "账号 / 邮箱", "required": false, "secret": false },
+    { "name": "ebPassword", "displayName": "密码", "required": false, "secret": true },
+    { "name": "ebToken", "displayName": "API Token（高级，可选）", "required": false, "secret": true },
+    { "name": "ebTimezone", "displayName": "时区", "required": false, "secret": false },
+    { "name": "defaultAccountName", "displayName": "默认账户", "required": false, "secret": false },
+    { "name": "defaultExpenseCategory", "displayName": "默认支出分类", "required": false, "secret": false },
+    { "name": "defaultIncomeCategory", "displayName": "默认收入分类", "required": false, "secret": false }
+  ]
+}

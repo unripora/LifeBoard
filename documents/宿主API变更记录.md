@@ -107,6 +107,34 @@
 `requires` 声明了 `contract.surfaceSkin.v1`，旧宿主会因能力不满足而拒载该插件，发布说明里
 应提示用户升级。
 
+### v5 同代增补 — 沉浸页外框效果与控件位置（`surface.effects` / `surface.chrome`）
+
+纯增量，**不递增 `apiVersion`**：未声明时行为与旧版完全一致。
+
+| 变化 | 说明 |
+|---|---|
+| manifest `surface.effects` | `{ blur?:0–24, radius?:0–32, accent?:#RRGGBB }`，只作用于宿主外框（控件背景模糊、页面圆角、控件描边主题色），不触碰 iframe 内容 |
+| manifest `surface.chrome` | `{ collapse?, close? }`，取值 `top-right` / `top-left` / `bottom-right` / `bottom-left` / `hidden`；**不能同时 `hidden`** |
+| `plugin.web.page` | `surface` 结果新增 `surface: { effects, chrome }`；未声明时为 `null`，`view` 路径同样下发但不使用 |
+| 解析失败 | 整数越界、非 `#RRGGBB`、非法位置或同时隐藏两个动作都会**整包拒载** |
+
+**旧宿主会怎样**：不读这两个字段，外框保持默认（两个按钮都在右上），页面照常打开。
+不需要 `requires` 新能力。
+
+### v5 同代增补 — 信息流、音视频与后台采集周期
+
+纯增量，**不递增 `apiVersion`**：未声明/未使用这些节点与字段的插件行为完全不变。
+
+| 变化 | 说明 |
+|---|---|
+| 新节点 `feed` | `{ feedItems: FeedItem[] }`，条目 `title/subtitle/timestamp/thumbnailUri/actionId/payload`；最多 100 条，缩略图仅 `https:` 与 `data:image/*` |
+| `audio` / `video` 节点可播放 | `source` 仅接受 `https:`（须命中 `httpAllowlist`）与 `data:audio|video/...`；播放器在宿主主文档，折叠沉浸页后继续 |
+| manifest `schedule` | `{ intervalMinutes: 15–10080, requiresNetwork?: true }`；Android 注册周期采集，桌面端解析但不后台执行 |
+| 解析失败 | 上述字段越界/类型错误均整包拒载 |
+
+**旧宿主会怎样**：不认识 `feed` 时画「此版本暂不支持」占位；`audio`/`video` 仍为占位；
+`schedule` 被忽略（只在手动/每日聚合时采集）。
+
 ### v5 同代增补 — 滑块与条件/网格布局
 
 纯增量，**不递增 `apiVersion`**：老插件不写这些节点就完全不受影响。
@@ -137,6 +165,26 @@
 
 **旧宿主会怎样**：`ctx.backfill` 不存在，调用以 `is not a function` 失败；插件按上面的
 「失败语义」回退即可，老宿主上的行为与升级前一致。
+
+### v5 同代增补 — 宿主驱动任务（`ctx.task` + 插件导出 `taskStep`）
+
+纯增量，**不递增 `apiVersion`**。
+
+| 变化 | 说明 |
+|---|---|
+| `ctx.task.run({ kind, title, total?, unit?, cursor?, budgetMs? })` | 声明一个后台任务并立即返回 `{ id }`；宿主另起线程/协程按批调用插件导出的 `taskStep` |
+| `ctx.task.status(id)` | 读取 `{ running, done, total, message, failed, cancelled }`；未登记返回 `null` |
+| 插件导出 `taskStep(request)` | `request = { taskId, kind, cursor, done, total, budgetMs }`；返回 `{ cursor?, done?, message?, finished?, failed? }` |
+| 批次让出 | 每批之间宿主释放插件线程并优先处理排队的用户调用；空闲等待 80ms 再进下一批 |
+| 取消 | 宿主置标志后不再调用下一批；状态显示「已取消（N）」 |
+| 运行租约 | 任务运行中拒绝卸载/停用/覆盖安装/清数据，避免把正在跑的代码抽走 |
+| 并发 | 同一 `(pluginId, instanceId)` 同时只允许 1 个运行中任务，重复 `run` 会报错 |
+| 硬超时 | 当前端无法中断卡在 HTTP 的批次，契约按「预算 + 超时告警」执行，不承诺强制结束 |
+
+**兼容**：桌面 Rust 与 Android（Kotlin 驱动 + Rust 任务表）已实现；
+`ui_core=kotlin` 回退已移除；Rust 核心不可用时没有任务表，调用会抛错。插件应 `try/catch`，回退到
+详情页进度环 + 小批量动作。`HostCapabilities` 暂不提供 `ctx.task`，因此
+**不要把 `ctx.task` 写进 `requires`**，否则老宿主会拒载。
 
 ### v5 同代增补 — 实时订阅与趋势图
 
@@ -172,6 +220,53 @@
 **旧宿主会怎样**：不认识的 `sheet` 节点会渲染成「此版本暂不支持」占位；
 `chat.detailPresentation` 被忽略，按 `inline` 处理。建议使用这两项能力的插件
 在 manifest 中把 `apiVersion` 提到 5，并提示用户升级 App。
+
+### v5 同代增补 — 详情页页签（`tabs`）
+
+纯增量，**不递增 `apiVersion`**：只是多了一个节点类型，老插件不写就不受影响。
+
+| 变化 | 说明 |
+|---|---|
+| 新节点 `tabs` | 容器；直接子节点各是一个页签。子节点是 `column` 时用它的 `title` 作页签名、`children` 作内容 |
+| 详情页布局 | 顶部固定展示插件名、版本与登录信息；下方为「插件」「设置」两个页签，插件声明的 `tabs` 插在两者之间 |
+
+详情页根上的 `tabs` 会提升为页面级页签；嵌在卡片或悬浮窗里的 `tabs` 就地切换。
+没被页签收走的根卡片继续留在「插件」页，没有剩余内容时「插件」页自动隐藏。
+
+**旧宿主会怎样**：不认识的 `tabs` 节点会渲染成「此版本暂不支持」占位。建议使用它的
+插件在 manifest 中把 `apiVersion` 提到 5，并提示用户升级 App。
+
+### v5 同代增补 — 插件数据集（`ctx.dataset`）
+
+纯增量，**不递增 `apiVersion`**：没声明 `datasets` / `consumes` 的插件行为完全不变。
+
+一个插件把数据发布到宿主，另一个插件经用户授权后按 `seq` 游标增量读取。
+解决「一份数据、多个消费方」（如记账插件把账单给导出插件）。
+
+| 变化 | 说明 |
+|---|---|
+| manifest `datasets` | provider 声明：`[{ key, schema, displayName?, retentionDays?, maxRecords?, maxRecordBytes? }]`；非法声明整包拒载 |
+| manifest `consumes` | consumer 声明：`[{ provider, key, schema }]`；`schema` 必须与 provider 声明一致 |
+| `ctx.dataset.publish(key, schema, records, opts?)` | 写入自己声明的数据集。内容未变的记录是 no-op，不分配新 `seq` |
+| `ctx.dataset.query({ provider, key, schema, afterSeq, limit })` | 读取被授权的数据集；返回 `records` / `nextSeq` / `hasMore` / `hasGap` |
+| `ctx.dataset.info(...)` | 记录数、占用字节、`lastSeq` 与最早 `seq` |
+| 授权 | 首次读取由用户在插件详情「设置 → 数据共享」确认；绑定 provider 声明摘要、key、schema 与账号实例 |
+| 宿主桥方法 | `plugin.dataset.auth.list` / `grant` / `revoke` / `revokeAll`、`plugin.dataset.clear`，只有宿主界面调用，插件拿不到 |
+
+要点：
+
+- **只读消费**：consumer 不能写别人的数据集；未声明、未授权、schema 不匹配都返回
+  `DATASET_*` 结构化错误，不会静默返回空数组。
+- **`seq` 只增不减**：`replace` 清空记录后仍从旧 `lastSeq` 续增；游标追不上被淘汰的
+  区间时返回 `hasGap`，**不要把 gap 当成「没有新数据」重置游标**。
+- **包更新不重授权**：授权只绑声明摘要，provider 升级包内容不会失效；改了 key/schema/
+  展示名才需要重新询问用户。
+- **首版本地**：数据集暂不参与多设备同步。
+- **保留期**：manifest 的 `retentionDays` 在每次发布时顺带清理过期记录；详情页可查看
+  每个账号实例的记录数与占用字节，并可「清空数据」（只清该数据集）。
+
+**旧宿主会怎样**：不识别 `datasets` / `consumes`，也会拒绝声明了 `requires: ["ctx.dataset"]`
+的插件。若插件依赖数据集能力，请在 manifest 的 `requires` 中声明，并提示用户升级 App。
 
 ### v4 — 详情页改为可组合节点树 + `ctx.report`
 

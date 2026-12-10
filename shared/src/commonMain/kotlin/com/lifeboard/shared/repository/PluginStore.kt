@@ -14,6 +14,17 @@ interface PluginStore {
     /** 取某插件某个槽位的密文；没有返回 null */
     suspend fun getCredential(pluginId: String, slot: String, instanceId: String = ""): String?
 
+    /**
+     * 该槽位是否为密文。
+     *
+     * `null` 表示行不存在或实现不支持，调用方按密文处理（安全兜底）。
+     */
+    suspend fun isCredentialSecret(
+        pluginId: String,
+        slot: String,
+        instanceId: String = "",
+    ): Boolean? = null
+
     /** 某插件名下全部槽位名，用于「清除前告知会影响哪些项」 */
     suspend fun getCredentialSlots(pluginId: String, instanceId: String = ""): List<String>
 

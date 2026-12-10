@@ -366,6 +366,8 @@ impl PluginWeb for DesktopWeb {
     fn page(&self, plugin_id: &str) -> Option<PluginWebPage> {
         let entry = self.registry.find_trusted(plugin_id)?;
         let skin_digest = entry.package.manifest.skin.as_ref().map(|skin| skin.digest.clone());
+        let surface_effects = entry.package.manifest.surface_effects.to_json();
+        let surface_chrome = entry.package.manifest.surface_chrome.to_json();
         // manifest 显式声明的外部网址优先：它不在插件包里，由 iframe 直接加载
         // （不挂 sandbox，因此没有引导脚本、也没有桥）。校验已在 manifest 解析时做完。
         if let Some(external) = entry.package.manifest.web_external.clone() {
@@ -375,6 +377,8 @@ impl PluginWeb for DesktopWeb {
                 external: Some(external),
                 package_fingerprint: Some(entry.package.content_hash.clone()),
                 skin_declaration_digest: skin_digest,
+                surface_effects,
+                surface_chrome,
             });
         }
         let archive = files::read_archive(&entry.archive_name).ok()?;
@@ -402,6 +406,8 @@ impl PluginWeb for DesktopWeb {
                 external: None,
                 package_fingerprint: Some(entry.package.content_hash.clone()),
                 skin_declaration_digest: skin_digest,
+                surface_effects,
+                surface_chrome,
             });
         }
         None
@@ -420,6 +426,8 @@ impl PluginWeb for DesktopWeb {
             if let Some(entry) = self.registry.find_trusted(plugin_id) {
                 let skin_digest =
                     entry.package.manifest.skin.as_ref().map(|skin| skin.digest.clone());
+                let surface_effects = entry.package.manifest.surface_effects.to_json();
+                let surface_chrome = entry.package.manifest.surface_chrome.to_json();
                 if let Some(external) = self.runtime_external(plugin_id, instance_id, budget_ms) {
                     return Some(PluginWebPage {
                         entry: String::new(),
@@ -427,6 +435,8 @@ impl PluginWeb for DesktopWeb {
                         external: Some(external),
                         package_fingerprint: Some(entry.package.content_hash.clone()),
                         skin_declaration_digest: skin_digest,
+                        surface_effects,
+                        surface_chrome,
                     });
                 }
             }

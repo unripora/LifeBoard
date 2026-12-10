@@ -110,7 +110,7 @@ export function LogPanel({ onBack }: { onBack: () => void }) {
       <Card>
         <div className="lb-log-head">
           <div>
-            <div className="lb-settings-title">运行日志</div>
+            <div className="lb-section-heading">运行日志</div>
             <div className="lb-hint">共 {total} 条</div>
           </div>
           <div className="lb-log-actions">

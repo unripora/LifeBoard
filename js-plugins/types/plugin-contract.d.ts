@@ -316,6 +316,38 @@ export interface ChatMessage {
  * ⚠️ `label` 与 `detail` **会直接展示给用户**，不得拼入凭据、token、
  * 内部地址等敏感信息（与 `showMessage` 的约束一致）。
  */
+/**
+ * `taskStep(request)` 的入参：宿主每批调用一次。
+ *
+ * 插件导出 `export function taskStep(request: TaskStepRequest): TaskStepResult`。
+ */
+export interface TaskStepRequest {
+    taskId: number;
+    /** 与 `ctx.task.run({ kind })` 一致 */
+    kind: string;
+    /** 上一次返回的游标；首轮为 `run` 时传入或空串 */
+    cursor: string;
+    /** 宿主累计的已完成量 */
+    done: number;
+    /** 总量；未知时为 null */
+    total: number | null;
+    /** 本批时间预算（毫秒） */
+    budgetMs: number;
+}
+
+/** `taskStep` 的返回值；游标只做本次透传，权威值以插件落盘为准。 */
+export interface TaskStepResult {
+    cursor?: string;
+    /** 本批完成后的累计值；缺省保持宿主原值 */
+    done?: number;
+    /** 展示在任务环 detail */
+    message?: string;
+    /** 全部完成 */
+    finished?: boolean;
+    /** 不可继续（保留游标，任务标记失败） */
+    failed?: boolean;
+}
+
 export interface PickerCandidate {
     /** 机器可读标识，**必填**；回传给 `onAction` 的就是它 */
     id: string;
@@ -331,6 +363,29 @@ export interface PickerCandidate {
 
 /** 选择器的呈现方式。认不出的值按 `modal` 处理。 */
 export type PickerMode = 'modal' | 'inline';
+
+/**
+ * 信息流条目（`feed` 节点）。
+ *
+ * 适合 RSS、动态、播客更新、邮件列表等「一组条目」场景。
+ * 宿主按条目数上限截断（100 条），行可点时回传 `actionId` + `payload`。
+ */
+export interface FeedItem {
+    /** 稳定标识；缺省按位置生成 */
+    id?: string;
+    /** 主标题（必填，空标题的条目会被丢弃） */
+    title: string;
+    /** 次要说明，如来源、摘要 */
+    subtitle?: string;
+    /** 发布时间（Unix 毫秒），宿主格式化为简短时间 */
+    timestamp?: number;
+    /** 缩略图；只接受 `https:` 与 `data:image/*`，其余被丢弃 */
+    thumbnailUri?: string;
+    /** 本行自己的动作；缺省用节点的 `actionId` */
+    actionId?: string;
+    /** 随动作回传的载荷 */
+    payload?: string;
+}
 
 /**
  * 详情页的一个节点，用 `type` 区分。
@@ -370,6 +425,22 @@ export type UiNode =
     | { type: 'row'; children: UiNode[]; spacing?: Spacing; /** 窄屏自动折行，默认 true */ wrap?: boolean; id?: string; locked?: boolean }
     | { type: 'collapsible'; title: string; children: UiNode[]; /** 初始是否折叠，默认 true */ collapsed?: boolean; /** 折叠时标题右侧的摘要 */ summary?: string; id?: string; locked?: boolean }
     | {
+          type: 'feed';
+          /**
+           * 条目列表；最多渲染 100 条。
+           *
+           * 字段名用 `feedItems` 而不是 `items`：`list` 节点的 `items` 是二维节点数组，
+           * 同名会让宿主按行归一化把对象条目清空。
+           */
+          feedItems: FeedItem[];
+          /** 行的默认动作；条目没写 `actionId` 时用它 */
+          actionId?: string;
+          /** 无条目时的提示，默认「暂无内容」 */
+          emptyHint?: string;
+          id?: string;
+          locked?: boolean;
+      }
+    | {
           type: 'sheet';
           /** 悬浮窗标题 */
           title: string;
@@ -403,6 +474,19 @@ export type UiNode =
           columns?: number;
           children: UiNode[];
           spacing?: Spacing;
+          id?: string;
+          locked?: boolean;
+      }
+    | {
+          /**
+           * 页签容器：直接子节点各是一个页签。
+           *
+           * 子节点是 `column` 时，用它的 `title` 作页签名、`children` 作内容；
+           * 其它节点用自身 `title` 作页签名。出现在详情页根上时，宿主把页签
+           * 提升到页面级（「插件」与「设置」之间）；出现在卡片里时就地切换。
+           */
+          type: 'tabs';
+          children: UiNode[];
           id?: string;
           locked?: boolean;
       }
@@ -661,7 +745,9 @@ export type UiNode =
           locked?: boolean;
       }
 
-    // ---- 媒体（宿主当前降级为「暂不支持」占位，可先写，等宿主实现播放器）----
+    // ---- 媒体 ----
+    // `source` 只接受 `https:`（须命中 manifest `httpAllowlist`）与 `data:audio|video/...`；
+    // 其它地址会被宿主拦下并显示原因。播放器挂在宿主主文档里，折叠沉浸页后声音仍继续。
     | { type: 'audio'; source: string; title?: string; subtitle?: string; durationSeconds?: number; id?: string; locked?: boolean }
     | { type: 'video'; source: string; posterDataUri?: string; aspectRatio?: number; title?: string; autoplay?: boolean; id?: string; locked?: boolean };
 

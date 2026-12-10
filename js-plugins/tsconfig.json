@@ -37,7 +37,18 @@
     "types/__typecheck__/**/*.ts",
     "mihealth/**/*.ts",
     "dsh/**/*.ts",
-    "nte/**/*.ts"
+    "nte/**/*.ts",
+    "shared-src/**/*.ts",
+    "autoaccounting/**/*.ts",
+    "ezbookkeeping/**/*.ts"
   ],
-  "exclude": ["mihealth/main.js", "dsh/main.js", "nte/main.js", "node_modules", "_debug"]
+  "exclude": [
+    "mihealth/main.js",
+    "dsh/main.js",
+    "nte/main.js",
+    "autoaccounting/main.js",
+    "ezbookkeeping/main.js",
+    "node_modules",
+    "_debug"
+  ]
 }

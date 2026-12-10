@@ -6,7 +6,9 @@ import com.lifeboard.app.rust.PluginWebRuntime
 import com.lifeboard.server.plugin.CredentialVault
 import com.lifeboard.server.plugin.InstallOutcome
 import com.lifeboard.server.plugin.PluginInstances
+import com.lifeboard.server.plugin.PluginInstanceMutations
 import com.lifeboard.server.plugin.PluginManager
+import com.lifeboard.server.plugin.pluginLogoDataUri
 import com.lifeboard.server.plugin.js.JsPluginLoader
 import com.lifeboard.server.db.DatabaseProviders
 import com.lifeboard.shared.platform.PendingPlugin
@@ -44,6 +46,11 @@ class AndroidPluginHost(
 ) : PluginHost {
 
     private val appContext = context.applicationContext
+    private val instanceMutations by lazy {
+        PluginInstanceMutations(DatabaseProviders.pluginInstanceStore(appContext)) {
+            JsPluginLoader.refreshProviders(appContext)
+        }
+    }
 
     /** 最近一次冲突安装留下的暂存现场，非冲突时为 null */
     private var staged: StagedOverwrite? = null
@@ -80,6 +87,13 @@ class AndroidPluginHost(
                     // 不能用「库里有没有槽位」来判断：用户清除凭据后槽位就空了，
                     // 那样「登录」按钮会跟着消失，用户再也没法重新登录
                     needsLogin = loaded.plugin.credentialSpec.slots.isNotEmpty(),
+                    // 数据共享界面要展示声明，才需要驱动安装器不必唤醒运行时
+                    datasets = loaded.archive.datasets,
+                    consumes = loaded.archive.consumes,
+                    actions = loaded.archive.actions,
+                    // Rust Core 的列表/详情都走这条路径，图标与能力标识必须在这里补齐
+                    logo = pluginLogoDataUri(appContext, loaded),
+                    surfaceAvailable = loaded.archive.supportsSurface,
                 )
             }
     }
@@ -200,13 +214,7 @@ class AndroidPluginHost(
 
     override suspend fun createInstance(pluginId: String, label: String): PluginInstance? =
         withContext(Dispatchers.IO) {
-            val store = DatabaseProviders.pluginInstanceStore(appContext)
-            // 先把默认实例落库：否则首个新账号建好后，默认账号会因「没有行」而从列表中消失
-            store.ensureDefault(pluginId)
-            val finalLabel = label.trim().ifEmpty {
-                "账号 ${store.list(pluginId).size + 1}"
-            }
-            val record = store.create(pluginId, finalLabel)
+            val record = instanceMutations.create(pluginId, label)
             PluginInstance(
                 instanceId = record.instanceId,
                 pluginId = pluginId,
@@ -219,16 +227,11 @@ class AndroidPluginHost(
         instanceId: String,
         label: String,
     ): Boolean = withContext(Dispatchers.IO) {
-        if (label.isBlank()) return@withContext false
-        DatabaseProviders.pluginInstanceStore(appContext).rename(pluginId, instanceId, label.trim())
-        true
+        instanceMutations.rename(pluginId, instanceId, label)
     }
 
     override suspend fun deleteInstance(pluginId: String, instanceId: String): Boolean =
         withContext(Dispatchers.IO) {
-            // 默认实例承载升级前的历史数据，不允许删除
-            if (instanceId.isEmpty()) return@withContext false
-            DatabaseProviders.pluginInstanceStore(appContext).softDelete(pluginId, instanceId)
-            true
+            instanceMutations.delete(pluginId, instanceId)
         }
 }

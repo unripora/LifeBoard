@@ -45,6 +45,13 @@ object RustPlatformSync {
         BridgeContract.RULES_DELETE,
     )
 
+    /** 会改变「任务编排定义」的方法：保存、启停、删除 */
+    private val WORKFLOW_MUTATIONS = setOf(
+        "workflow.save",
+        "workflow.enabled",
+        "workflow.delete",
+    )
+
     /**
      * 桥调用完成后按方法名补平台联动。失败只记日志，不影响已经成功的写入回包。
      *
@@ -58,12 +65,20 @@ object RustPlatformSync {
     ) {
         val isTask = method in TASK_MUTATIONS
         val isRule = method in RULE_MUTATIONS
-        if (!isTask && !isRule) return
+        val isWorkflow = method in WORKFLOW_MUTATIONS
+        if (!isTask && !isRule && !isWorkflow) return
         // 只有写入真的成功才动闹钟与规则缓存：失败时数据库没变，重排只会白跑
         if (!isOk(response)) return
 
         val app = context.applicationContext
         runCatching {
+            if (isWorkflow) {
+                // 编排任务增删改后重算下一次闹钟；删除时也要把旧闹钟取消
+                kotlinx.coroutines.runBlocking {
+                    com.lifeboard.server.workflow.AndroidWorkflowScheduler(app).rescheduleAll()
+                }
+                return
+            }
             if (isRule) {
                 // 规则可能新增/停用了应用，无障碍与通知通道的包过滤缓存都必须重建
                 com.lifeboard.server.notice.CaptureRuleCache.invalidate()

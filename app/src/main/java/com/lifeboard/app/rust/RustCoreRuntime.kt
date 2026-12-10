@@ -18,9 +18,9 @@ import uniffi.lifeboard_core.HostSyncTransport
  *
  * ## 什么时候用
  *
- * 默认启用；显式 `ui_core = kotlin` 或本机确实加载不到 `.so` 时回落 Kotlin 桥。
- * 这保证「没跑过 Rust 构建的机器」与「设备架构未覆盖」都不会影响正常使用
- * （G6 的回滚要求）。
+ * 唯一的业务实现，没有 Kotlin 回落：本机确实加载不到 `.so`（架构未覆盖、
+ * 构建缺产物）时核心直接不可用，桥调用返回 `CORE_UNAVAILABLE`，由日志留下原因。
+ * 不再保留第二套 Kotlin 业务实现——同一功能两套口径的维护成本高于一次明确失败。
  *
  * ## 线程约束
  *

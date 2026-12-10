@@ -22,6 +22,39 @@ pub struct PluginSummary {
     pub trusted: bool,
     pub signature_hashes: Vec<String>,
     pub needs_login: bool,
+    /// provider 声明的数据集；宿主授权界面据此展示可共享的数据
+    pub datasets: Vec<PluginDatasetDeclarationSummary>,
+    /// consumer 声明的数据集依赖；宿主授权界面据此展示待授权项
+    pub consumes: Vec<PluginDatasetConsumptionSummary>,
+    /// manifest `actions` 声明的可调用动作；任务编排用它做下拉选择
+    pub actions: Vec<PluginActionInfo>,
+    /// manifest `logo` 指向的图标（data URI）；未声明或读取失败时为 `None`
+    pub logo: Option<String>,
+    /// 是否声明了沉浸式页面能力（manifest `contract.surfacePage.v1` 或 `web.external`）
+    pub surface_available: bool,
+}
+
+/// 插件动作目录项（manifest `actions`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PluginActionInfo {
+    pub id: String,
+    pub name: String,
+}
+
+/// provider 数据集声明的展示信息（来自 manifest `datasets`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PluginDatasetDeclarationSummary {
+    pub key: String,
+    pub schema: i64,
+    pub display_name: Option<String>,
+}
+
+/// consumer 数据集依赖声明（来自 manifest `consumes`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PluginDatasetConsumptionSummary {
+    pub provider: String,
+    pub key: String,
+    pub schema: i64,
 }
 
 /// 插件实例作用域：同一插件包下的一个账号实例。
@@ -212,6 +245,10 @@ pub struct PluginWebPage {
     pub package_fingerprint: Option<String>,
     /// skin 声明摘要（M3 起使用）；平台未提供时为空。
     pub skin_declaration_digest: Option<String>,
+    /// manifest `surface.effects` 的已校验 JSON（M8）；未声明为 `None`。
+    pub surface_effects: Option<Value>,
+    /// manifest `surface.chrome` 的已校验 JSON（M8）；未声明为 `None`。
+    pub surface_chrome: Option<Value>,
 }
 
 /// `http.fetch` 请求；字段与桥参数一一对应。
@@ -289,6 +326,56 @@ pub trait PluginHost: Send + Sync {
     }
 }
 
+/// `ctx.task.run` 的请求：插件声明要跑什么，宿主负责按批调 `taskStep`。
+#[derive(Debug, Clone, Default)]
+pub struct PluginTaskRunRequest {
+    /// 插件自定义任务类型（如 `sync-bills`），`taskStep` 据此分支
+    pub kind: String,
+    /// 任务环标题，≤ 40 字由调用方保证
+    pub title: String,
+    /// 总量；`None` 表示未知（进度只显示已处理数）
+    pub total: Option<i64>,
+    /// 单位，如「条」「张」
+    pub unit: Option<String>,
+    /// 起始游标；缺省由插件在 `taskStep` 里自行初始化
+    pub cursor: Option<String>,
+    /// 单批时间预算（毫秒）；插件应在此预算内返回
+    pub budget_ms: u32,
+}
+
+/// 任务状态快照（`ctx.task.status`）。
+#[derive(Debug, Clone, Default)]
+pub struct PluginTaskStatus {
+    pub id: i64,
+    pub running: bool,
+    pub done: i64,
+    pub total: Option<i64>,
+    pub message: Option<String>,
+    pub failed: bool,
+    pub cancelled: bool,
+}
+
+/// 宿主调用插件 `taskStep` 的请求。
+#[derive(Debug, Clone, Default)]
+pub struct PluginTaskStepRequest {
+    pub task_id: i64,
+    pub kind: String,
+    pub cursor: String,
+    pub done: i64,
+    pub total: Option<i64>,
+    pub budget_ms: u32,
+}
+
+/// 插件 `taskStep` 的返回值；只做本次透传，游标以插件落盘值为准。
+#[derive(Debug, Clone, Default)]
+pub struct PluginTaskStepResult {
+    pub cursor: Option<String>,
+    pub done: Option<i64>,
+    pub message: Option<String>,
+    pub finished: bool,
+    pub failed: bool,
+}
+
 /// 插件业务调用（对应 Kotlin `PluginInvoker`）。
 ///
 /// 所有方法都带 [`PluginScope`]：同一份插件包可以被多个账号实例各跑一份，
@@ -326,6 +413,23 @@ pub trait PluginInvoker: Send + Sync {
     fn logout(&self, scope: &PluginScope);
     fn action(&self, scope: &PluginScope, action_id: &str, value: Option<&str>) -> ActionResult;
     fn submit_session(&self, scope: &PluginScope, key: &str, text: &str) -> bool;
+
+    /// 宿主驱动任务的一步：调用插件导出的 `taskStep`。
+    ///
+    /// 默认不支持；未实现的端由 `ctx.task.run` 直接拒绝，
+    /// 插件据此回退到「详情页进度环 + 小批量动作」。
+    fn task_step(
+        &self,
+        _scope: &PluginScope,
+        _request: &PluginTaskStepRequest,
+    ) -> Result<PluginTaskStepResult, String> {
+        Err("当前端不支持插件后台任务".to_string())
+    }
+
+    /// 是否支持 [`Self::task_step`]（`ctx.task.run` 启动前检查）。
+    fn supports_task_step(&self) -> bool {
+        false
+    }
 }
 
 /// 详情页「全部数据」读取。

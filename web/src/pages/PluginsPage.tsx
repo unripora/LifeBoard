@@ -1,9 +1,12 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import type { PluginRowDto } from '../bridge/types'
+import { bridge } from '../bridge'
+import { Icon } from '../components/Icon'
 import { PageTitle } from '../components/Card'
 import { PluginLoginDialog } from '../components/PluginLoginDialog'
 import { usePlugins } from '../store/plugins'
+import { useSurface } from '../store/surface'
 
 /**
  * 插件列表页（M5c-1）。
@@ -37,6 +40,19 @@ export function PluginsPage() {
   const consumeMessage = usePlugins((s) => s.consumeMessage)
 
   const [openMenu, setOpenMenu] = useState<string | null>(null)
+
+  // 列表上的显示器图标：直接进沉浸页，不经过详情页
+  const enterSurface = async (row: PluginRowDto) => {
+    try {
+      await bridge.call('surface.enter', { pluginId: row.pluginId })
+    } catch {
+      // 老宿主没有这个方法也允许本地进入：真正的落点由 surface store 负责
+    }
+    await useSurface.getState().enter(row.pluginId, {
+      label: row.displayName,
+      icon: row.logo ?? undefined,
+    })
+  }
 
   useEffect(() => {
     void load()
@@ -99,6 +115,7 @@ export function PluginsPage() {
             onLogin={() => void startLogin(row)}
             onLogout={() => void logout(row)}
             onSync={() => void sync(row)}
+            onSurface={() => void enterSurface(row)}
             onUninstall={() => {
               setOpenMenu(null)
               openUninstall(row)
@@ -221,6 +238,7 @@ function InstalledRow({
   onLogin,
   onLogout,
   onSync,
+  onSurface,
   onUninstall,
 }: {
   row: PluginRowDto
@@ -230,30 +248,50 @@ function InstalledRow({
   onLogin: () => void
   onLogout: () => void
   onSync: () => void
+  onSurface: () => void
   onUninstall: () => void
 }) {
   const loggedIn = row.loginText.startsWith('已登录')
   return (
     <div className={`lb-plugin-row${row.trusted ? '' : ' lb-plugin-row-off'}`}>
       <Link className="lb-plugin-main" to={`/plugins/${row.pluginId}`}>
-        <div className="lb-plugin-title">
-          <strong>{row.displayName}</strong>
-          {row.needsLogin && (
-            <span className={`lb-pill${loggedIn ? '' : ' lb-pill-warn'}`}>
-              {loggedIn ? row.loginText : row.authStateUnknown ? '登录状态待确认' : '未登录'}
-            </span>
+        <span className="lb-plugin-logo" aria-hidden="true">
+          {row.logo ? (
+            <img src={row.logo} alt="" loading="lazy" />
+          ) : (
+            (row.displayName.trim().slice(0, 1) || '·')
           )}
-          {!row.trusted && <span className="lb-pill lb-pill-danger">未启用</span>}
-        </div>
-        <div className="lb-hint">
-          v{row.versionName} · {row.metricCount} 项数据
-        </div>
-        {row.healthy === false && row.healthMessage && (
-          <div className="lb-form-error">{row.healthMessage}</div>
-        )}
+        </span>
+        <span className="lb-plugin-body">
+          <span className="lb-plugin-title">
+            <strong>{row.displayName}</strong>
+            {row.needsLogin && (
+              <span className={`lb-pill${loggedIn ? '' : ' lb-pill-warn'}`}>
+                {loggedIn ? row.loginText : row.authStateUnknown ? '登录状态待确认' : '未登录'}
+              </span>
+            )}
+            {!row.trusted && <span className="lb-pill lb-pill-danger">未启用</span>}
+          </span>
+          <span className="lb-hint">
+            v{row.versionName} · {row.metricCount} 项数据
+          </span>
+          {row.healthy === false && row.healthMessage && (
+            <span className="lb-form-error">{row.healthMessage}</span>
+          )}
+        </span>
       </Link>
 
       <div className="lb-plugin-actions">
+        {row.surfaceAvailable && row.trusted && (
+          <button
+            className="lb-plugin-surface"
+            title="进入沉浸式页面"
+            aria-label={`进入 ${row.displayName} 的沉浸式页面`}
+            onClick={onSurface}
+          >
+            <Icon name="display" size={16} />
+          </button>
+        )}
         <button
           className={`lb-switch${row.trusted ? ' lb-switch-on' : ''}`}
           role="switch"

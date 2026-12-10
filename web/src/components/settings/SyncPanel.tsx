@@ -7,7 +7,34 @@ import type {
   SyncStatusDto,
 } from '../../bridge/types'
 import { Card } from '../Card'
+import { HintTip } from './HintTip'
 import { SubPage } from './SubPage'
+
+/**
+ * 同步范围选项。
+ *
+ * 顺序固定：核心 → 插件配置 → 采集数据 → 插件包 → 数据集镜像。
+ * 插件包走独立的内容寻址通道，落地后仍是「待信任」，不会自动执行。
+ */
+const SCOPE_ITEMS: { token: string; label: string; hint: string; disabled?: boolean }[] = [
+  { token: 'core', label: '核心数据', hint: '任务、规则、面板、工作流、主题与外观' },
+  {
+    token: 'pluginConfig',
+    label: '插件配置与凭据',
+    hint: '账号实例与非敏感配置；密文凭据只在另一台设备提示「需重登」',
+  },
+  { token: 'pluginData', label: '插件采集数据', hint: '原始条目与查询痕迹' },
+  {
+    token: 'pluginPackages',
+    label: '插件包',
+    hint: '已安装的插件包文件；对方设备收到后需自行确认信任',
+  },
+  {
+    token: 'pluginDatasets',
+    label: '数据集镜像',
+    hint: '共享 provider 发布的数据集内容；消费方游标仍各设备独立',
+  },
+]
 
 /**
  * 设置子页「多设备同步」。
@@ -26,6 +53,7 @@ export function SyncPanel({ onBack }: { onBack: () => void }) {
   const [cfToken, setCfToken] = useState('')
   const [auto, setAuto] = useState(false)
   const [interval, setIntervalHours] = useState('6')
+  const [scopes, setScopes] = useState<string[]>(['core'])
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
   const [backups, setBackups] = useState<SyncBackupDto[] | null>(null)
@@ -41,6 +69,13 @@ export function SyncPanel({ onBack }: { onBack: () => void }) {
     setCfSpace(next.cfSpace)
     setAuto(next.auto)
     setIntervalHours(String(next.intervalHours))
+    setScopes((next.scopes || 'core').split(',').map((item) => item.trim()).filter(Boolean))
+  }
+
+  const toggleScope = (token: string) => {
+    setScopes((prev) =>
+      prev.includes(token) ? prev.filter((item) => item !== token) : [...prev, token],
+    )
   }
 
   const refresh = useCallback(async () => {
@@ -66,6 +101,7 @@ export function SyncPanel({ onBack }: { onBack: () => void }) {
         cfSpace: cfSpace.trim(),
         auto,
         intervalHours: Number.parseInt(interval, 10) || 6,
+        scopes: scopes.join(','),
       }
       if (password) patch.password = password
       if (cfToken) patch.cfToken = cfToken
@@ -246,7 +282,10 @@ export function SyncPanel({ onBack }: { onBack: () => void }) {
   return (
     <SubPage title="多设备同步" onBack={onBack}>
       <Card>
-        <div className="lb-settings-title">同步通道</div>
+        <div className="lb-settings-block-head">
+          <div className="lb-section-heading">同步通道</div>
+          <HintTip text="两条通道的数据格式与合并规则完全一致，只需选择一种；切换后记得保存并测试连接。" />
+        </div>
         <label className="lb-field">
           <span>通道</span>
           <select
@@ -259,18 +298,14 @@ export function SyncPanel({ onBack }: { onBack: () => void }) {
             <option value="cloudflare">Cloudflare Worker + R2</option>
           </select>
         </label>
-        <p className="lb-hint">
-          两条通道的数据格式与合并规则完全一致，只需选择一种；切换后记得保存并测试连接。
-        </p>
       </Card>
 
       {channel === 'webdav' ? (
         <Card>
-          <div className="lb-settings-title">WebDAV</div>
-          <p className="lb-hint">
-            填 WebDAV 账号根地址（如坚果云 https://dav.jianguoyun.com/dav/），
-            应用会自动使用其下的 lifeboard 子目录；密码用系统加密保存，不会写进同步快照。
-          </p>
+          <div className="lb-settings-block-head">
+            <div className="lb-section-heading">WebDAV</div>
+            <HintTip text="填 WebDAV 账号根地址（如坚果云 https://dav.jianguoyun.com/dav/），应用会自动使用其下的 lifeboard 子目录；密码用系统加密保存，不会写进同步快照。" />
+          </div>
           <label className="lb-field">
             <span>地址</span>
             <input
@@ -316,10 +351,10 @@ export function SyncPanel({ onBack }: { onBack: () => void }) {
         </Card>
       ) : (
         <Card>
-          <div className="lb-settings-title">Cloudflare Worker</div>
-          <p className="lb-hint">
-            部署 tools/cloudflare-sync-worker 后填写 Worker 地址、空间名与令牌。多台设备填同一个空间名。
-          </p>
+          <div className="lb-settings-block-head">
+            <div className="lb-section-heading">Cloudflare Worker</div>
+            <HintTip text="部署 tools/cloudflare-sync-worker 后填写 Worker 地址、空间名与令牌。多台设备填同一个空间名。" />
+          </div>
           <label className="lb-field">
             <span>Worker 地址</span>
             <input
@@ -370,7 +405,36 @@ export function SyncPanel({ onBack }: { onBack: () => void }) {
       )}
 
       <Card>
-        <div className="lb-settings-title">自动同步</div>
+        <div className="lb-settings-block-head">
+          <div className="lb-section-heading">同步范围</div>
+          <HintTip text="范围只影响本机：关闭某项不会改动另一台设备的设置。核心数据与插件包等体积较大的内容建议按需开启，关闭后远端旧数据不会在本机「复活」。" />
+        </div>
+        {SCOPE_ITEMS.map((item) => (
+          <label className="lb-field" key={item.token}>
+            <span>
+              {item.label}
+              <span className="lb-hint">{`　${item.hint}`}</span>
+            </span>
+            <input
+              type="checkbox"
+              checked={scopes.includes(item.token)}
+              disabled={busy || Boolean(item.disabled)}
+              onChange={() => toggleScope(item.token)}
+            />
+          </label>
+        ))}
+        <div className="lb-proxy-actions">
+          <button className="lb-btn" disabled={busy} onClick={() => void save()}>
+            保存范围
+          </button>
+        </div>
+      </Card>
+
+      <Card>
+        <div className="lb-settings-block-head">
+          <div className="lb-section-heading">自动同步</div>
+          <HintTip text="连续改动只会在停止 30 秒后上传一次；插件采集数据不会触发即时上传。" />
+        </div>
         <div className="lb-settings-switchrow">
           <span>改动后自动同步，启动与回到前台时按间隔检查</span>
           <button
@@ -392,15 +456,14 @@ export function SyncPanel({ onBack }: { onBack: () => void }) {
             onChange={(event) => setIntervalHours(event.target.value)}
           />
         </label>
-        <p className="lb-hint">连续改动只会在停止 30 秒后上传一次；插件采集数据不会触发即时上传。</p>
       </Card>
 
       <Card>
-        <div className="lb-settings-title">备份与恢复</div>
-        <p className="lb-hint">
-          云端备份保存到当前同步通道（最多保留 10 份，新备份在前）；本地备份会弹系统对话框选择保存位置。
-          恢复为整体覆盖，恢复前会自动保留一份当前状态。
-        </p>
+        <div className="lb-settings-block-head">
+          <div className="lb-section-heading">备份与恢复</div>
+          <HintTip text="云端备份保存到当前同步通道（最多保留 10 份，新备份在前）；本地备份会弹系统对话框选择保存位置。" />
+        </div>
+        <p className="lb-hint">恢复为整体覆盖，恢复前会自动保留一份当前状态。</p>
         <div className="lb-proxy-actions">
           <button
             className="lb-btn"
@@ -453,7 +516,9 @@ export function SyncPanel({ onBack }: { onBack: () => void }) {
       </Card>
 
       <Card>
-        <div className="lb-settings-title">状态</div>
+        <div className="lb-settings-block-head">
+          <div className="lb-section-heading">状态</div>
+        </div>
         <div className="lb-kv">
           <div>
             <span>本机设备 ID</span>

@@ -1,18 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { PageTitle } from '../components/Card'
 import { PluginLoginDialog } from '../components/PluginLoginDialog'
-import { DragHandle, SortableList } from '../components/SortableList'
-import { PluginNetworkBlock } from '../components/settings/PluginNetworkBlock'
 import { PluginSections } from '../plugin-node/PluginSections'
+import { splitPluginTabs } from '../plugin-node/pluginTabs'
 import { PluginFrame } from '../plugin-iframe/PluginFrame'
 import { bridge } from '../bridge'
-import type { PluginNodeDto, SkinAuthRecordDto } from '../bridge/types'
+import type { PluginNodeDto, PluginWebPageDto } from '../bridge/types'
 import { disambiguateInstanceLabels } from '../instanceLabels'
-import { usePluginDetail, type RawRangeKey } from '../store/pluginDetail'
+import { usePluginDetail } from '../store/pluginDetail'
 import { usePlugins } from '../store/plugins'
 import { pluginWebKey, usePluginWeb } from '../store/pluginWeb'
-import { readSurfaceAuth, writeSurfaceAuth, useSurface } from '../store/surface'
+import { useSurface } from '../store/surface'
+import { PluginDetailSettings } from './plugin-detail/SettingsTab'
 
 /** 树上是否有宿主托管值（会话消息/状态/输入开关）：有就需要轮询等快照 */
 function nodeHasBindings(node: PluginNodeDto | null | undefined): boolean {
@@ -25,79 +25,43 @@ function nodeHasBindings(node: PluginNodeDto | null | undefined): boolean {
   return false
 }
 
-const RANGE_LABELS: { key: RawRangeKey; label: string }[] = [
-  { key: 'TODAY', label: '今天' },
-  { key: 'YESTERDAY', label: '昨天' },
-  { key: 'LAST7', label: '近 7 天' },
-  { key: 'LAST30', label: '近 30 天' },
-  { key: 'ALL', label: '全部' },
-  { key: 'CUSTOM', label: '自定义' },
-]
-
-const PREVIEW_COUNT = 3
-
-/** 详情页四块：顺序设置（S2）只作用于这一串 */
-const BLOCKS = ['info', 'allData', 'plugin', 'actions'] as const
-type BlockId = (typeof BLOCKS)[number]
-
-const BLOCK_LABELS: Record<BlockId, string> = {
-  info: '插件信息',
-  allData: '全部数据',
-  plugin: '插件自定义',
-  actions: '操作',
+/** 页面级页签：默认「插件」「设置」，插件声明的页签插在两者之间 */
+interface DetailTab {
+  key: string
+  title: string
 }
 
-/**
- * 把保存的顺序规整成完整的四块：
- * 去掉未知与重复项，缺的块按默认顺序补在后面。
- * 插件升级新增块时不会因为旧偏好而整块消失。
- */
-function normalizeOrder(saved: string[]): BlockId[] {
-  const valid = saved.filter((id): id is BlockId =>
-    (BLOCKS as readonly string[]).includes(id),
-  )
-  const result = [...new Set(valid)]
-  for (const block of BLOCKS) {
-    if (!result.includes(block)) result.push(block)
-  }
-  return result
-}
+const PLUGIN_TAB = 'plugin'
+const SETTINGS_TAB = 'settings'
+const CUSTOM_TAB_PREFIX = 'plugin-tab:'
 
 /**
- * 插件详情页（M5c-2，S2 补区块顺序）。
+ * 插件详情页（M5c-2；12-08 改为顶部信息 + 页签）。
  *
- * 四块与 Compose 版同序：插件信息（默认折叠）、全部数据（默认折叠）、
- * 插件自定义、操作。信息与全部数据默认收起，是因为它们主要是排障时才看；
- * 用户日常打开详情页想看的是插件自己画的卡片。
+ * 顶部固定展示插件名、版本与登录信息；下方按页签分区：
+ * - 「插件」：插件自己画的卡片（节点树或网页入口）；插件用 `tabs` 节点声明了
+ *   页签后，没被收走的根卡片留在这里，没有剩余内容时自动隐藏；
+ * - 插件自定义页签：来自 `detailUi()` 的 `tabs` 容器；
+ * - 「设置」：账号、插件信息、全部数据、网络代理与操作等通用卡片。
  *
- * 右上角「⚙ 顺序」可切换默认 / 自定义；自定义时用 ↑↓ 调整四块先后，
- * 偏好按插件存到宿主设置里，重启后保持。
+ * 页签激活状态只在切换插件/账号时复位；轮询刷新节点树不会把用户踢回第一个页签。
  */
 export function PluginDetailPage() {
   const { pluginId = '' } = useParams<{ pluginId: string }>()
-  const navigate = useNavigate()
   // 账号实例放在查询串里：刷新、通知跳转、从外部打开都能直达同一个账号
   const [searchParams, setSearchParams] = useSearchParams()
   const instanceParam = searchParams.get('instance') ?? ''
-  const currentPluginId = useRef(pluginId)
-  currentPluginId.current = pluginId
-  const orderSaveSeq = useRef(0)
 
   const storePluginId = usePluginDetail((s) => s.pluginId)
   const storeInstanceId = usePluginDetail((s) => s.instanceId)
   const instances = usePluginDetail((s) => s.instances)
   const info = usePluginDetail((s) => s.info)
   const root = usePluginDetail((s) => s.root)
-  const raw = usePluginDetail((s) => s.raw)
   const loading = usePluginDetail((s) => s.loading)
-  const rawLoading = usePluginDetail((s) => s.rawLoading)
   const busy = usePluginDetail((s) => s.busy)
   const missing = usePluginDetail((s) => s.missing)
   const detailError = usePluginDetail((s) => s.error)
   const message = usePluginDetail((s) => s.message)
-  const range = usePluginDetail((s) => s.range)
-  const customFrom = usePluginDetail((s) => s.customFrom)
-  const customTo = usePluginDetail((s) => s.customTo)
 
   // M7：详情页的「插件自定义」同样优先用插件自己的网页（按实例隔离）
   const pageKey = pluginWebKey(pluginId, storeInstanceId, 'view')
@@ -111,79 +75,24 @@ export function PluginDetailPage() {
 
   const load = usePluginDetail((s) => s.load)
   const refresh = usePluginDetail((s) => s.refresh)
-  const selectRange = usePluginDetail((s) => s.selectRange)
   const runAction = usePluginDetail((s) => s.runAction)
   const runSessionSubmit = usePluginDetail((s) => s.runSessionSubmit)
-  const revoke = usePluginDetail((s) => s.revoke)
-  const clearData = usePluginDetail((s) => s.clearData)
-  const uninstall = usePluginDetail((s) => s.uninstall)
-  const createInstance = usePluginDetail((s) => s.createInstance)
-  const renameInstance = usePluginDetail((s) => s.renameInstance)
-  const deleteInstance = usePluginDetail((s) => s.deleteInstance)
   const consumeMessage = usePluginDetail((s) => s.consumeMessage)
   const startLogin = usePlugins((s) => s.startLogin)
+  const logout = usePlugins((s) => s.logout)
+  const loginBusy = usePlugins((s) => s.loginBusy)
   const loginUi = usePlugins((s) => s.login)
 
-  const [confirmUninstall, setConfirmUninstall] = useState(false)
-  const [confirmClear, setConfirmClear] = useState(false)
-  const [confirmDeleteInstance, setConfirmDeleteInstance] = useState(false)
-  const [renameOpen, setRenameOpen] = useState(false)
-  const [renameValue, setRenameValue] = useState('')
-  const [instanceBusy, setInstanceBusy] = useState(false)
-  const [orderOpen, setOrderOpen] = useState(false)
-  const [orderMode, setOrderMode] = useState<'default' | 'custom'>('default')
-  const [order, setOrder] = useState<BlockId[]>([...BLOCKS])
-  const [orderError, setOrderError] = useState<string | null>(null)
-  const [orderDragging, setOrderDragging] = useState(false)
-  // 沉浸式权限：首次进入由确认面板授予，这里只展示状态并允许撤销
-  const [surfaceAuth, setSurfaceAuth] = useState(false)
-  // 皮肤授权（M5）：按具体站点记忆，可在这里整体撤销
-  const [skinRecords, setSkinRecords] = useState<SkinAuthRecordDto[]>([])
-
-  useEffect(() => {
-    if (!pluginId) {
-      setSurfaceAuth(false)
-      return
-    }
-    let cancelled = false
-    void readSurfaceAuth(pluginId).then((granted) => {
-      if (!cancelled) setSurfaceAuth(granted)
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [pluginId])
-
-  useEffect(() => {
-    if (!pluginId) {
-      setSkinRecords([])
-      return
-    }
-    let cancelled = false
-    void bridge
-      .call('surface.skin.auth.list', { pluginId })
-      .then((res) => {
-        if (!cancelled) setSkinRecords(res.records)
-      })
-      .catch(() => {
-        // 老宿主没有该能力：按未授权展示，不影响详情页其余内容
-        if (!cancelled) setSkinRecords([])
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [pluginId])
-
-  useEffect(() => {
-    orderSaveSeq.current += 1
-    setOrderMode('default')
-    setOrder([...BLOCKS])
-    setOrderError(null)
-  }, [pluginId])
+  const [activeTab, setActiveTab] = useState<string>(PLUGIN_TAB)
 
   useEffect(() => {
     if (pluginId) void load(pluginId, instanceParam)
   }, [pluginId, instanceParam, load])
+
+  // 切插件或切账号时回到默认页签；轮询刷新节点树不触发
+  useEffect(() => {
+    setActiveTab(PLUGIN_TAB)
+  }, [pluginId, instanceParam])
 
   // 登录弹窗收起时静默重拉一次：登录成功后健康度、节点树与登录态都会变
   const loginWasOpen = useRef(false)
@@ -203,64 +112,11 @@ export function PluginDetailPage() {
     return () => window.clearInterval(timer)
   }, [pluginId, hasBindings, refresh])
 
-  // 区块顺序偏好（S2）：读不到就用默认顺序，不影响详情页其余内容
-  useEffect(() => {
-    if (!pluginId) return
-    let cancelled = false
-    void bridge
-      .call('plugin.detail.order.get', { pluginId })
-      .then((res) => {
-        if (cancelled) return
-        setOrderMode(res.mode === 'custom' ? 'custom' : 'default')
-        setOrder(normalizeOrder(res.order))
-      })
-      .catch(() => undefined)
-    return () => {
-      cancelled = true
-    }
-  }, [pluginId])
-
   useEffect(() => {
     if (!message) return
     const timer = window.setTimeout(consumeMessage, 4000)
     return () => window.clearTimeout(timer)
   }, [message, consumeMessage])
-
-  /** 保存顺序：先乐观更新；失败时回滚并提示，避免展示未落库的偏好 */
-  async function saveOrder(mode: 'default' | 'custom', next: BlockId[]) {
-    const previousMode = orderMode
-    const previousOrder = order
-    const requestSeq = ++orderSaveSeq.current
-    const targetPluginId = pluginId
-    setOrderError(null)
-    setOrderMode(mode)
-    setOrder(next)
-    try {
-      await bridge.call('plugin.detail.order.set', {
-        pluginId: targetPluginId,
-        mode,
-        order: next.join(','),
-      })
-    } catch (error) {
-      if (
-        requestSeq === orderSaveSeq.current &&
-        currentPluginId.current === targetPluginId
-      ) {
-        setOrderMode(previousMode)
-        setOrder(previousOrder)
-        setOrderError(`保存区块顺序失败：${error instanceof Error ? error.message : String(error)}`)
-      }
-    }
-  }
-
-  /** 拖拽结束：按目标下标重排并保存，写库失败不回滚（下次进入读真实顺序） */
-  function moveBlockTo(from: number, to: number) {
-    if (from === to) return
-    const next = [...order]
-    const [item] = next.splice(from, 1)
-    next.splice(to, 0, item)
-    void saveOrder('custom', next)
-  }
 
   /** 切账号只改查询串；详情数据由下面的 load effect 跟着重拉 */
   function switchInstance(next: string) {
@@ -269,43 +125,24 @@ export function PluginDetailPage() {
     setSearchParams(params)
   }
 
-  /** 添加账号：建实例后直接进入该实例的登录流程 */
-  async function addAccount() {
-    if (!info || instanceBusy) return
-    setInstanceBusy(true)
-    try {
-      const created = await createInstance(pluginId)
-      if (!created) return
-      switchInstance(created)
-      await startLogin(info, created)
-    } finally {
-      setInstanceBusy(false)
+  /** 插件页签内容：插件声明后，剩余根卡片留在这里 */
+  const content = useMemo(() => splitPluginTabs(root), [root])
+  const tabs = useMemo<DetailTab[]>(() => {
+    const items: DetailTab[] = []
+    // 没有自定义页签时保留「插件」页（默认两页签）；有自定义页签且无剩余内容时隐藏
+    if (content.rest || content.tabs.length === 0) {
+      items.push({ key: PLUGIN_TAB, title: '插件' })
     }
-  }
-
-  async function saveRename() {
-    const label = renameValue.trim()
-    if (!label || instanceBusy) return
-    setInstanceBusy(true)
-    try {
-      if (await renameInstance(pluginId, storeInstanceId, label)) setRenameOpen(false)
-    } finally {
-      setInstanceBusy(false)
+    for (const tab of content.tabs) {
+      items.push({ key: `${CUSTOM_TAB_PREFIX}${tab.key}`, title: tab.title })
     }
-  }
-
-  /** 删除非默认账号：只停用该账号的采集，历史数据保留 */
-  async function removeInstance() {
-    if (!storeInstanceId || instanceBusy) return
-    setInstanceBusy(true)
-    try {
-      const ok = await deleteInstance(pluginId, storeInstanceId)
-      setConfirmDeleteInstance(false)
-      if (ok && currentPluginId.current === pluginId) switchInstance('')
-    } finally {
-      setInstanceBusy(false)
-    }
-  }
+    items.push({ key: SETTINGS_TAB, title: '设置' })
+    return items
+  }, [content])
+  const currentTab = tabs.some((tab) => tab.key === activeTab) ? activeTab : tabs[0].key
+  const activeCustomTab = currentTab.startsWith(CUSTOM_TAB_PREFIX)
+    ? content.tabs.find((tab) => `${CUSTOM_TAB_PREFIX}${tab.key}` === currentTab)
+    : undefined
 
   // 宿主不支持实例时兜底成单个默认账号，界面不至于空掉
   const instanceOptions = instances.length
@@ -314,7 +151,6 @@ export function PluginDetailPage() {
   const rawLabels = instanceOptions.map((item) => item.label || '默认账号')
   const instanceLabels = disambiguateInstanceLabels(rawLabels)
   const currentIndex = instanceOptions.findIndex((item) => item.instanceId === storeInstanceId)
-  /** 展示用（重名带序号）；改名输入框仍用原始名，避免把序号写进库 */
   const currentLabel = currentIndex >= 0 ? instanceLabels[currentIndex] : ''
   const currentRawLabel = currentIndex >= 0 ? rawLabels[currentIndex] : ''
 
@@ -351,84 +187,57 @@ export function PluginDetailPage() {
     )
   }
 
+  const loggedIn = info.needsLogin && info.loginText.startsWith('已登录')
+  const loginStatus = info.loginText || (info.authStateUnknown ? '登录状态待确认' : '未登录')
+
   return (
     <div>
       <div className="lb-detail-head">
         <Link className="lb-btn lb-btn-ghost" to="/plugins">
           ← 返回
         </Link>
-        <PageTitle>
-          {info.displayName}
-          {currentLabel ? `·${currentLabel}` : ''}
-        </PageTitle>
-        <button
-          className="lb-btn lb-btn-ghost"
-          onClick={() => setOrderOpen((open) => !open)}
-          aria-expanded={orderOpen}
-        >
-          ⚙ 顺序
-        </button>
-      </div>
-
-      <div className="lb-block">
-        <div className="lb-block-title">账号</div>
-        <div className="lb-hint">
-          每个账号独立登录、独立采集与展示，数据不会跨账号合并。
-        </div>
-        <div className="lb-range-chips" style={{ marginTop: 8 }}>
-          {instanceOptions.map((item, index) => (
-            <button
-              key={item.instanceId || 'default'}
-              className={`lb-chip${storeInstanceId === item.instanceId ? ' lb-chip-active' : ''}`}
-              onClick={() => switchInstance(item.instanceId)}
-            >
-              {instanceLabels[index]}
-            </button>
-          ))}
-          <button className="lb-chip" disabled={instanceBusy} onClick={() => void addAccount()}>
-            ＋ 添加账号
-          </button>
-        </div>
-        <div className="lb-detail-actions" style={{ marginTop: 8 }}>
-          <button
-            className="lb-btn lb-btn-ghost"
-            disabled={instanceBusy}
-            onClick={() => {
-              setRenameValue(currentRawLabel)
-              setRenameOpen(true)
-            }}
-          >
-            改名
-          </button>
-          {storeInstanceId && (
-            <button
-              className="lb-btn lb-btn-danger"
-              disabled={instanceBusy}
-              onClick={() => setConfirmDeleteInstance(true)}
-            >
-              删除账号
-            </button>
+        <div className="lb-detail-ident">
+          {info.logo && (
+            <span className="lb-detail-logo">
+              <img src={info.logo} alt="" />
+            </span>
+          )}
+          <PageTitle>{info.displayName}</PageTitle>
+          <span className="lb-pill">v{info.versionName}</span>
+          {info.needsLogin && (
+            <>
+              <span className={`lb-pill${loggedIn ? '' : ' lb-pill-warn'}`}>{loginStatus}</span>
+              <button
+                className="lb-btn lb-btn-ghost"
+                disabled={loginBusy}
+                onClick={() => {
+                  if (loggedIn) {
+                    void logout(info, storeInstanceId).then(() => refresh(pluginId))
+                  } else {
+                    void startLogin(info, storeInstanceId)
+                  }
+                }}
+              >
+                {loggedIn ? '退出登录' : '登录'}
+              </button>
+            </>
           )}
         </div>
-        {renameOpen && (
-          <div className="lb-range-custom" style={{ marginTop: 8 }}>
-            <label>
-              <span>账号名</span>
-              <input
-                type="text"
-                value={renameValue}
-                disabled={instanceBusy}
-                onChange={(event) => setRenameValue(event.target.value)}
-              />
-            </label>
-            <button className="lb-btn lb-btn-primary" disabled={instanceBusy} onClick={() => void saveRename()}>
-              保存
-            </button>
-            <button className="lb-btn" disabled={instanceBusy} onClick={() => setRenameOpen(false)}>
-              取消
-            </button>
-          </div>
-        )}
+      </div>
+
+      <div className="lb-tabs" role="tablist" aria-label="插件页面">
+        {tabs.map((tab) => (
+          <button
+            key={tab.key}
+            type="button"
+            role="tab"
+            aria-selected={tab.key === currentTab}
+            className={`lb-tab${tab.key === currentTab ? ' lb-tab-active' : ''}`}
+            onClick={() => setActiveTab(tab.key)}
+          >
+            {tab.title}
+          </button>
+        ))}
       </div>
 
       {message && (
@@ -440,414 +249,126 @@ export function PluginDetailPage() {
         </div>
       )}
 
-      {orderOpen && (
-        <div className="lb-block">
-          <div className="lb-block-title">区块顺序</div>
-          <div className="lb-hint">
-            默认按插件的自然顺序；自定义可调整插件信息、全部数据、插件自定义与操作的先后。
-          </div>
-          {orderError && <div className="lb-form-error" role="alert">{orderError}</div>}
-          <div className="lb-range-chips" style={{ marginTop: 8 }}>
-            <button
-              className={`lb-chip${orderMode === 'default' ? ' lb-chip-active' : ''}`}
-              onClick={() => void saveOrder('default', [...BLOCKS])}
-            >
-              默认
-            </button>
-            <button
-              className={`lb-chip${orderMode === 'custom' ? ' lb-chip-active' : ''}`}
-              onClick={() => void saveOrder('custom', order)}
-            >
-              自定义
-            </button>
-          </div>
-          {orderMode === 'custom' && (
-            <div style={{ marginTop: 8 }}>
-              <SortableList
-                items={order.map((block) => ({ id: block, block }))}
-                onMove={moveBlockTo}
-                onDraggingChange={setOrderDragging}
-                renderItem={({ block }, handle) => (
-                  <div className="lb-order-row">
-                    <DragHandle {...handle} label={`拖动「${BLOCK_LABELS[block]}」`} />
-                    <span>{BLOCK_LABELS[block]}</span>
-                  </div>
-                )}
-              />
-              {orderDragging && <div className="lb-card-muted">松手即保存新顺序</div>}
-            </div>
-          )}
-        </div>
-      )}
+      <div role="tabpanel">
+        {currentTab === PLUGIN_TAB && (
+          <PluginPageContent
+            pluginId={pluginId}
+            instanceId={storeInstanceId}
+            info={info}
+            root={content.rest}
+            page={page}
+            busy={busy}
+            onAction={(actionId, value) => void runAction(pluginId, actionId, value)}
+            onSessionSubmit={(key, text) => void runSessionSubmit(pluginId, key, text)}
+          />
+        )}
 
-      {order.map((block) => {
-        if (block === 'info') {
-          return (
-            <details className="lb-block" key="info">
-              <summary>插件信息</summary>
-              <div className="lb-kv">
-                <div>
-                  <span>状态</span>
-                  <span>{info.trusted ? '已启用' : '已停止使用'}</span>
-                </div>
-                <div>
-                  <span>健康度</span>
-                  <span>
-                    {info.healthy === true
-                      ? '正常'
-                      : info.healthy === false
-                        ? info.healthMessage || '异常'
-                        : '尚未采集'}
-                  </span>
-                </div>
-                <div>
-                  <span>包名</span>
-                  <span className="lb-mono">{info.packageName}</span>
-                </div>
-                <div>
-                  <span>版本</span>
-                  <span>v{info.versionName}</span>
-                </div>
-                <div>
-                  <span>指标数</span>
-                  <span>{info.metricCount}</span>
-                </div>
-                {info.needsLogin && (
-                  <div>
-                    <span>登录态</span>
-                    <span>{info.loginText || (info.authStateUnknown ? '待确认' : '未登录')}</span>
-                  </div>
-                )}
-                <div>
-                  <span>签名</span>
-                  <span className="lb-mono lb-signature">
-                    {info.signatureHashes.join(' ') || '无签名'}
-                  </span>
-                </div>
-              </div>
-            </details>
-          )
-        }
+        {activeCustomTab && (
+          <PluginSections
+            pluginId={pluginId}
+            instanceId={storeInstanceId}
+            root={{ type: 'column', card: false, children: activeCustomTab.nodes }}
+            busy={busy}
+            onAction={(actionId, value) => void runAction(pluginId, actionId, value)}
+            onSessionSubmit={(key, text) => void runSessionSubmit(pluginId, key, text)}
+          />
+        )}
 
-        if (block === 'allData') {
-          return (
-            <details className="lb-block" key="allData">
-              <summary>全部数据</summary>
-              <div className="lb-range-chips">
-                {RANGE_LABELS.map((item) => (
-                  <button
-                    key={item.key}
-                    className={`lb-chip${range === item.key ? ' lb-chip-active' : ''}`}
-                    onClick={() => void selectRange(item.key)}
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </div>
-
-              {range === 'CUSTOM' && (
-                <div className="lb-range-custom">
-                  <label>
-                    <span>从</span>
-                    <input
-                      type="date"
-                      value={customFrom}
-                      onChange={(event) =>
-                        void selectRange('CUSTOM', event.target.value, customTo)
-                      }
-                    />
-                  </label>
-                  <label>
-                    <span>到</span>
-                    <input
-                      type="date"
-                      value={customTo}
-                      onChange={(event) =>
-                        void selectRange('CUSTOM', customFrom, event.target.value)
-                      }
-                    />
-                  </label>
-                </div>
-              )}
-
-              {rawLoading ? (
-                <div className="lb-hint">正在读取原始数据…</div>
-              ) : !raw || raw.groups.length === 0 ? (
-                <div className="lb-hint">这个时间段没有数据。</div>
-              ) : (
-                raw.groups.map((group) => (
-                  <RawGroupView
-                    key={group.metricKey}
-                    displayName={group.displayName}
-                    unit={group.unit}
-                    records={group.records}
-                  />
-                ))
-              )}
-            </details>
-          )
-        }
-
-        if (block === 'plugin') {
-          // 插件自带网页时整页交给它自己画；只有节点树形态才由宿主分节
-          const hasPage = page?.available === true
-          return (
-            <div key="plugin" className={hasPage ? 'lb-block' : 'lb-plugin-group'}>
-              <div className="lb-block-title">插件自定义</div>
-              {info.trusted ? (
-                hasPage ? (
-                  page?.external ? (
-                    // 外部网页是另一套完整应用，详情页这一块放不下，只给入口
-                    <div className="lb-hint">
-                      这个插件使用外部网页入口（{page.external}），需要在沉浸式页面里打开。
-                      <button
-                        type="button"
-                        className="lb-btn"
-                        onClick={() => {
-                          void (async () => {
-                            try {
-                              await bridge.call('surface.enter', {
-                                pluginId,
-                                instanceId: storeInstanceId,
-                              })
-                            } catch {
-                              return
-                            }
-                            await useSurface.getState().enter(pluginId, {
-                              instanceId: storeInstanceId,
-                            })
-                          })()
-                        }}
-                      >
-                        在沉浸页打开
-                      </button>
-                    </div>
-                  ) : (
-                    <PluginFrame
-                      pluginId={pluginId}
-                      instanceId={storeInstanceId}
-                      title={page?.entry ?? undefined}
-                    />
-                  )
-                ) : root ? (
-                  <PluginSections
-                    pluginId={pluginId}
-                    instanceId={storeInstanceId}
-                    root={root}
-                    busy={busy}
-                    onAction={(actionId, value) => void runAction(pluginId, actionId, value)}
-                    onSessionSubmit={(key, text) => void runSessionSubmit(pluginId, key, text)}
-                  />
-                ) : (
-                  <div className="lb-hint">插件还没有声明任何展示内容。</div>
-                )
-              ) : (
-                <div className="lb-hint">插件已停止使用，重新启用后才会加载它的内容。</div>
-              )}
-            </div>
-          )
-        }
-
-        // 网络与代理（M7b）跟随「操作」块：它属于排障信息，不单独参与排序
-        return (
-          <div key="actions">
-            <PluginNetworkBlock pluginId={pluginId} />
-            <div className="lb-block">
-              <div className="lb-block-title">操作</div>
-              <div className="lb-detail-actions">
-                <button className="lb-btn" disabled={!info.trusted} onClick={() => void revoke(pluginId)}>
-                  停止使用
-                </button>
-                <button
-                  className="lb-btn"
-                  disabled={!surfaceAuth}
-                  title={
-                    surfaceAuth
-                      ? '撤销后，下次进入沉浸式页面会重新询问'
-                      : '尚未授予沉浸式权限'
-                  }
-                  onClick={() => {
-                    void writeSurfaceAuth(pluginId, false).then(() => setSurfaceAuth(false))
-                  }}
-                >
-                  撤销沉浸式权限
-                </button>
-                <button
-                  className="lb-btn"
-                  disabled={skinRecords.length === 0}
-                  title={
-                    skinRecords.length
-                      ? `已授权站点：\n${skinRecords.map((item) => item.origin).join('\n')}`
-                      : '尚未授予皮肤权限'
-                  }
-                  onClick={() => {
-                    void bridge
-                      .call('surface.skin.auth.revoke', { pluginId })
-                      .then(() => setSkinRecords([]))
-                      .catch(() => undefined)
-                  }}
-                >
-                  撤销皮肤权限
-                  {skinRecords.length ? `（${skinRecords.length} 个站点）` : ''}
-                </button>
-                <button className="lb-btn" onClick={() => setConfirmClear(true)}>
-                  清除数据
-                </button>
-                <button className="lb-btn lb-btn-danger" onClick={() => setConfirmUninstall(true)}>
-                  卸载
-                </button>
-              </div>
-            </div>
-          </div>
-        )
-      })}
-
-      {confirmClear && (
-        <div
-          className="lb-modal"
-          role="dialog"
-          aria-modal="true"
-          onClick={() => setConfirmClear(false)}
-        >
-          <div className="lb-modal-card" onClick={(event) => event.stopPropagation()}>
-            <div className="lb-modal-head">
-              <strong>清除 {info.displayName} 的数据</strong>
-            </div>
-            <div className="lb-hint">
-              采集数据、私有目录与登录凭据都会删除，插件包与信任关系保留。此操作不可撤销。
-            </div>
-            <div className="lb-modal-actions">
-              <button className="lb-btn" onClick={() => setConfirmClear(false)}>
-                取消
-              </button>
-              <button
-                className="lb-btn lb-btn-danger"
-                onClick={() => {
-                  setConfirmClear(false)
-                  void clearData(pluginId)
-                }}
-              >
-                清除数据
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {confirmUninstall && (
-        <div
-          className="lb-modal"
-          role="dialog"
-          aria-modal="true"
-          onClick={() => setConfirmUninstall(false)}
-        >
-          <div className="lb-modal-card" onClick={(event) => event.stopPropagation()}>
-            <div className="lb-modal-head">
-              <strong>卸载 {info.displayName}</strong>
-            </div>
-            <div className="lb-hint">
-              「仅卸载」会保留插件数据与登录凭据，重新安装后可继续使用；
-              「卸载并清除数据」会一并删除这些记录。
-            </div>
-            <div className="lb-modal-actions">
-              <button className="lb-btn" onClick={() => setConfirmUninstall(false)}>
-                取消
-              </button>
-              <button
-                className="lb-btn"
-                onClick={() => {
-                  setConfirmUninstall(false)
-                  void uninstall(pluginId, false).then((ok) => {
-                    if (ok && currentPluginId.current === pluginId) navigate('/plugins')
-                  })
-                }}
-              >
-                仅卸载
-              </button>
-              <button
-                className="lb-btn lb-btn-danger"
-                onClick={() => {
-                  setConfirmUninstall(false)
-                  void uninstall(pluginId, true).then((ok) => {
-                    if (ok && currentPluginId.current === pluginId) navigate('/plugins')
-                  })
-                }}
-              >
-                卸载并清除数据
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {confirmDeleteInstance && (
-        <div
-          className="lb-modal"
-          role="dialog"
-          aria-modal="true"
-          onClick={() => setConfirmDeleteInstance(false)}
-        >
-          <div className="lb-modal-card" onClick={(event) => event.stopPropagation()}>
-            <div className="lb-modal-head">
-              <strong>删除账号「{currentLabel || '默认账号'}」</strong>
-            </div>
-            <div className="lb-hint">
-              删除后这个账号停止采集与展示，但已采集的历史数据会保留；之后重新添加账号并登录即可继续使用。此操作不可撤销。
-            </div>
-            <div className="lb-modal-actions">
-              <button className="lb-btn" onClick={() => setConfirmDeleteInstance(false)}>
-                取消
-              </button>
-              <button
-                className="lb-btn lb-btn-danger"
-                disabled={instanceBusy}
-                onClick={() => void removeInstance()}
-              >
-                删除账号
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+        {currentTab === SETTINGS_TAB && (
+          <PluginDetailSettings
+            pluginId={pluginId}
+            instanceId={storeInstanceId}
+            info={info}
+            instanceOptions={instanceOptions}
+            instanceLabels={instanceLabels}
+            currentLabel={currentLabel}
+            currentRawLabel={currentRawLabel}
+            onSwitchInstance={switchInstance}
+          />
+        )}
+      </div>
 
       <PluginLoginDialog />
     </div>
   )
 }
 
-/** 一个指标组：默认只露最近 3 条，展开后给全部 */
-function RawGroupView({
-  displayName,
-  unit,
-  records,
+/** 「插件」页签：网页入口优先，其次节点树；未启用或没有内容时给对应说明 */
+function PluginPageContent({
+  pluginId,
+  instanceId,
+  info,
+  root,
+  page,
+  busy,
+  onAction,
+  onSessionSubmit,
 }: {
-  displayName: string
-  unit: string
-  records: { timestamp: number; value: number; detail: string }[]
+  pluginId: string
+  instanceId: string
+  info: { trusted: boolean }
+  root: PluginNodeDto | null
+  page: PluginWebPageDto | null | undefined
+  busy: boolean
+  onAction: (actionId: string, value?: string) => void
+  onSessionSubmit: (key: string, text: string) => void
 }) {
-  const [expanded, setExpanded] = useState(false)
-  const shown = expanded ? records : records.slice(0, PREVIEW_COUNT)
-  return (
-    <div className="lb-raw-group">
-      <div className="lb-raw-head">
-        <strong>{displayName}</strong>
-        <span className="lb-pill">{records.length} 条</span>
+  if (!info.trusted) {
+    return (
+      <div className="lb-block">
+        <div className="lb-hint">插件已停止使用，重新启用后才会加载它的内容。</div>
       </div>
-      {shown.map((record) => (
-        <div className="lb-raw-row" key={`${record.timestamp}-${record.value}`}>
-          <span>{new Date(record.timestamp).toLocaleString()}</span>
-          <span className="lb-mono">
-            {record.value}
-            {unit}
-          </span>
-          <span className="lb-hint">{record.detail}</span>
+    )
+  }
+
+  const hasPage = page?.available === true
+  // 插件自带网页时整页交给它自己画；只有节点树形态才由宿主分节
+  if (hasPage) {
+    if (page?.external) {
+      // 外部网页是另一套完整应用，详情页这一块放不下，只给入口
+      return (
+        <div className="lb-block">
+          <div className="lb-hint">
+            这个插件使用外部网页入口（{page.external}），需要在沉浸式页面里打开。
+            <button
+              type="button"
+              className="lb-btn"
+              onClick={() => {
+                void (async () => {
+                  try {
+                    await bridge.call('surface.enter', { pluginId, instanceId })
+                  } catch {
+                    return
+                  }
+                  await useSurface.getState().enter(pluginId, { instanceId })
+                })()
+              }}
+            >
+              在沉浸页打开
+            </button>
+          </div>
         </div>
-      ))}
-      {records.length > PREVIEW_COUNT && (
-        <button className="lb-btn lb-btn-ghost" onClick={() => setExpanded((current) => !current)}>
-          {expanded ? '收起' : `展开全部 ${records.length} 条`}
-        </button>
-      )}
-    </div>
-  )
+      )
+    }
+    return (
+      <div className="lb-block">
+        <PluginFrame pluginId={pluginId} instanceId={instanceId} title={page?.entry ?? undefined} />
+      </div>
+    )
+  }
+
+  if (root) {
+    return (
+      <PluginSections
+        pluginId={pluginId}
+        instanceId={instanceId}
+        root={root}
+        busy={busy}
+        onAction={onAction}
+        onSessionSubmit={onSessionSubmit}
+      />
+    )
+  }
+
+  return <div className="lb-hint">插件还没有声明任何展示内容。</div>
 }

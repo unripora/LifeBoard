@@ -36,27 +36,27 @@ export const PALETTE_COLOR_KEYS = [
 
 export type PaletteColorKey = (typeof PALETTE_COLOR_KEYS)[number]
 
-/** 默认配色（原「睡莲」），关闭自定义配色时由 theme.css 里的同名取值兜底 */
+/** 默认配色（简约 · 多巴胺：白底黑字 + 活力橙），关闭自定义配色时由 theme.css 里的同名取值兜底 */
 export const DEFAULT_PALETTE: CustomPalette = {
   light: {
-    primary: '#70824a',
-    secondary: '#9a8b7a',
-    tertiary: '#9a6b7e',
-    background: '#f0f4f2',
-    surface: '#faf7f0',
-    onSurface: '#2e4a22',
-    outline: '#dde5dc',
-    error: '#b3261e',
+    primary: '#ff6b2c',
+    secondary: '#ffd23f',
+    tertiary: '#2ed3c6',
+    background: '#ffffff',
+    surface: '#ffffff',
+    onSurface: '#141414',
+    outline: '#e8e2dc',
+    error: '#d92d20',
   },
   dark: {
-    primary: '#b4c8b0',
-    secondary: '#c2b8a8',
-    tertiary: '#d9cce8',
-    background: '#1a201c',
-    surface: '#242c27',
-    onSurface: '#e8e4da',
-    outline: '#3c463f',
-    error: '#f2b8b5',
+    primary: '#ff8a4c',
+    secondary: '#ffd75e',
+    tertiary: '#4fe3d8',
+    background: '#121212',
+    surface: '#1c1c1e',
+    onSurface: '#f5f5f5',
+    outline: '#3a3a3a',
+    error: '#ff8a80',
   },
 }
 

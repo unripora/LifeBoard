@@ -4,6 +4,8 @@ import com.lifeboard.plugin.api.MetricBucket
 import com.lifeboard.plugin.api.MetricSpec
 import com.lifeboard.plugin.api.SourceRef
 import com.lifeboard.shared.repository.DashboardStore
+import com.lifeboard.shared.repository.DatasetGrantStore
+import com.lifeboard.shared.repository.DatasetStore
 import com.lifeboard.shared.repository.LogStore
 import com.lifeboard.shared.repository.MetricStore
 import com.lifeboard.shared.repository.PluginInstanceStore
@@ -12,6 +14,8 @@ import com.lifeboard.shared.repository.RuleStore
 import com.lifeboard.shared.repository.SourceKeys
 import com.lifeboard.shared.repository.TaskStore
 import com.lifeboard.shared.repository.sqldelight.SqldelightDashboardStore
+import com.lifeboard.shared.repository.sqldelight.SqldelightDatasetGrantStore
+import com.lifeboard.shared.repository.sqldelight.SqldelightDatasetStore
 import com.lifeboard.shared.repository.sqldelight.SqldelightLogStore
 import com.lifeboard.shared.repository.sqldelight.SqldelightMetricStore
 import com.lifeboard.shared.repository.sqldelight.SqldelightPluginInstanceStore
@@ -65,6 +69,12 @@ class DatabaseStores(
     val logStore: LogStore by lazy { SqldelightLogStore(db) }
 
     val pluginStore: PluginStore by lazy { SqldelightPluginStore(db) }
+
+    /** 插件数据集总线（provider 发布 / consumer 读取） */
+    val datasetStore: DatasetStore by lazy { SqldelightDatasetStore(db) }
+
+    /** 数据集读取授权 */
+    val datasetGrantStore: DatasetGrantStore by lazy { SqldelightDatasetGrantStore(db) }
 
     /** 插件账号实例。默认实例 `instanceId=''`，升级前的数据都归它 */
     val pluginInstanceStore: PluginInstanceStore by lazy { SqldelightPluginInstanceStore(db) }

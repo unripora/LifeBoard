@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { bridge } from '../../bridge'
 import type { PluginProxyAllowlistDto } from '../../bridge/types'
+import { HintTip } from './HintTip'
 
 /**
  * 插件详情页的「网络与代理」块（M7b）。
@@ -111,11 +112,11 @@ export function PluginNetworkBlock({ pluginId }: { pluginId: string }) {
         </div>
       </div>
 
-      <p className="lb-hint lb-mt-2">
-        一行一个域名，支持 `*.example.com` 形式的子域通配。只在本机保存，不修改插件包。
-      </p>
-      <label className="lb-field">
-        <span>生效白名单</span>
+      <label className="lb-field lb-mt-2">
+        <span>
+          生效白名单
+          <HintTip text="一行一个域名，支持 `*.example.com` 形式的子域通配。只在本机保存，不修改插件包。" />
+        </span>
         <textarea
           rows={3}
           value={text}
@@ -132,13 +133,10 @@ export function PluginNetworkBlock({ pluginId }: { pluginId: string }) {
         </button>
       </div>
 
-      <div className="lb-block-title" style={{ marginTop: 16 }}>
-        代理令牌
+      <div className="lb-settings-block-head" style={{ marginTop: 16 }}>
+        <div className="lb-section-heading">代理令牌</div>
+        <HintTip text="插件网页通过宿主注入的 `lifeboard.proxy.token` 自动拿到它，不需要手动复制。这里只用于局域网客户端调试。" />
       </div>
-      <p className="lb-hint">
-        插件网页通过宿主注入的 `lifeboard.proxy.token` 自动拿到它，不需要手动复制。
-        这里只用于局域网客户端调试；重新生成后旧令牌立即失效。
-      </p>
       <div className="lb-network-token">
         <code className="lb-mono lb-network-token-value">
           {showToken ? token || '—' : token ? '••••••••••••••••' : '—'}
@@ -153,6 +151,7 @@ export function PluginNetworkBlock({ pluginId }: { pluginId: string }) {
           重新生成
         </button>
       </div>
+      <p className="lb-hint lb-mt-2">重新生成后旧令牌立即失效。</p>
 
       {message && (
         <div className="lb-toast" style={{ marginTop: 10 }}>

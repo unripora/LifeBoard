@@ -5,7 +5,9 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -28,8 +30,11 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
+import com.lifeboard.app.media.MediaPlaybackController
 import com.lifeboard.app.platform.AndroidAppIconProvider
 import com.lifeboard.app.platform.AndroidCapabilities
 import com.lifeboard.app.platform.AndroidSkinInjector
@@ -52,6 +57,7 @@ import com.lifeboard.shared.bridge.BridgeJson
 import com.lifeboard.shared.log.AppLogger
 import com.lifeboard.shared.platform.BarcodeScanException
 import com.lifeboard.shared.platform.FilePicker
+import com.lifeboard.shared.platform.SettingsStore
 import com.lifeboard.shared.platform.TextFileExporter
 import com.lifeboard.shared.plugin.web.SharedPluginWebBackend
 import com.lifeboard.shared.proxy.PluginProxyServer
@@ -65,6 +71,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
+import kotlin.math.roundToInt
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -113,11 +120,15 @@ class WebShellActivity : ComponentActivity() {
     @Volatile
     private var syncService: AndroidSyncService? = null
 
+    /** 系统级后台音频（Media3）：Web 只做 UI，播放真源在原生前台服务 */
+    private var mediaBridge: MediaPlaybackController? = null
+
     /**
-     * 本次进程是否走 Rust 核心（Phase 6.2b 灰度）。
+     * 本次进程的 Rust 核心是否可用。
      *
-     * 只有 `ui_core = rust` 且 `.so` 成功加载与建库时才为 true；否则维持
-     * Kotlin 桥。Kotlin 侧服务仍会装配，作为回退与事件/通知链路。
+     * `.so` 成功加载与建库时才为 true。**没有回退路径**：为 false 时业务桥调用
+     * 直接返回 `CORE_UNAVAILABLE`，用户看到明确报错而不是悄悄换一套实现。
+     * 固定走 Kotlin 的平台能力（扫码、导出、提醒、资源卡等）不受此开关影响。
      *
      * 冷启动时 `CoreHandle.open` 可能要建库/迁移，或正被 `LifeBoardApp` 持锁启动，
      * 不能在 `onCreate` 主线程同步等（D.4）。所以在 IO 线程判定后完成这个信号；
@@ -175,6 +186,19 @@ class WebShellActivity : ComponentActivity() {
      */
     @Volatile
     private var capabilitiesJson: String? = null
+
+    /**
+     * 系统栏/刘海安全区，换算成 CSS 像素后注入页面。
+     *
+     * 界面现在铺满整块屏幕（含状态栏与手势条区域），内容留白必须由 Web 层
+     * 用 `--lb-safe-*` 变量自行让开；否则页签会被状态栏时钟压住。
+     * 原生只负责测量与注入，具体留白位置仍在 CSS 里决定。
+     */
+    private var latestInsets: WindowInsetsCompat? = null
+    private var lastInsetsCss: String? = null
+
+    /** 明暗偏好从这里读，用于决定状态栏/导航栏图标是深色还是浅色 */
+    private var settingsStore: SettingsStore? = null
 
     /**
      * 主页面令牌（1.6）。
@@ -355,6 +379,10 @@ class WebShellActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        // 界面铺满整个屏幕（状态栏与手势条区域也由页面绘制），
+        // 内容留白交给 Web 层按 --lb-safe-* 变量处理
+        setupEdgeToEdge()
+
         // Android 13+ 不运行时申请的话所有提醒都发不出去，而界面上看起来一切正常。
         // Web 壳同样要申请：它与 Compose 壳共用同一套提醒链路（M9）
         ensureNotificationPermission()
@@ -376,6 +404,9 @@ class WebShellActivity : ComponentActivity() {
         )
         filePickerRef = deps.filePicker
         textFileExporter = deps.textExporter
+        // 明暗偏好决定状态栏/导航栏图标颜色；透明系统栏下必须自己定
+        settingsStore = deps.settings
+        applySystemBarIconAppearance()
         // 多设备同步：配置与桌面共用同一批设置键，凭据复用 Keystore 加密路径（M3）
         syncService = AndroidSyncService(this, deps.settings, AndroidKeystoreCodec(this))
         // 网页后端与代理配置走进程级单例：Application（含 Worker 拉起的进程）
@@ -386,25 +417,21 @@ class WebShellActivity : ComponentActivity() {
         // 皮肤注入需要读包内 surface/ 资源：与核心共用同一个后端实例，
         // 避免在 Activity 里另建一份 filesDir 访问与插件扫描
         skinBackend = webBackend
-        // 默认 Rust 核心（Phase 8.6）。应用启动时已尝试过一次；这里调用是幂等的，
-        // 显式 `ui_core=kotlin` 或核心启动失败时自动回落 Kotlin 桥。
-        // 用户明确选择 Kotlin 时不启动/等待 Rust，保持原桥立即可用；否则放 IO 线程，
-        // 首次建库或等 Application 那次启动释放锁都可能耗时（D.4）。
-        val rustRequested = runCatching { UiCorePreference.isRust(deps.settings) }
-            .getOrDefault(true)
-        if (!rustRequested) {
-            rustCoreEnabled.complete(false)
-        } else {
-            lifecycleScope.launch(Dispatchers.IO) {
-                val enabled = try {
-                    RustCoreRuntime.ensureStarted(this@WebShellActivity, deps)
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (_: Throwable) {
-                    false
-                }
-                rustCoreEnabled.complete(enabled)
+        // Rust 核心（Phase 8.6）。应用启动时已尝试过一次；这里调用是幂等的。
+        // 不再读 `ui_core` 偏好：核心启动失败就让桥调用报错（见 rustCoreEnabled），
+        // 不做「整体切到 Kotlin 业务实现」的回落。
+        lifecycleScope.launch(Dispatchers.IO) {
+            val enabled = try {
+                RustCoreRuntime.ensureStarted(this@WebShellActivity, deps)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                false
             }
+            if (!enabled) {
+                AppLogger.error("Rust 核心不可用，业务桥将直接返回 CORE_UNAVAILABLE")
+            }
+            rustCoreEnabled.complete(enabled)
         }
         // 插件通知（`plugin:<id>[#<instanceId>]`）点击后直达对应账号的详情页。
         // 与 Compose 壳注册的是同一个契约方法；「打开哪个页面」仍由这个回调决定
@@ -452,6 +479,14 @@ class WebShellActivity : ComponentActivity() {
         )
         val proxy = PluginProxyServer(webBackend, proxyStore)
         bridge = ApplicationBridge(services, proxy = proxy)
+        // 系统级后台音频：状态事件经 eventBus 推给 Web，播放本身在原生服务里。
+        // 白名单与插件网页/代理端口共用同一份生效值，桥层再复核一次地址
+        mediaBridge = MediaPlaybackController(
+            context = this,
+            allowlistOf = { pluginId -> webBackend.effectiveAllowlist(pluginId) },
+        ) { event, payload ->
+            bridge?.eventBus?.emit(event, payload)
+        }
         // 绑定 socket 不要在 UI 线程；恢复失败只影响插件直连端口，不影响界面。
         // 与 onDestroy 的停止共用同一条串行线程：Activity 重建时旧实例先停、新实例再绑，
         // 不会因为端口还没释放而恢复失败
@@ -527,9 +562,9 @@ class WebShellActivity : ComponentActivity() {
             }
         }
 
-        // targetSdk 35+ 强制 edge-to-edge：不补系统栏内边距的话，顶部标题会被状态栏压住、
-        // 底部导航会压在手势条上。内边距必须加在父容器上——WebView 自己会忽略 padding，
-        // 直接在它身上 setPadding 内容位置不会变
+        // 全屏铺满：容器不加系统栏内边距，WebView 一直延伸到状态栏与手势条下方。
+        // 需要避让的安全区由下面的监听换算成 CSS 变量推给页面，
+        // 页面据此给页签和内容留白，系统栏区域仍是页面自己的背景色（不再是黑块）。
         val container = FrameLayout(this)
         container.addView(
             web,
@@ -538,12 +573,11 @@ class WebShellActivity : ComponentActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
             ),
         )
-        ViewCompat.setOnApplyWindowInsetsListener(container) { view, insets ->
-            val bars = insets.getInsets(
-                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
-            )
-            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-            WindowInsetsCompat.CONSUMED
+        ViewCompat.setOnApplyWindowInsetsListener(container) { _, insets ->
+            latestInsets = insets
+            applySafeAreaInsets()
+            // 原样返回，让子视图（WebView / 输入框）继续收到 IME 等 inset
+            insets
         }
         setContentView(container)
 
@@ -576,6 +610,75 @@ class WebShellActivity : ComponentActivity() {
             "$START_URL#$route"
         } ?: START_URL
         web.loadUrl(startUrl)
+    }
+
+    /**
+     * 让窗口铺满整块屏幕。
+     *
+     * targetSdk 35 起系统强制 edge-to-edge，但旧版本不会自动这么做；
+     * 这里显式关闭「系统栏占位」，并把两个系统栏都设成透明，
+     * 页面背景才能一直画到屏幕边缘（用户看到的黑色条正是窗口底色露出来的部分）。
+     */
+    private fun setupEdgeToEdge() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        @Suppress("DEPRECATION")
+        window.statusBarColor = Color.TRANSPARENT
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            // 手势条/三键导航的默认遮罩会给透明栏补一层黑色，必须关掉
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
+        }
+    }
+
+    /** 透明系统栏下，图标深/浅必须与应用明暗一致，否则浅色主题上时钟会看不见 */
+    private fun applySystemBarIconAppearance() {
+        val light = !isDarkTheme()
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        controller.isAppearanceLightStatusBars = light
+        controller.isAppearanceLightNavigationBars = light
+    }
+
+    /** 明暗偏好优先；「跟随系统」时看系统夜间模式 */
+    private fun isDarkTheme(): Boolean =
+        when (runCatching { settingsStore?.getString(KEY_THEME_MODE) }.getOrNull()) {
+            "DARK" -> true
+            "LIGHT" -> false
+            else -> (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
+        }
+
+    /**
+     * 把状态栏、手势条与刘海的安全区换算成 CSS 像素，注入页面根变量。
+     *
+     * 只在数值变化时执行一次，避免每次 inset 回调都跑一段 JS。
+     * 页面未就绪（导航中）跳过，`onPageFinished` 会再做一次。
+     */
+    private fun applySafeAreaInsets() {
+        val insets = latestInsets ?: return
+        val bars = insets.getInsets(
+            WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
+        )
+        val density = resources.displayMetrics.density.takeIf { it > 0f } ?: 1f
+        fun cssPx(value: Int): String =
+            if (value <= 0) "0px" else "${(value / density).roundToInt()}px"
+        val top = cssPx(bars.top)
+        val bottom = cssPx(bars.bottom)
+        val left = cssPx(bars.left)
+        val right = cssPx(bars.right)
+        val css = "--lb-safe-top:$top;--lb-safe-bottom:$bottom;" +
+            "--lb-safe-left:$left;--lb-safe-right:$right;"
+        if (css == lastInsetsCss) return
+        lastInsetsCss = css
+        val view = webView ?: return
+        if (!documentTrusted) return
+        val script = "(function(){var s=document.documentElement.style;" +
+            "s.setProperty('--lb-safe-top','$top');" +
+            "s.setProperty('--lb-safe-bottom','$bottom');" +
+            "s.setProperty('--lb-safe-left','$left');" +
+            "s.setProperty('--lb-safe-right','$right');})()"
+        view.evaluateJavascript(script, null)
     }
 
     /**
@@ -680,6 +783,8 @@ class WebShellActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        // 主题可能在别处被改过，回到前台时同步系统栏图标明暗
+        applySystemBarIconAppearance()
         // 只有界面可见时才允许插件安装弹系统选择器
         RustCoreRuntime.bindFilePicker(filePickerRef)
         // 回到前台刷新常驻通知卡片；关闭设置时这里会顺带停掉服务
@@ -740,6 +845,9 @@ class WebShellActivity : ComponentActivity() {
         skinInjector?.clearAll()
         skinInjector = null
         skinBackend = null
+        // 媒体控制器只断开连接；正在播放的会话归前台服务所有，不随界面销毁
+        mediaBridge?.shutdown()
+        mediaBridge = null
         // 停代理会关 socket 并 join 端口线程（可能等插件 fetch 返回），不能卡主线程（D.2）：
         // 交给代理专用的串行线程执行，lifecycleScope 此时已取消，不能用它
         bridge?.proxy?.let { proxy -> PROXY_EXECUTOR.execute { runCatching { proxy.stop() } } }
@@ -848,6 +956,27 @@ class WebShellActivity : ComponentActivity() {
                     }
                     return@launch
                 }
+                // 系统级后台音频（Media3）：播放真源在原生前台服务。
+                // Web 发动作、收 `media.state` 事件，不持有解码器。
+                if (method.startsWith("media.native.")) {
+                    val controller = mediaBridge
+                    if (controller == null) {
+                        deliver(
+                            id,
+                            "{\"ok\":false,\"error\":{\"code\":\"MEDIA_UNSUPPORTED\"," +
+                                "\"message\":\"当前界面不支持原生播放\"}}",
+                            expectedToken,
+                        )
+                        return@launch
+                    }
+                    controller.handle(
+                        method,
+                        parseParams(paramsJson) as? JsonObject,
+                    ) { response ->
+                        scope.launch(Dispatchers.Main) { deliver(id, response, expectedToken) }
+                    }
+                    return@launch
+                }
                 // 多设备同步（M3）：壳层处理，不进核心 Dispatcher。
                 // 配置与测试连接不依赖 Rust 核心；执行同步前等核心就绪判定，
                 // 回退模式由服务层返回「当前内核不支持同步」，不崩溃。
@@ -870,16 +999,18 @@ class WebShellActivity : ComponentActivity() {
                     return@launch
                 }
                 // `plugin.proxy.*` 固定走 Kotlin（代理监听与持久化在 Kotlin）；
-                // 另一组是 Rust 侧尚未实现的业务方法（见 KOTLIN_FALLBACK_METHODS），
-                // 在补齐前继续由 Kotlin 实现承载，避免切默认后界面读数退化。
+                // 另一组是依赖 Android 平台能力的业务方法（见 KOTLIN_FALLBACK_METHODS）。
                 // 两条分支都在 IO 线程执行：同步 FFI 会回调平台能力（含 runBlocking），
                 // Kotlin 分支的 `plugin.proxy.configure` 会写文件、绑 socket、join 线程（D.2）
                 val response = withContext(Dispatchers.IO) {
-                    // 核心就绪前到达的调用在此挂起等待判定（D.4），不占主线程
+                    // 核心就绪前到达的调用在此挂起等待判定（D.4），不占主线程。
+                    // 不可用时直接返回错误：没有 Kotlin 业务回退，避免同一功能两套实现。
                     val useRust = !method.startsWith("plugin.proxy.") &&
-                        method !in KOTLIN_FALLBACK_METHODS &&
-                        rustCoreEnabled.await()
+                        method !in KOTLIN_FALLBACK_METHODS
                     if (useRust) {
+                        if (!rustCoreEnabled.await()) {
+                            return@withContext CORE_UNAVAILABLE_RESPONSE
+                        }
                         val response =
                             RustCoreRuntime.call(method, paramsJson) ?: CORE_UNAVAILABLE_RESPONSE
                         // Rust 只管业务数据；提醒闹钟与无障碍规则缓存属于 Android 平台状态，
@@ -1137,6 +1268,8 @@ class WebShellActivity : ComponentActivity() {
             // 每次导航都重置就绪标记；只有入口页（host + path 精确匹配）才是可信文档
             if (isEntryUrl(url)) {
                 pageReady = false
+                // 新文档的 CSS 变量归零，等 onPageFinished 或下一次 inset 回调重注入
+                lastInsetsCss = null
                 // 主文档换代：旧皮肤注册必须清掉，否则刷新后同 origin 仍会执行旧脚本。
                 // 这里只动 document-start 注册，不碰页面里的 DOM。
                 skinInjector?.clearAll()
@@ -1177,6 +1310,9 @@ class WebShellActivity : ComponentActivity() {
                 injectBridgeToken(view)
                 injectCapabilities(view)
                 pageReady = true
+                // 首帧加载完成后补一次安全区注入（导航期间那次可能因文档未建而丢失）
+                lastInsetsCss = null
+                applySafeAreaInsets()
                 flushPendingRoute()
             }
         }
@@ -1229,6 +1365,9 @@ class WebShellActivity : ComponentActivity() {
     }
 
     private companion object {
+        /** 外观偏好键，与 Web 端 `store/appearance.ts` 的 KEY_MODE 一致 */
+        const val KEY_THEME_MODE = "theme_mode"
+
         /** 资源卡换算：字节 → MB */
         const val MB = 1024L * 1024L
 
@@ -1242,16 +1381,22 @@ class WebShellActivity : ComponentActivity() {
         const val JS_OBJECT = "lifeboardNative"
 
         /**
-         * Rust 核心仍是占位实现、暂由 Kotlin 承载的方法（2026-12-01 切默认时登记）。
+         * 只有 Android 平台能提供、Rust Core 侧没有对应能力的方法。
          *
-         * 这些方法要么依赖尚未接入的平台回调（图标/系统权限/日志导出/后台任务），
-         * 要么业务计算还没迁完（面板总览与图表）。方法名在补齐 Rust 实现后逐个删除，
-         * 不做整组前缀回退，避免掩盖新迁移的缺口。
+         * 这里**不是**「Rust 还没迁完」的临时名单，而是平台边界：
+         * 图标、系统设置跳转、提醒闹钟、日志/主题包导出与分享面板、扫码拉起 Activity、
+         * PSS/GC 读数、IPC 调试——Rust 侧只有写死的安全默认值，且没有可注入的平台回调。
+         *
+         * 维护规则：只允许加入「Rust 侧确实无法实现」的方法。凡是 Rust 已有等价实现
+         * （例如 `panel.chart.data`）必须走 Rust，不得登记在这里，否则同一份数据
+         * 会出现两套计算口径。补齐 Rust 能力后要从这里删除对应项。
+         *
+         * 已知待补齐项：`panel.metric.sources` / `panel.chart.sources` 在 Rust 侧
+         * 只列「已有数据」的源，不会列「插件已声明但还没采集」的源；补上声明源后删除。
          */
         val KOTLIN_FALLBACK_METHODS = setOf(
             "panel.overview",
             "panel.metric.sources",
-            "panel.chart.data",
             "panel.chart.sources",
             "trend.page",
             "remind.status",

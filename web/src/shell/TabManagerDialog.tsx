@@ -5,6 +5,7 @@ import { IconRefView } from '../components/Icon'
 import { TabIconPicker } from '../components/TabIconPicker'
 import { useChrome } from '../store/chrome'
 import { usePanels } from '../store/panels'
+import { defaultTabIcon } from './defaultTabIcon'
 
 /** 与 Kotlin 侧 `MAX_TAB_NAME_LENGTH` 保持一致 */
 const MAX_TAB_NAME = 20
@@ -148,8 +149,12 @@ export function TabManagerDialog({ onClose }: { onClose: () => void }) {
                   disabled={busy}
                   onClick={() => setPicker({ tabId: tab.tabId, name: tab.name })}
                 >
-                  {tabIcons[tab.tabId] ? (
-                    <IconRefView value={tabIcons[tab.tabId]} size={16} />
+                  {/* 与导航栏一致：内置页签先取默认图标，再看用户自定义图标 */}
+                  {(tabIcons[tab.tabId] ?? defaultTabIcon(tab.route)) ? (
+                    <IconRefView
+                      value={tabIcons[tab.tabId] ?? defaultTabIcon(tab.route)}
+                      size={16}
+                    />
                   ) : (
                     tab.name.slice(0, 1)
                   )}

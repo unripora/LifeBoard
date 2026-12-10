@@ -2,6 +2,7 @@ package com.lifeboard.app.rust
 
 import com.lifeboard.plugin.api.ActionResult
 import com.lifeboard.plugin.api.AuthState
+import com.lifeboard.plugin.api.HeaderCard
 import com.lifeboard.plugin.api.LoginOptions
 import com.lifeboard.plugin.api.LoginResult
 import com.lifeboard.plugin.api.MetricSeries
@@ -16,6 +17,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
@@ -24,6 +26,23 @@ import org.junit.Test
 
 /** UniFFI 插件回调异常分支：失败必须落到协议定义的非成功状态。 */
 class AndroidPluginCallbacksTest {
+
+    @Test
+    fun `顶栏回调保留 surface 入口和原有动作字段`() {
+        val invoker = object : PluginInvoker by ThrowingInvoker {
+            override suspend fun headerUi(pluginId: String, instanceId: String) = listOf(
+                HeaderCard("surface", "沉浸页", "book", "打开", launch = "surface"),
+                HeaderCard("both", "双动作", "book", "打开", actionId = "fallback", launch = "surface"),
+                HeaderCard("plain", "普通卡", "book", "查看"),
+            )
+        }
+        val json = requireNotNull(AndroidHostPluginInvoker(invoker).headerUiJson("demo", "second"))
+        val cards = Json.parseToJsonElement(json).jsonArray
+        assertEquals("surface", cards[0].jsonObject["launch"]?.jsonPrimitive?.content)
+        assertEquals("surface", cards[1].jsonObject["launch"]?.jsonPrimitive?.content)
+        assertEquals("fallback", cards[1].jsonObject["actionId"]?.jsonPrimitive?.content)
+        assertFalse(cards[2].jsonObject.containsKey("launch"))
+    }
 
     @Test
     fun `登录回调异常返回 FAILURE 而不是 SUCCESS`() {

@@ -14,6 +14,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <!-- 远程 Agent 长连接属于数据同步型前台服务 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- 系统级后台音频：Media3 前台服务必须以 mediaPlayback 类型声明 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.VIBRATE" />
@@ -145,10 +147,31 @@
                 android:value="显示 LifeBoard 状态卡片并维持后台采集进程" />
         </service>
 
+        <!-- 系统级后台音频：Media3 媒体会话前台服务，锁屏/通知栏/蓝牙可控制 -->
+        <service
+            android:name="com.lifeboard.app.media.MediaPlaybackService"
+            android:exported="true"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaSessionService" />
+            </intent-filter>
+        </service>
+
         <!-- 提醒闹钟触发 -->
         <receiver
             android:name="com.lifeboard.server.remind.RemindReceiver"
             android:exported="false" />
+
+        <!-- 任务编排到点触发：与提醒分开注册，便于单独排查 -->
+        <receiver
+            android:name="com.lifeboard.server.workflow.WorkflowReceiver"
+            android:exported="false" />
+
+        <!-- WorkManager 提升前台时使用；Android 14+ 必须声明具体类型 -->
+        <service
+            android:name="androidx.work.impl.foreground.SystemForegroundService"
+            android:foregroundServiceType="dataSync"
+            tools:node="merge" />
 
         <!-- 开机/更新后重排闹钟（澎湃OS 需「自启动」权限才会执行） -->
         <receiver
@@ -193,9 +216,8 @@
              不能加 signature 权限：发送方 system_server 是平台签名，会被挡掉。
              广播由 hook 侧用 setPackage 限定只投递给本应用，action 走隐式匹配，
              所以下面必须声明 intent-filter，否则接收器收不到。
-             Android 14 起 hook 侧用 BroadcastOptions 共享发送方身份，接收端只接受
-             UID 1000（system_server）的上报；更早版本拿不到发送方身份，仍可被伪造，
-             由通知监听通道兜底。必要时二期换 system_server 侧直接写 Provider。 -->
+             Android 14 起校验共享的发送方 UID；更早版本无法校验来源，接收端会拒绝，
+             由通知监听通道兜底，避免外部应用伪造通知并篡改采集数据。 -->
         <receiver
             android:name="com.lifeboard.server.notice.SystemNoticeReceiver"
             android:exported="true">

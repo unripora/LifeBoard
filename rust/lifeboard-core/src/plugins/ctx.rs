@@ -11,7 +11,15 @@
 //!
 //! 平台能力通过 [`CtxBackend`] 注入；未装配的能力如实报错，不伪造成功。
 
+use crate::plugins::dataset::{
+    DatasetGrantRequest, DatasetInfo, DatasetPublishRecord, DatasetPublishRequest,
+    DatasetPublishResult, DatasetQueryRequest, DatasetQueryResult, DatasetWriteMode,
+    DEFAULT_MAX_RECORD_BYTES, DEFAULT_MAX_RECORDS, MAX_PUBLISH_BYTES, MAX_PUBLISH_RECORDS,
+    MAX_QUERY_RECORDS,
+};
 use crate::plugins::metric::{self, MetricAgg, MetricBucket, MetricSample};
+use crate::plugins::package::{DatasetConsumption, DatasetDeclaration};
+use crate::platform::plugin::{PluginTaskRunRequest, PluginTaskStatus};
 use base64::Engine as _;
 use md5::Digest;
 use serde_json::{json, Value};
@@ -23,7 +31,7 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// 宿主实际注入给 JS 的 `ctx.*` 函数全集（与 Kotlin 端同一清单）。
-pub const CTX_FUNCTIONS: [&str; 65] = [
+pub const CTX_FUNCTIONS: [&str; 70] = [
     // CONTEXT：凭据 / 文件 / 历史指标 / 事件上报 / 通知 / 日志 / id
     "ctx.credentials.get",
     "ctx.credentials.set",
@@ -43,6 +51,9 @@ pub const CTX_FUNCTIONS: [&str; 65] = [
     "ctx.metricSeries",
     // 回补历史：宿主逐日采集并登记任务（进度、可取消）
     "ctx.backfill",
+    // 宿主驱动任务：插件声明任务，宿主按批调用 `taskStep`
+    "ctx.task.run",
+    "ctx.task.status",
     "ctx.log.d",
     "ctx.log.i",
     "ctx.log.w",
@@ -94,6 +105,10 @@ pub const CTX_FUNCTIONS: [&str; 65] = [
     // 推送
     "ctx.stream.emit",
     "ctx.session.emit",
+    // 数据集总线：provider 发布 / consumer 读取
+    "ctx.dataset.publish",
+    "ctx.dataset.query",
+    "ctx.dataset.info",
 ];
 
 /// 函数名 → 能力分组，报错时指出「大概是哪个桥接漏了」。
@@ -108,6 +123,10 @@ pub fn group_of(name: &str) -> &'static str {
         "SESSION"
     } else if name.starts_with("ctx.live.") {
         "LIVE"
+    } else if name.starts_with("ctx.dataset.") {
+        "DATASET"
+    } else if name.starts_with("ctx.task.") {
+        "TASK"
     } else if name.starts_with("ctx.crypto.") || name.starts_with("ctx.codec.") {
         "CRYPTO"
     } else {
@@ -236,6 +255,19 @@ pub trait CtxBackend {
         Err("当前宿主不支持回补任务".to_string())
     }
 
+    /// 启动宿主驱动的后台任务，返回任务 id。
+    ///
+    /// 未支持时返回 `Err`：插件据此回退到详情页进度环，避免出现
+    /// 「点了同步、任务环没动静、数据也没动」的假成功。
+    fn task_run(&self, _request: &PluginTaskRunRequest) -> Result<i64, String> {
+        Err("当前宿主不支持后台任务".to_string())
+    }
+
+    /// 读取任务状态；未登记返回 `None`。
+    fn task_status(&self, _id: i64) -> Option<PluginTaskStatus> {
+        None
+    }
+
     /// 同步的 `ctx.ws.*`（`send` / `sendBinary` / `close` / `state`）。
     ///
     /// 连接表由异步宿主持有；同步调用只在已建立的连接上操作，不阻塞等待握手。
@@ -246,6 +278,42 @@ pub trait CtxBackend {
     /// 同步的 `ctx.live.*`（`watch` / `pause` / `resume` / `close` / `state`）。
     fn live_call(&self, _name: &str, _args: &[Value]) -> Result<String, String> {
         Err("LIVE 未装配".to_string())
+    }
+
+    /// 当前账号实例 id；数据集写入归属与实例消歧都要用它。
+    fn instance_id(&self) -> String {
+        String::new()
+    }
+
+    /// 发布一批记录。未装配时返回明确错误，不伪造成功。
+    fn dataset_publish(&self, _request: &DatasetPublishRequest) -> Result<DatasetPublishResult, String> {
+        Err("数据集未装配".to_string())
+    }
+
+    /// 按游标增量读取；该数据集从未发布过返回 `Ok(None)`。
+    fn dataset_query(&self, _request: &DatasetQueryRequest) -> Result<Option<DatasetQueryResult>, String> {
+        Err("数据集未装配".to_string())
+    }
+
+    fn dataset_info(
+        &self,
+        _provider_plugin_id: &str,
+        _provider_instance_id: &str,
+        _dataset_key: &str,
+    ) -> Result<Option<DatasetInfo>, String> {
+        Err("数据集未装配".to_string())
+    }
+
+    /// 某 provider 的某数据集有哪些账号实例发布过，用于省略 `instanceId` 时消歧。
+    fn dataset_instances(&self, _provider_plugin_id: &str, _dataset_key: &str) -> Result<Vec<String>, String> {
+        Err("数据集未装配".to_string())
+    }
+
+    /// 读取授权判定：命中记录且**声明摘要仍一致**才算授权有效。
+    ///
+    /// 默认返回 `false`：授权体系未装配时一律拒绝，不提供「默认放行」的捷径。
+    fn dataset_granted(&self, _request: &DatasetGrantRequest) -> Result<bool, String> {
+        Ok(false)
     }
 }
 
@@ -328,6 +396,10 @@ pub struct CtxDispatcher {
     backend: Box<dyn CtxBackend>,
     async_host: Option<Box<dyn AsyncHost>>,
     async_queue: AsyncQueue,
+    /// provider 声明（manifest `datasets`）
+    datasets: Vec<DatasetDeclaration>,
+    /// consumer 声明（manifest `consumes`）
+    consumes: Vec<DatasetConsumption>,
     notify_times: Mutex<Vec<u64>>,
     notify_seq: Mutex<i32>,
     token_seq: Mutex<u64>,
@@ -340,10 +412,23 @@ impl CtxDispatcher {
             backend,
             async_host: None,
             async_queue: std::sync::Arc::new(AsyncQueueInner::new()),
+            datasets: Vec::new(),
+            consumes: Vec::new(),
             notify_times: Mutex::new(Vec::new()),
             notify_seq: Mutex::new(0),
             token_seq: Mutex::new(0),
         }
+    }
+
+    /// 注入 manifest 的数据集声明：发布按 `datasets` 校验，读取按 `consumes` 校验。
+    pub fn with_datasets(
+        mut self,
+        datasets: Vec<DatasetDeclaration>,
+        consumes: Vec<DatasetConsumption>,
+    ) -> Self {
+        self.datasets = datasets;
+        self.consumes = consumes;
+        self
     }
 
     pub fn with_async_host(mut self, host: Box<dyn AsyncHost>) -> Self {
@@ -406,6 +491,7 @@ impl CtxDispatcher {
             _ if name.starts_with("ctx.files.") => self.files(name, args),
             _ if name.starts_with("ctx.ws.") => self.backend.ws_call(name, args),
             _ if name.starts_with("ctx.live.") => self.backend.live_call(name, args),
+            _ if name.starts_with("ctx.dataset.") => self.dataset(name, args),
             _ if name.starts_with("ctx.crypto.") || name.starts_with("ctx.codec.") => {
                 self.crypto(name, args)
             }
@@ -424,6 +510,23 @@ impl CtxDispatcher {
                 let days = int_arg(args, 0, 30).clamp(1, i64::MAX) as u32;
                 let task_id = self.backend.backfill(days)?;
                 Ok(task_id.to_string())
+            }
+            "ctx.task.run" => self.task_run(args),
+            "ctx.task.status" => {
+                let id = args.first().and_then(Value::as_i64).ok_or("task.status 需要任务 id")?;
+                Ok(match self.backend.task_status(id) {
+                    Some(status) => json!({
+                        "id": status.id,
+                        "running": status.running,
+                        "done": status.done,
+                        "total": status.total,
+                        "message": status.message,
+                        "failed": status.failed,
+                        "cancelled": status.cancelled,
+                    })
+                    .to_string(),
+                    None => "null".to_string(),
+                })
             }
             "ctx.reportRawRecords" => self.report_raw_records(args),
             "ctx.reportMetricQueried" => {
@@ -481,6 +584,49 @@ impl CtxDispatcher {
             }
             other => Err(format!("unknown host function: {other}")),
         }
+    }
+
+    /// `ctx.task.run({ kind, title, total?, unit?, cursor?, budgetMs? })`
+    ///
+    /// 立即返回 `{ id }`，真正的执行由宿主在独立线程里按批推进。
+    fn task_run(&self, args: &[Value]) -> Result<String, String> {
+        let options = args
+            .first()
+            .and_then(Value::as_object)
+            .ok_or("task.run 需要选项对象")?;
+        let kind = options
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if kind.is_empty() {
+            return Err("task.run 需要 kind".to_string());
+        }
+        let title = options
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let budget_ms = options
+            .get("budgetMs")
+            .and_then(Value::as_u64)
+            .unwrap_or(DEFAULT_TASK_BUDGET_MS)
+            .clamp(500, 30_000) as u32;
+        let request = PluginTaskRunRequest {
+            kind: kind.clone(),
+            title: if title.is_empty() { kind } else { title },
+            total: options.get("total").and_then(Value::as_i64),
+            unit: options.get("unit").and_then(Value::as_str).map(str::to_string),
+            cursor: options
+                .get("cursor")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            budget_ms,
+        };
+        let id = self.backend.task_run(&request)?;
+        Ok(json!({ "id": id }).to_string())
     }
 
     fn files(&self, name: &str, args: &[Value]) -> Result<String, String> {
@@ -572,6 +718,369 @@ impl CtxDispatcher {
             "ctx.codec.utf8Decode" => Ok(quote(&String::from_utf8_lossy(&bytes()?))),
             other => Err(format!("unknown host function: {other}")),
         }
+    }
+
+    // ---------- 数据集总线 ----------
+
+    fn dataset(&self, name: &str, args: &[Value]) -> Result<String, String> {
+        match name {
+            "ctx.dataset.publish" => self.dataset_publish(args),
+            "ctx.dataset.query" => self.dataset_query(args),
+            "ctx.dataset.info" => self.dataset_info(args),
+            other => Err(format!("unknown host function: {other}")),
+        }
+    }
+
+    fn dataset_publish(&self, args: &[Value]) -> Result<String, String> {
+        let options = args
+            .first()
+            .and_then(Value::as_object)
+            .ok_or_else(|| dataset_fail("DATASET_INVALID_ARGUMENT", "publish 需要选项对象"))?;
+
+        let key = options.get("key").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        let declaration = self
+            .datasets
+            .iter()
+            .find(|item| item.key == key)
+            .ok_or_else(|| {
+                dataset_fail(
+                    "DATASET_NOT_DECLARED",
+                    &format!("未在 manifest.datasets 声明数据集 \"{key}\""),
+                )
+            })?;
+        let schema = options.get("schema").and_then(Value::as_i64).unwrap_or(0);
+        if schema != declaration.schema {
+            return Err(dataset_fail(
+                "DATASET_SCHEMA_MISMATCH",
+                &format!(
+                    "数据集 \"{key}\" 的 schema 是 {}，发布时传的是 {schema}",
+                    declaration.schema
+                ),
+            ));
+        }
+
+        let mode = match options
+            .get("mode")
+            .and_then(Value::as_str)
+            .unwrap_or("upsert")
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "" | "upsert" => DatasetWriteMode::Upsert,
+            "replace" => DatasetWriteMode::Replace,
+            _ => {
+                return Err(dataset_fail(
+                    "DATASET_INVALID_ARGUMENT",
+                    "publish.mode 只能是 upsert / replace",
+                ))
+            }
+        };
+
+        let records = options
+            .get("records")
+            .and_then(Value::as_array)
+            .ok_or_else(|| dataset_fail("DATASET_INVALID_ARGUMENT", "publish 需要 records 数组"))?;
+        if records.len() > MAX_PUBLISH_RECORDS {
+            return Err(dataset_fail(
+                "DATASET_BATCH_TOO_LARGE",
+                &format!(
+                    "单次发布最多 {MAX_PUBLISH_RECORDS} 条，本次 {} 条",
+                    records.len()
+                ),
+            ));
+        }
+
+        let mut list = Vec::with_capacity(records.len());
+        let mut total_bytes = 0usize;
+        for (index, item) in records.iter().enumerate() {
+            let object = item.as_object().ok_or_else(|| {
+                dataset_fail(
+                    "DATASET_INVALID_ARGUMENT",
+                    &format!("records[{index}] 必须是对象"),
+                )
+            })?;
+            let data = object.get("data").ok_or_else(|| {
+                dataset_fail(
+                    "DATASET_INVALID_ARGUMENT",
+                    &format!("records[{index}].data 缺失或不是 JSON 值"),
+                )
+            })?;
+            let payload = json_text(data);
+            total_bytes += payload.as_bytes().len();
+            list.push(DatasetPublishRecord {
+                id: object.get("id").and_then(Value::as_str).unwrap_or("").to_string(),
+                timestamp: object.get("at").and_then(Value::as_i64).unwrap_or(0),
+                payload,
+            });
+        }
+        if total_bytes > MAX_PUBLISH_BYTES {
+            return Err(dataset_fail(
+                "DATASET_BATCH_TOO_LARGE",
+                &format!("单次发布总大小 {total_bytes} 字节，超过 {MAX_PUBLISH_BYTES}"),
+            ));
+        }
+
+        let result = self.backend.dataset_publish(&DatasetPublishRequest {
+            provider_plugin_id: self.plugin_id.clone(),
+            provider_instance_id: self.backend.instance_id(),
+            dataset_key: key,
+            schema_version: schema,
+            mode,
+            cursor: options.get("cursor").and_then(Value::as_str).unwrap_or("").to_string(),
+            records: list,
+            max_records: declaration.max_records.unwrap_or(DEFAULT_MAX_RECORDS),
+            max_record_bytes: declaration
+                .max_record_bytes
+                .unwrap_or(DEFAULT_MAX_RECORD_BYTES),
+            retention_days: declaration.retention_days,
+        })?;
+
+        Ok(serde_json::json!({
+            "accepted": result.accepted,
+            "unchanged": result.unchanged,
+            "rejected": result.rejected,
+            "evicted": result.evicted,
+            "lastSeq": result.last_seq,
+            "updatedAt": result.updated_at,
+        })
+        .to_string())
+    }
+
+    fn dataset_query(&self, args: &[Value]) -> Result<String, String> {
+        let options = args
+            .first()
+            .and_then(Value::as_object)
+            .ok_or_else(|| dataset_fail("DATASET_INVALID_ARGUMENT", "query 需要选项对象"))?;
+
+        let provider = options.get("provider").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        let key = options.get("key").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        let schema = options.get("schema").and_then(Value::as_i64).unwrap_or(0);
+        if provider.is_empty() {
+            return Err(dataset_fail("DATASET_INVALID_ARGUMENT", "query 需要 provider"));
+        }
+        if key.is_empty() {
+            return Err(dataset_fail("DATASET_INVALID_ARGUMENT", "query 需要 key"));
+        }
+
+        self.require_declaration(&provider, &key, schema, "consumes 声明")?;
+
+        let requested = options
+            .get("instanceId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let instance = self
+            .resolve_dataset_instance(&provider, &key, &requested)?
+            .ok_or_else(|| {
+                dataset_fail(
+                    "DATASET_INSTANCE_AMBIGUOUS",
+                    &format!("{provider}/{key} 存在多个账号实例，请显式传 instanceId"),
+                )
+            })?;
+
+        if provider != self.plugin_id {
+            self.require_granted(&provider, &instance, &key, schema)?;
+        }
+
+        let after_seq = options.get("afterSeq").and_then(Value::as_i64).unwrap_or(0).max(0);
+        let limit = options
+            .get("limit")
+            .and_then(Value::as_i64)
+            .unwrap_or(DEFAULT_QUERY_LIMIT)
+            .clamp(1, MAX_QUERY_RECORDS);
+
+        let result = self
+            .backend
+            .dataset_query(&DatasetQueryRequest {
+                provider_plugin_id: provider.clone(),
+                provider_instance_id: instance.clone(),
+                dataset_key: key.clone(),
+                after_seq,
+                limit,
+            })?
+            .ok_or_else(|| {
+                dataset_fail("DATASET_NOT_FOUND", &format!("{provider}/{key} 尚未发布任何数据"))
+            })?;
+
+        Ok(serde_json::json!({
+            "records": result.records.iter().map(record_json).collect::<Vec<_>>(),
+            "nextSeq": result.next_seq,
+            "hasMore": result.has_more,
+            "hasGap": result.has_gap,
+            "earliestSeq": result.earliest_seq,
+            "lastSeq": result.last_seq,
+            "providerInstanceId": instance,
+            "updatedAt": result.updated_at,
+        })
+        .to_string())
+    }
+
+    fn dataset_info(&self, args: &[Value]) -> Result<String, String> {
+        let options = args
+            .first()
+            .and_then(Value::as_object)
+            .ok_or_else(|| dataset_fail("DATASET_INVALID_ARGUMENT", "info 需要选项对象"))?;
+
+        let provider = options.get("provider").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        let key = options.get("key").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        let schema = options.get("schema").and_then(Value::as_i64).unwrap_or(0);
+        if provider.is_empty() {
+            return Err(dataset_fail("DATASET_INVALID_ARGUMENT", "info 需要 provider"));
+        }
+        if key.is_empty() {
+            return Err(dataset_fail("DATASET_INVALID_ARGUMENT", "info 需要 key"));
+        }
+
+        self.require_declaration(&provider, &key, schema, "consumes 声明")?;
+        let display_name = if provider == self.plugin_id {
+            self.datasets
+                .iter()
+                .find(|item| item.key == key)
+                .and_then(|item| item.display_name.clone())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+
+        let requested = options
+            .get("instanceId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let instance = self
+            .resolve_dataset_instance(&provider, &key, &requested)?
+            .ok_or_else(|| {
+                dataset_fail(
+                    "DATASET_INSTANCE_AMBIGUOUS",
+                    &format!("{provider}/{key} 存在多个账号实例，请显式传 instanceId"),
+                )
+            })?;
+
+        if provider != self.plugin_id {
+            self.require_granted(&provider, &instance, &key, schema)?;
+        }
+
+        let info = self
+            .backend
+            .dataset_info(&provider, &instance, &key)?
+            .ok_or_else(|| {
+                dataset_fail("DATASET_NOT_FOUND", &format!("{provider}/{key} 尚未发布任何数据"))
+            })?;
+
+        Ok(serde_json::json!({
+            "displayName": display_name,
+            "recordCount": info.record_count,
+            "totalBytes": info.total_bytes,
+            "lastSeq": info.last_seq,
+            "earliestSeq": info.earliest_seq,
+            "updatedAt": info.updated_at,
+            "schema": info.schema_version,
+            "providerInstanceId": instance,
+        })
+        .to_string())
+    }
+
+    /// 校验声明：自己按 `datasets`，别人按 `consumes`。
+    fn require_declaration(
+        &self,
+        provider: &str,
+        key: &str,
+        schema: i64,
+        label: &str,
+    ) -> Result<(), String> {
+        if provider != self.plugin_id {
+            let consumption = self
+                .consumes
+                .iter()
+                .find(|item| item.provider == provider && item.key == key)
+                .ok_or_else(|| {
+                    dataset_fail(
+                        "DATASET_NOT_DECLARED",
+                        &format!("未在 manifest.consumes 声明 {provider}/{key}"),
+                    )
+                })?;
+            if schema != consumption.schema {
+                return Err(dataset_fail(
+                    "DATASET_SCHEMA_MISMATCH",
+                    &format!(
+                        "{label} {provider}/{key} 的 schema 是 {}，传的是 {schema}",
+                        consumption.schema
+                    ),
+                ));
+            }
+            return Ok(());
+        }
+        let declaration = self
+            .datasets
+            .iter()
+            .find(|item| item.key == key)
+            .ok_or_else(|| {
+                dataset_fail(
+                    "DATASET_NOT_DECLARED",
+                    &format!("未在 manifest.datasets 声明数据集 \"{key}\""),
+                )
+            })?;
+        if schema != declaration.schema {
+            return Err(dataset_fail(
+                "DATASET_SCHEMA_MISMATCH",
+                &format!(
+                    "数据集 \"{key}\" 的 schema 是 {}，传的是 {schema}",
+                    declaration.schema
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// 解析实例：自己用当前实例；别人省略时按「默认 → 唯一」消歧，多个则返回 `None`。
+    fn resolve_dataset_instance(
+        &self,
+        provider: &str,
+        key: &str,
+        requested: &str,
+    ) -> Result<Option<String>, String> {
+        if provider == self.plugin_id {
+            return Ok(Some(self.backend.instance_id()));
+        }
+        if !requested.is_empty() {
+            return Ok(Some(requested.to_string()));
+        }
+        let instances = self.backend.dataset_instances(provider, key)?;
+        if instances.is_empty() || instances.iter().any(|item| item.is_empty()) {
+            return Ok(Some(String::new()));
+        }
+        if instances.len() == 1 {
+            return Ok(Some(instances[0].clone()));
+        }
+        Ok(None)
+    }
+
+    fn require_granted(
+        &self,
+        provider: &str,
+        instance: &str,
+        key: &str,
+        schema: i64,
+    ) -> Result<(), String> {
+        let granted = self.backend.dataset_granted(&DatasetGrantRequest {
+            consumer_plugin_id: self.plugin_id.clone(),
+            provider_plugin_id: provider.to_string(),
+            provider_instance_id: instance.to_string(),
+            dataset_key: key.to_string(),
+            schema_version: schema,
+        });
+        if matches!(granted, Ok(true)) {
+            return Ok(());
+        }
+        // 把授权请求的关键字段拼进消息：宿主界面据此渲染「允许 xxx 读取 yyy」
+        let detail = format!("provider={provider} instance=\"{instance}\" key={key} schema={schema}");
+        Err(dataset_fail(
+            "DATASET_NOT_GRANTED",
+            &format!("读取 {provider}/{key} 需要用户授权（{detail}）"),
+        ))
     }
 
     fn metric_series(&self, args: &[Value]) -> Result<String, String> {
@@ -738,6 +1247,50 @@ fn quote(text: &str) -> String {
     Value::String(text.to_string()).to_string()
 }
 
+/// `query.limit` 缺省值，与 Kotlin `JsDatasetBridge` 一致。
+const DEFAULT_QUERY_LIMIT: i64 = 200;
+
+/// `ctx.task.run` 的单批时间预算缺省值（毫秒）。
+const DEFAULT_TASK_BUDGET_MS: u64 = 5_000;
+
+/// 数据集错误统一前缀：`DATASET_XXX: 可读原因`，插件按前缀分支。
+fn dataset_fail(code: &str, message: &str) -> String {
+    format!("{code}: {message}")
+}
+
+/// 一条已落库记录 → 响应对象；`data` 还原成 JSON 值，consumer 直接读字段。
+fn record_json(record: &crate::plugins::dataset::DatasetStoredRecord) -> Value {
+    json!({
+        "seq": record.seq,
+        "id": record.id,
+        "at": record.timestamp,
+        "data": serde_json::from_str::<Value>(&record.payload).unwrap_or(Value::Null),
+    })
+}
+
+/// `data` → 稳定 JSON 文本；整数统一成无小数点形态（`5.0` 与 `5` 视为同一内容），
+/// 否则 provider 每次重发都会分配新 `seq`。
+fn json_text(value: &Value) -> String {
+    match value {
+        Value::Number(number) => {
+            if let Some(int) = number.as_i64() {
+                int.to_string()
+            } else if let Some(uint) = number.as_u64() {
+                uint.to_string()
+            } else if let Some(float) = number.as_f64() {
+                if float.is_finite() && float == (float as i64) as f64 {
+                    (float as i64).to_string()
+                } else {
+                    number.to_string()
+                }
+            } else {
+                number.to_string()
+            }
+        }
+        other => other.to_string(),
+    }
+}
+
 fn bytes_json(bytes: &[u8]) -> String {
     Value::Array(bytes.iter().map(|value| json!(value)).collect()).to_string()
 }
@@ -746,11 +1299,29 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|value| format!("{value:02x}")).collect()
 }
 
+/// 原子写：先写同目录临时文件，再改名覆盖。
+///
+/// 插件把它当成「状态文件」使用（`sync-state.json` 之类），中途崩溃若留下
+/// 半截 JSON，下一次启动只能按「状态损坏」重置，等于丢单。`fs::rename` 在
+/// 同一挂载点上是原子替换（Windows 走 `MOVEFILE_REPLACE_EXISTING`），
+/// 读到的永远是完整旧值或完整新值。
 fn write_with_parents(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| format!("创建目录失败：{error}"))?;
     }
-    std::fs::write(path, bytes).map_err(|error| format!("写入文件失败：{error}"))
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "plugin-file".to_string());
+    let temp = path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
+    std::fs::write(&temp, bytes).map_err(|error| {
+        let _ = std::fs::remove_file(&temp);
+        format!("写入临时文件失败：{error}")
+    })?;
+    std::fs::rename(&temp, path).map_err(|error| {
+        let _ = std::fs::remove_file(&temp);
+        format!("替换文件失败：{error}")
+    })
 }
 
 fn now_millis() -> u64 {
@@ -824,6 +1395,25 @@ mod tests {
         fn collect_date(&self) -> String {
             "2026-11-29".to_string()
         }
+
+        fn task_run(&self, _request: &PluginTaskRunRequest) -> Result<i64, String> {
+            Ok(7)
+        }
+
+        fn task_status(&self, id: i64) -> Option<PluginTaskStatus> {
+            if id != 7 {
+                return None;
+            }
+            Some(PluginTaskStatus {
+                id: 7,
+                running: true,
+                done: 3,
+                total: Some(10),
+                message: Some("进行中".to_string()),
+                failed: false,
+                cancelled: false,
+            })
+        }
     }
 
     fn dispatcher() -> CtxDispatcher {
@@ -846,13 +1436,71 @@ mod tests {
 
     #[test]
     fn 函数清单与分组覆盖一致() {
-        assert_eq!(CTX_FUNCTIONS.len(), 65);
+        assert_eq!(CTX_FUNCTIONS.len(), 70);
         for name in CTX_FUNCTIONS {
             assert!(!group_of(name).is_empty(), "{name} 缺少分组");
         }
+        assert_eq!(group_of("ctx.dataset.publish"), "DATASET");
+        assert_eq!(group_of("ctx.task.run"), "TASK");
         assert!(is_async("ctx.http.get"));
         assert!(is_async("ctx.live.next"));
         assert!(!is_async("ctx.log.i"));
+        assert!(!is_async("ctx.dataset.query"));
+    }
+
+    #[test]
+    fn 数据集发布与读取先过声明校验() {
+        let dispatcher = dispatcher().with_datasets(
+            vec![DatasetDeclaration {
+                key: "bills".to_string(),
+                schema: 1,
+                display_name: Some("账单".to_string()),
+                retention_days: None,
+                max_records: None,
+                max_record_bytes: None,
+            }],
+            vec![],
+        );
+
+        // 未声明 key
+        let error = dispatcher
+            .invoke(
+                "ctx.dataset.publish",
+                &json!([{ "key": "other", "schema": 1, "records": [] }]).to_string(),
+            )
+            .unwrap()
+            .unwrap_err();
+        assert!(error.starts_with("DATASET_NOT_DECLARED"), "实际：{error}");
+
+        // schema 不匹配
+        let error = dispatcher
+            .invoke(
+                "ctx.dataset.publish",
+                &json!([{ "key": "bills", "schema": 2, "records": [] }]).to_string(),
+            )
+            .unwrap()
+            .unwrap_err();
+        assert!(error.starts_with("DATASET_SCHEMA_MISMATCH"), "实际：{error}");
+
+        // 声明通过但后端未装配：必须明确报错，不能伪造成功
+        let error = dispatcher
+            .invoke(
+                "ctx.dataset.publish",
+                &json!([{ "key": "bills", "schema": 1, "records": [] }]).to_string(),
+            )
+            .unwrap()
+            .unwrap_err();
+        assert!(error.contains("数据集未装配"), "实际：{error}");
+
+        // 读取他人数据集但未在 consumes 声明
+        let error = dispatcher
+            .invoke(
+                "ctx.dataset.query",
+                &json!([{ "provider": "com.other", "key": "bills", "schema": 1 }]).to_string(),
+            )
+            .unwrap()
+            .unwrap_err();
+        assert!(error.starts_with("DATASET_NOT_DECLARED"), "实际：{error}");
     }
 
     #[test]
@@ -904,6 +1552,46 @@ mod tests {
             .invoke("ctx.files.read", &json!(["../../etc/passwd"]).to_string())
             .unwrap();
         assert!(escaped.is_err());
+    }
+
+    #[test]
+    fn 任务启动与状态查询走注入后端() {
+        let dispatcher = dispatcher();
+        let started = sync_ok(
+            &dispatcher,
+            "ctx.task.run",
+            json!([{
+                "kind": "sync-bills",
+                "title": "同步账单",
+                "total": 10,
+                "unit": "条",
+                "budgetMs": 3000
+            }]),
+        );
+        assert_eq!(started, "{\"id\":7}");
+
+        let status = sync_ok(&dispatcher, "ctx.task.status", json!([7]));
+        assert!(status.contains("\"running\":true"), "{status}");
+        assert!(status.contains("\"done\":3"), "{status}");
+        assert!(status.contains("\"total\":10"), "{status}");
+        assert_eq!(sync_ok(&dispatcher, "ctx.task.status", json!([99])), "null");
+
+        let error = dispatcher
+            .invoke("ctx.task.run", &json!([{}]).to_string())
+            .unwrap()
+            .unwrap_err();
+        assert!(error.contains("kind"), "{error}");
+    }
+
+    #[test]
+    fn 文件写入原子替换且不残留临时文件() {
+        let dispatcher = dispatcher();
+        sync_ok(&dispatcher, "ctx.files.write", json!(["state.json", "{\"a\":1}"]));
+        sync_ok(&dispatcher, "ctx.files.write", json!(["state.json", "{\"a\":2}"]));
+        assert_eq!(sync_ok(&dispatcher, "ctx.files.read", json!(["state.json"])), "\"{\\\"a\\\":2}\"");
+
+        let listed = sync_ok(&dispatcher, "ctx.files.list", json!([]));
+        assert!(!listed.contains(".tmp"), "临时文件不应残留：{listed}");
     }
 
     #[test]

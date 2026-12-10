@@ -20,9 +20,8 @@ import kotlin.test.assertTrue
  *
  * ## 比什么
  *
- * - 表：22 张（v18 基线 17 张 + 后续迁移新增 5 张）
- * - 列：名字、声明类型、NOT NULL、主键序号——顺序也要一致
- * - 索引：18 个，名字与唯一性
+ * - 表：24 张（v18 基线 17 张 + 后续迁移新增 7 张）
+ * - 索引：21 个，名字与唯一性
  * - 外键：1 个，指向 dashboard_tab.tabId 且 ON DELETE CASCADE
  *
  * 基线来自 Room v18 的列定义，并叠加当前 SQLDelight migrations 创建的表和索引；
@@ -52,12 +51,14 @@ class SchemaMatchesRoomV18Test {
                 "app_log", "app_usage", "capture_rule", "custom_source", "daily_record",
                 "dashboard_card", "dashboard_tab", "metric", "metric_meta",
                 "notification_log",
-                "plugin_credential", "plugin_instance", "plugin_metric_query", "plugin_raw_record",
+                "plugin_credential", "plugin_credential_hint",
+                "plugin_dataset", "plugin_dataset_grant", "plugin_dataset_state",
+                "plugin_instance", "plugin_metric_query", "plugin_raw_record",
                 "raw_notification", "remote_profile", "remote_session_cache", "source_health", "streak",
-                "sync_tombstone", "sync_uid", "task",
+                "sync_tombstone", "sync_uid", "task", "workflow_job", "workflow_run",
             ),
             tables,
-            "表清单必须与 Room v18 基线及 SQLDelight migrations 18/19/20/21 一致",
+            "表清单必须与 Room v18 基线及 SQLDelight migrations 18/19/20/21/22/23 一致",
         )
     }
 
@@ -86,7 +87,9 @@ class SchemaMatchesRoomV18Test {
                 "index_metric_date",
                 "index_metric_meta_pluginId",
                 "index_notification_log_createdAt",
+                "index_plugin_credential_hint_pluginId",
                 "index_plugin_credential_pluginId",
+                "index_plugin_dataset_seq",
                 "index_plugin_instance_pluginId",
                 "index_plugin_metric_query_pluginId_date",
                 "index_plugin_raw_record_pluginId_date",
@@ -95,9 +98,11 @@ class SchemaMatchesRoomV18Test {
                 "index_raw_notification_postedAt",
                 "index_remote_session_cache_host",
                 "index_sync_uid_kind_uid",
+                "index_workflow_run_jobId",
+                "index_workflow_run_startedAt",
             ),
             actual,
-            "索引清单必须与 v18 schema 一致（含 metric_meta、remote_session_cache、sync_uid 与 plugin_instance 索引，共 18 个）",
+            "索引清单必须与 v18 schema 一致（含 metric_meta、remote_session_cache、sync_uid、plugin_instance、plugin_dataset 与 workflow_run 索引，共 22 个）",
         )
     }
 
@@ -158,6 +163,7 @@ class SchemaMatchesRoomV18Test {
                 "remote_profile.membershipId",
                 "remote_session_cache.title",
                 "streak.lastDate",
+                "workflow_run.finishedAt",
             ),
             nullable.sorted(),
             "可空列清单必须与当前 schema 一致",
@@ -262,7 +268,11 @@ private val EXPECTED_SCHEMA_COLUMNS: Map<String, List<String>> = mapOf(
     ),
     "plugin_credential" to listOf(
         "pluginId|TEXT|NN PK1", "slot|TEXT|NN PK3", "cipherText|TEXT|NN",
-        "updatedAt|INTEGER|NN", "instanceId|TEXT|NN PK2",
+        "updatedAt|INTEGER|NN", "instanceId|TEXT|NN PK2", "secret|INTEGER|NN",
+    ),
+    "plugin_credential_hint" to listOf(
+        "pluginId|TEXT|NN PK1", "instanceId|TEXT|NN PK2", "slot|TEXT|NN PK3",
+        "updatedAt|INTEGER|NN",
     ),
     "dashboard_tab" to listOf(
         "tabId|TEXT|NN PK1", "name|TEXT|NN", "order|INTEGER|NN", "isBuiltin|INTEGER|NN",
@@ -296,6 +306,23 @@ private val EXPECTED_SCHEMA_COLUMNS: Map<String, List<String>> = mapOf(
         "instanceId|TEXT|NN PK2", "pluginId|TEXT|NN PK1", "label|TEXT|NN",
         "createdAt|INTEGER|NN", "updatedAt|INTEGER|NN", "deletedAt|INTEGER|--",
     ),
+    // 22.sqm 新增：插件数据集总线。全部 NOT NULL，主键用组合键（不是自增 id + 唯一索引）
+    "plugin_dataset" to listOf(
+        "providerPluginId|TEXT|NN PK1", "providerInstanceId|TEXT|NN PK2",
+        "datasetKey|TEXT|NN PK3", "schemaVersion|INTEGER|NN", "seq|INTEGER|NN",
+        "recordId|TEXT|NN PK4", "timestamp|INTEGER|NN", "payload|TEXT|NN",
+        "bytes|INTEGER|NN", "createdAt|INTEGER|NN", "updatedAt|INTEGER|NN",
+    ),
+    "plugin_dataset_state" to listOf(
+        "providerPluginId|TEXT|NN PK1", "providerInstanceId|TEXT|NN PK2",
+        "datasetKey|TEXT|NN PK3", "schemaVersion|INTEGER|NN", "cursor|TEXT|NN",
+        "lastSeq|INTEGER|NN", "updatedAt|INTEGER|NN",
+    ),
+    "plugin_dataset_grant" to listOf(
+        "consumerPluginId|TEXT|NN PK1", "providerPluginId|TEXT|NN PK2",
+        "providerInstanceId|TEXT|NN PK3", "datasetKey|TEXT|NN PK4",
+        "schemaVersion|INTEGER|NN PK5", "declarationDigest|TEXT|NN", "grantedAt|INTEGER|NN",
+    ),
     // 18.sqm 新增。全部 NOT NULL：元数据缺任何一项都没法正确展示，
     // 允许为空只会把问题推迟到读取侧，变成又一处「查不到就猜」
     "metric_meta" to listOf(
@@ -309,5 +336,15 @@ private val EXPECTED_SCHEMA_COLUMNS: Map<String, List<String>> = mapOf(
     "remote_session_cache" to listOf(
         "sessionId|TEXT|NN PK1", "hostDeviceId|TEXT|NN", "title|TEXT|--", "updatedAt|INTEGER|NN",
         "running|INTEGER|NN", "blank|INTEGER|NN",
+    ),
+    // 23.sqm 新增：任务编排定义与运行记录
+    "workflow_job" to listOf(
+        "id|INTEGER|NN PK1", "name|TEXT|NN", "enabled|INTEGER|NN", "matchMode|TEXT|NN",
+        "triggersJson|TEXT|NN", "actionsJson|TEXT|NN", "remindLevel|INTEGER|NN",
+        "finishRemindLevel|INTEGER|NN", "satisfiedTriggers|TEXT|NN", "updatedAt|INTEGER|NN",
+    ),
+    "workflow_run" to listOf(
+        "id|INTEGER|NN PK1", "jobId|INTEGER|NN", "triggerKind|TEXT|NN", "startedAt|INTEGER|NN",
+        "finishedAt|INTEGER|--", "status|TEXT|NN", "message|TEXT|NN",
     ),
 )

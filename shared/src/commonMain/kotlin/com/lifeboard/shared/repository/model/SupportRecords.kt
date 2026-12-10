@@ -49,6 +49,14 @@ data class PluginCredentialRecord(
     val updatedAt: Long = 0L,
     /** 账号实例：同一插件不同账号各存各的，默认账号为空串 */
     val instanceId: String = "",
+    /**
+     * 是否为密文。
+     *
+     * `true`（默认）表示不允许跨设备同步：密文由本机密钥加密，搬到另一台设备
+     * 也解不开。`false` 用于 manifest 中 `secret: false` 的槽位（账号名、地址等），
+     * 以明文落库并参与多设备同步。默认取 `true` 是安全兜底。
+     */
+    val secret: Boolean = true,
 )
 
 /**

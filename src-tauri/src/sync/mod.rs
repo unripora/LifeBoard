@@ -9,6 +9,7 @@
 
 pub mod cloudflare;
 pub mod config;
+pub mod packages;
 pub mod service;
 
 pub use cloudflare::CloudflareTransport;

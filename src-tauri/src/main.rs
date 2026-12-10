@@ -3,6 +3,7 @@
 
 mod commands;
 mod core_host;
+mod media;
 mod platform;
 mod plugins;
 mod proxy_host;
@@ -131,6 +132,9 @@ fn main() {
                 log_error(&format!("setup: 托盘创建失败，关窗将直接退出：{error}"));
             }
             create_main_window(app);
+            // 系统媒体集成（Windows SMTC）：必须排在窗口创建之后才能拿到 HWND
+            #[cfg(windows)]
+            media::init(app.handle());
             let handle = app.handle().clone();
             // 同进程 Rust 核心：不启动任何子进程，直接本进程装配全部业务
             tauri::async_runtime::spawn(async move {

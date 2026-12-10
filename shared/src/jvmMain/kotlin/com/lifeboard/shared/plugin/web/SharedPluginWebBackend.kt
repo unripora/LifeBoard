@@ -8,6 +8,8 @@ import com.lifeboard.shared.platform.PluginWebFetchResult
 import com.lifeboard.shared.platform.PluginWebPage
 import com.lifeboard.shared.plugin.fs.PluginFileSystem
 import com.lifeboard.shared.plugin.js.JsPluginManifest
+import com.lifeboard.shared.plugin.js.JsSurfaceChrome
+import com.lifeboard.shared.plugin.js.JsSurfaceEffects
 import com.lifeboard.shared.proxy.ProxyFetchBackend
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -82,6 +84,8 @@ class SharedPluginWebBackend(
         // 否则核心登记快照时拿不到 digest，Android 侧永远无法授权注入。
         val manifest = manifestOf(summary.archiveName)
         val skinDigest = manifest?.surfaceSkin?.digest
+        val effectsJson = surfaceEffectsJson(manifest?.surfaceEffects)
+        val chromeJson = surfaceChromeJson(manifest?.surfaceChrome)
 
         if (isSurface && webPageHook != null) {
             // 宿主硬截止：冷启动、排队与钩子执行都算在内。超时只丢弃结果并回退，
@@ -98,6 +102,8 @@ class SharedPluginWebBackend(
                     external = external,
                     packageFingerprint = fingerprint,
                     skinDeclarationDigest = skinDigest,
+                    surfaceEffects = effectsJson,
+                    surfaceChrome = chromeJson,
                 )
             }
         }
@@ -110,6 +116,8 @@ class SharedPluginWebBackend(
                 external = manifest.webExternal,
                 packageFingerprint = fingerprint,
                 skinDeclarationDigest = skinDigest,
+                surfaceEffects = effectsJson,
+                surfaceChrome = chromeJson,
             )
         }
 
@@ -129,6 +137,8 @@ class SharedPluginWebBackend(
             entry = entry,
             html = html,
             packageFingerprint = fingerprint,
+            surfaceEffects = effectsJson,
+            surfaceChrome = chromeJson,
         )
     }
 
@@ -218,6 +228,30 @@ class SharedPluginWebBackend(
             ?.get(JsPluginManifest.MANIFEST_NAME)
             ?: return null
         return JsPluginManifest.parse(bytes.toString(Charsets.UTF_8))
+    }
+
+    /**
+     * 把已校验的 `surface.effects` 转成下发给前端的 JSON 文本。
+     *
+     * 值在 manifest 解析时已校验过（整数范围、`#RRGGBB`），这里只做拼装，
+     * 不走序列化库：字段少，且 `accent` 不可能含需要转义的字符。
+     */
+    private fun surfaceEffectsJson(effects: JsSurfaceEffects?): String? {
+        effects ?: return null
+        val parts = mutableListOf<String>()
+        effects.blur?.let { parts += "\"blur\":$it" }
+        effects.radius?.let { parts += "\"radius\":$it" }
+        effects.accent?.let { parts += "\"accent\":\"$it\"" }
+        return if (parts.isEmpty()) null else parts.joinToString(",", "{", "}")
+    }
+
+    /** 同 [surfaceEffectsJson]；取值来自固定集合，无需转义 */
+    private fun surfaceChromeJson(chrome: JsSurfaceChrome?): String? {
+        chrome ?: return null
+        val parts = mutableListOf<String>()
+        chrome.collapse?.let { parts += "\"collapse\":\"$it\"" }
+        chrome.close?.let { parts += "\"close\":\"$it\"" }
+        return if (parts.isEmpty()) null else parts.joinToString(",", "{", "}")
     }
 
     /**

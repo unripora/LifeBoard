@@ -263,7 +263,9 @@ fn open_impl(
     let mut services = AppServices::new(db.clone())
         .with_settings(settings.clone())
         .with_collection(collection)
-        .with_capture(Arc::new(UnavailableCapture));
+        .with_capture(Arc::new(UnavailableCapture))
+        // 任务编排的开始/结束提醒；桌面时间触发需要应用常驻运行
+        .with_notifier(Arc::new(DesktopNotifier));
 
     let mut registry = None;
     if assemble {
@@ -291,6 +293,12 @@ fn open_impl(
 
     let mut dispatcher = Dispatcher::new();
     register_all(&mut dispatcher, Some(&services));
+
+    // 桌面没有系统级任务计划：应用运行期间由本进程轮询到点。
+    // 应用未启动时错过的时间触发不补跑（与计划一致）。
+    if assemble {
+        spawn_workflow_ticker(lifeboard_core::services::workflow::WorkflowService::from_services(&services));
+    }
 
     let sync = assemble.then(|| {
         Arc::new(crate::sync::service::SyncContext {
@@ -359,6 +367,71 @@ impl FilePicker for UnavailableFilePicker {
     fn pick_file(&self) -> Option<String> {
         None
     }
+}
+
+/// 桌面系统通知：任务编排的开始/结束提醒走 `notify-rust`。
+struct DesktopNotifier;
+impl lifeboard_core::platform::Notifier for DesktopNotifier {
+    fn notify(&self, title: &str, body: &str, important: bool) -> Result<(), String> {
+        let urgency = if important {
+            notify_rust::Urgency::Critical
+        } else {
+            notify_rust::Urgency::Normal
+        };
+        notify_rust::Notification::new()
+            .summary(title)
+            .body(body)
+            .urgency(urgency)
+            .show()
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+}
+
+/// 桌面时间触发：每 15 秒检查一次已登记的下一次到点。
+///
+/// 应用运行期间才有效；关闭应用后错过的时间点不补跑。
+fn spawn_workflow_ticker(service: lifeboard_core::services::workflow::WorkflowService) {
+    use std::collections::HashMap;
+    use std::time::Duration;
+
+    std::thread::spawn(move || {
+        let mut tracking: HashMap<(i64, i64), i64> = HashMap::new();
+        refresh_workflow_alarms(&service, &mut tracking);
+        loop {
+            std::thread::sleep(Duration::from_secs(15));
+            let now = chrono::Utc::now().timestamp_millis();
+            let due: Vec<((i64, i64), i64)> = tracking
+                .iter()
+                .filter(|(_, at)| **at <= now)
+                .map(|(key, at)| (*key, *at))
+                .collect();
+            for ((job_id, trigger_id), at) in due {
+                let _ = service.trigger(job_id, trigger_id, Some(at));
+            }
+            refresh_workflow_alarms(&service, &mut tracking);
+        }
+    });
+}
+
+fn refresh_workflow_alarms(
+    service: &lifeboard_core::services::workflow::WorkflowService,
+    tracking: &mut std::collections::HashMap<(i64, i64), i64>,
+) {
+    let schedule = service.schedule();
+    let Some(alarms) = schedule.get("alarms").and_then(|value| value.as_array()) else {
+        return;
+    };
+    let mut next = std::collections::HashMap::new();
+    for alarm in alarms {
+        let job_id = alarm.get("jobId").and_then(|value| value.as_i64());
+        let trigger_id = alarm.get("triggerId").and_then(|value| value.as_i64());
+        let at = alarm.get("atMillis").and_then(|value| value.as_i64());
+        if let (Some(job_id), Some(trigger_id), Some(at)) = (job_id, trigger_id, at) {
+            next.insert((job_id, trigger_id), at);
+        }
+    }
+    *tracking = next;
 }
 
 #[cfg(test)]

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { bridge } from '../../bridge'
 import type { PluginProxyAuditEntryDto, PluginProxyStatusDto } from '../../bridge/types'
 import { Card } from '../Card'
+import { HintTip } from './HintTip'
 import { SubPage } from './SubPage'
 
 /**
@@ -95,11 +96,10 @@ export function ProxyPanel({ onBack }: { onBack: () => void }) {
   return (
     <SubPage title="插件网络代理" onBack={onBack}>
       <Card>
-        <div className="lb-settings-title">本地代理端口</div>
-        <p className="lb-hint">
-          插件网页可以直接请求这个端口，由宿主按插件白名单转发。默认只允许本机访问；
-          改绑局域网会放大暴露面，需要二次确认。
-        </p>
+        <div className="lb-settings-block-head">
+          <div className="lb-section-heading">本地代理端口</div>
+          <HintTip text="插件网页可以直接请求这个端口，由宿主按插件白名单转发。默认只允许本机访问；改绑局域网会放大暴露面，需要二次确认。" />
+        </div>
 
         <div className="lb-settings-switchrow">
           <span>启用代理端口</span>
@@ -138,7 +138,12 @@ export function ProxyPanel({ onBack }: { onBack: () => void }) {
       </Card>
 
       <Card>
-        <div className="lb-settings-title">绑定范围</div>
+        <div className="lb-settings-block-head">
+          <div className="lb-section-heading">绑定范围</div>
+          {!status.remote && (
+            <HintTip text="只有本机进程能连到这个端口，插件直连也不需要额外开放防火墙。" />
+          )}
+        </div>
         <div className="lb-proxy-chips">
           <button
             className={'lb-btn' + (status.host === '127.0.0.1' ? ' lb-btn-primary' : '')}
@@ -163,12 +168,10 @@ export function ProxyPanel({ onBack }: { onBack: () => void }) {
             局域网 0.0.0.0
           </button>
         </div>
-        {status.remote ? (
+        {status.remote && (
           <p className="lb-hint lb-proxy-warn">
             已对局域网开放。请确认已配置令牌，必要时填写来源 IP 白名单。
           </p>
-        ) : (
-          <p className="lb-hint">只有本机进程能连到这个端口，插件直连也不需要额外开放防火墙。</p>
         )}
 
         <label className="lb-field lb-mt-3">
@@ -201,10 +204,10 @@ export function ProxyPanel({ onBack }: { onBack: () => void }) {
 
         {status.remote && (
           <>
-            <div className="lb-settings-title lb-mt-3">
-              来源 IP 白名单（可留空）
+            <div className="lb-settings-block-head lb-mt-3">
+              <div className="lb-section-heading">来源 IP 白名单（可留空）</div>
+              <HintTip text="一行一个 IP，例如 192.168.1.20。留空表示不限制来源，只靠令牌鉴权。" />
             </div>
-            <p className="lb-hint">一行一个 IP，例如 192.168.1.20。留空表示不限制来源，只靠令牌鉴权。</p>
             <label className="lb-field">
               <textarea
                 rows={3}
@@ -235,8 +238,10 @@ export function ProxyPanel({ onBack }: { onBack: () => void }) {
       </Card>
 
       <Card>
-        <div className="lb-settings-title">最近请求</div>
-        <p className="lb-hint">只记录经过代理端口的请求，保留最近 500 条，退出应用后清空。</p>
+        <div className="lb-settings-block-head">
+          <div className="lb-section-heading">最近请求</div>
+          <HintTip text="只记录经过代理端口的请求，保留最近 500 条，退出应用后清空。" />
+        </div>
         <div className="lb-proxy-actions">
           <button className="lb-btn lb-btn-ghost" onClick={() => void refresh()} disabled={busy}>
             刷新

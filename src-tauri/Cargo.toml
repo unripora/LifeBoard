@@ -37,6 +37,12 @@ sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"
+windows = { version = "0.62", features = [
+    "Foundation",
+    "Media",
+    "Win32_Foundation",
+    "Win32_System_WinRT",
+] }
 windows-core = "0.62"
 # 读取/写入 java.util.prefs 同款注册表节点（设置与插件信任），也用于读系统代理
 winreg = "0.56"

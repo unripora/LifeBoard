@@ -98,6 +98,12 @@ internal object JsPluginLoader {
                 barcodeProvider = { continuous ->
                     com.lifeboard.app.BarcodeScannerRegistry.scan(continuous)
                 },
+                // 数据集总线：provider 发布 / consumer 读取，落宿主库
+                datasetStore = com.lifeboard.server.db.DatabaseProviders.datasetStore(app),
+                datasetGrantStore = com.lifeboard.server.db.DatabaseProviders
+                    .datasetGrantStore(app),
+                // 宿主驱动任务：Kotlin 负责驱动 taskStep，任务表写进 Rust background
+                taskBridge = AndroidPluginTaskBridge,
             ).apply {
                 // 运行时生命周期开关：**默认关闭**，与改造前行为一致。
                 // 开启需要专项测试与真机验证通过（见任务 P_plan 的 B7/9.2）。
@@ -187,6 +193,12 @@ internal object JsPluginLoader {
             .forEach { it.trusted = false }
         loaded[app] = plugins
         registerProviders()
+    }
+
+    /** 账号变化只重建采集入口，保留当前插件运行时与登录中的临时状态。 */
+    @Synchronized
+    fun refreshProviders(context: Context) {
+        if (loaded.containsKey(context.applicationContext)) registerProviders()
     }
 
     private fun registerProviders() {

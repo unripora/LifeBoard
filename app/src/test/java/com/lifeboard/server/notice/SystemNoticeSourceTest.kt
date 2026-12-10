@@ -32,8 +32,11 @@ class SystemNoticeSourceTest {
     }
 
     @Test
-    fun `旧系统没有身份信息，保持既有放行口径`() {
-        assertTrue(SystemNoticeSource.isTrustedReport(null, 33))
-        assertTrue(SystemNoticeSource.isTrustedReport(SystemNoticeSource.UNKNOWN_UID, 29))
+    fun `任何系统版本均拒绝无法确认身份的来源`() {
+        assertFalse(SystemNoticeSource.isTrustedReport(1000, 33))
+        assertFalse(SystemNoticeSource.isTrustedReport(null, 33))
+        assertFalse(SystemNoticeSource.isTrustedReport(SystemNoticeSource.UNKNOWN_UID, 29))
+        assertFalse(SystemNoticeSource.isTrustedReport(null, 34))
+        assertFalse(SystemNoticeSource.isTrustedReport(SystemNoticeSource.UNKNOWN_UID, 36))
     }
 }

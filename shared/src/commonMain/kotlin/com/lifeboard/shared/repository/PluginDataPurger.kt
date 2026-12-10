@@ -29,6 +29,10 @@ class PluginDataPurger(
     private val metricStore: MetricStore,
     private val clearCredentials: suspend (pluginId: String) -> Unit,
     private val deleteDataDir: (pluginId: String) -> Unit,
+    /** 数据集总线存储；为 null 时跳过数据集清理（历史调用点可继续不传） */
+    private val datasetStore: DatasetStore? = null,
+    /** 数据集授权存储；为 null 时跳过授权清理 */
+    private val datasetGrantStore: DatasetGrantStore? = null,
 ) {
 
     @Suppress("UNUSED_PARAMETER")
@@ -42,6 +46,12 @@ class PluginDataPurger(
         step("删除指标元数据") { metricStore.deleteMetricMetaByPlugin(pluginId) }
         step("删除原始条目") { pluginStore.deleteRawRecordsByPlugin(pluginId) }
         step("删除查询痕迹") { pluginStore.deleteMetricQueriesByPlugin(pluginId) }
+
+        // 数据集总线：作为 provider 的数据与游标、作为 provider 被授予的读取权、
+        // 作为 consumer 获得的读取权，三处都要清，否则会出现孤儿数据或指向已卸插件的授权
+        step("删除数据集记录") { datasetStore?.deleteByProvider(pluginId) }
+        step("删除数据集授权（作为提供方）") { datasetGrantStore?.deleteByProvider(pluginId) }
+        step("删除数据集授权（作为使用方）") { datasetGrantStore?.deleteByConsumer(pluginId) }
     }
 
     /**
@@ -57,6 +67,13 @@ class PluginDataPurger(
         step("删除实例健康度") { metricStore.deleteSourceHealthByPluginInstance(pluginId, instanceId) }
         step("删除实例原始条目") { pluginStore.deleteRawRecordsByInstance(pluginId, instanceId) }
         step("删除实例查询痕迹") { pluginStore.deleteMetricQueriesByInstance(pluginId, instanceId) }
+
+        // provider 侧按实例可精确清理；consumer 授权记录不带账号维度（授权属于插件本身），
+        // 删一个账号不应连带撤销其他账号的读取权，因此这里不动 consumer grants
+        step("删除实例数据集记录") { datasetStore?.deleteByProviderInstance(pluginId, instanceId) }
+        step("删除实例数据集授权（作为提供方）") {
+            datasetGrantStore?.deleteByProviderInstance(pluginId, instanceId)
+        }
     }
 
     private inline fun step(what: String, block: () -> Unit) {
