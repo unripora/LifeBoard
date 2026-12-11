@@ -376,6 +376,8 @@ pub fn parse_login_result(text: &str) -> LoginResult {
 #[serde(rename_all = "camelCase")]
 struct ActionJson {
     #[serde(default)]
+    kind: String,
+    #[serde(default)]
     done: bool,
     #[serde(default)]
     message: Option<String>,
@@ -383,9 +385,11 @@ struct ActionJson {
 
 pub fn parse_action_result(text: &str) -> ActionResult {
     let Ok(raw) = serde_json::from_str::<ActionJson>(text) else {
-        return ActionResult::ShowMessage("动作结果无法解析".to_string());
+        return ActionResult::Failed("动作结果无法解析".to_string());
     };
-    if raw.done {
+    if raw.kind == "failed" {
+        ActionResult::Failed(raw.message.unwrap_or_else(|| "动作执行失败".to_string()))
+    } else if raw.done {
         ActionResult::Done
     } else {
         ActionResult::ShowMessage(raw.message.unwrap_or_default())
@@ -669,6 +673,11 @@ mod tests {
             parse_action_result(r#"{"done":false,"message":"请稍后"}"#),
             ActionResult::ShowMessage(ref text) if text == "请稍后"
         ));
+        assert!(matches!(
+            parse_action_result(r#"{"kind":"failed","done":false,"message":"脚本失败"}"#),
+            ActionResult::Failed(ref text) if text == "脚本失败"
+        ));
+        assert!(matches!(parse_action_result("not json"), ActionResult::Failed(_)));
     }
 
     #[test]

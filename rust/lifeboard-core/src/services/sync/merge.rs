@@ -35,10 +35,15 @@ pub fn merge_snapshots(
     local: &SyncSnapshot,
     remotes: &[SyncSnapshot],
 ) -> Result<(SyncSnapshot, MergeStats), SyncError> {
+    let mut base = base.clone();
     let mut merged = local.clone();
+    super::workflow_refs::make_portable(&mut base.tables.workflow_job);
+    super::workflow_refs::make_portable(&mut merged.tables.workflow_job);
     let mut stats = MergeStats::default();
     for remote in remotes {
-        merge_into(&mut merged, base, remote, &mut stats);
+        let mut remote = remote.clone();
+        super::workflow_refs::make_portable(&mut remote.tables.workflow_job);
+        merge_into(&mut merged, &base, &remote, &mut stats);
     }
     filter_tombstones(&mut merged, &mut stats);
     prune_tombstones(&mut merged);
@@ -176,36 +181,8 @@ fn merge_into(out: &mut SyncSnapshot, base: &SyncSnapshot, remote: &SyncSnapshot
         false,
         stats,
     );
-    out.tables.plugin_raw_record = merge_rows(
-        &out.tables.plugin_raw_record,
-        &base.tables.plugin_raw_record,
-        &remote.tables.plugin_raw_record,
-        "plugin_raw_record",
-        key_plugin_raw,
-        "timestamp",
-        false,
-        stats,
-    );
-    out.tables.plugin_metric_query = merge_rows(
-        &out.tables.plugin_metric_query,
-        &base.tables.plugin_metric_query,
-        &remote.tables.plugin_metric_query,
-        "plugin_metric_query",
-        key_plugin_raw,
-        "date",
-        false,
-        stats,
-    );
-    out.tables.plugin_dataset = merge_rows(
-        &out.tables.plugin_dataset,
-        &base.tables.plugin_dataset,
-        &remote.tables.plugin_dataset,
-        "plugin_dataset",
-        key_plugin_dataset,
-        "updatedAt",
-        false,
-        stats,
-    );
+    super::raw_records::merge(&mut out.tables, &base.tables, &remote.tables, stats);
+    super::dataset_mirrors::merge(&mut out.tables, &base.tables, &remote.tables, stats);
     out.settings = merge_settings(&base.settings, &out.settings, &remote.settings, stats);
 }
 
@@ -499,24 +476,4 @@ fn key_plugin_credential(row: &Value) -> Option<String> {
     let instance = row.get("instanceId").and_then(Value::as_str).unwrap_or("");
     let slot = row.get("slot")?.as_str()?;
     Some(format!("{plugin}|{instance}|{slot}"))
-}
-
-/// 原始条目与查询痕迹共用业务键 `(pluginId, instanceId, date, metricKey)`。
-fn key_plugin_raw(row: &Value) -> Option<String> {
-    let plugin = row.get("pluginId")?.as_str()?;
-    let instance = row.get("instanceId").and_then(Value::as_str).unwrap_or("");
-    let date = row.get("date")?.as_str()?;
-    let metric = row.get("metricKey")?.as_str()?;
-    Some(format!("{plugin}|{instance}|{date}|{metric}"))
-}
-
-fn key_plugin_dataset(row: &Value) -> Option<String> {
-    let provider = row.get("providerPluginId")?.as_str()?;
-    let instance = row
-        .get("providerInstanceId")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let key = row.get("datasetKey")?.as_str()?;
-    let record = row.get("recordId")?.as_str()?;
-    Some(format!("{provider}|{instance}|{key}|{record}"))
 }

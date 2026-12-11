@@ -211,7 +211,7 @@ class AndroidHostPluginInvoker(
         value: String?,
     ): String =
         guarded("action", ::actionFailureJson) {
-            actionToJson(invoker.onAction(pluginId, actionId, value, instanceId))
+            actionToJson(invoker.onActionChecked(pluginId, actionId, value, instanceId))
         }
 
     /**
@@ -394,8 +394,9 @@ private fun success(block: suspend () -> Unit): Boolean =
         true
     }
 
-/** 动作回调失败：按「提示一句」回给核心，前端能看到原因 */
+/** 动作回调失败：显式失败种类供核心中止任务链，普通提示不带此字段。 */
 private fun actionFailureJson(reason: String): String = buildJsonObject {
+    put("kind", "failed")
     put("done", false)
     put("message", reason)
 }.toString()

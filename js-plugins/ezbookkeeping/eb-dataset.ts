@@ -18,8 +18,8 @@ export const DATASET_SCHEMA = 1;
 
 /** 单页读取条数 */
 const QUERY_LIMIT = 200;
-/** 全量扫描数据集的上限：50 页 × 200 条 = 1 万条 */
-const SCAN_MAX_PAGES = 50;
+/** 与 provider 的 maxRecords（2 万条）对齐，覆盖完整数据集。 */
+const SCAN_MAX_PAGES = 100;
 
 /** 未授权读取数据集：文案要能指导用户去设置页授权 */
 export class DatasetNotGrantedError extends Error {}

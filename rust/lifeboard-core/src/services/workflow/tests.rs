@@ -74,7 +74,9 @@ impl PluginInvoker for FakeInvoker {
         let call = format!("action:{}:{}", scope.plugin_id, action_id);
         self.calls.lock().unwrap().push(call.clone());
         if self.should_fail(&call) {
-            ActionResult::ShowMessage("动作失败".to_string())
+            ActionResult::Failed("动作失败".to_string())
+        } else if action_id == "message" {
+            ActionResult::ShowMessage("操作提示".to_string())
         } else {
             ActionResult::Done
         }
@@ -246,6 +248,31 @@ fn 串行执行遇到失败立即停止() {
     drop(service);
     drop(db);
     let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn 动作调用失败中断后续执行而合法提示继续() {
+    for failed in [true, false] {
+        let (db, path) = temp_db();
+        let invoker = FakeInvoker::new();
+        if failed { invoker.fail_on("action:p1:message"); }
+        let clock = Arc::new(AtomicI64::new(at("2026-12-09")));
+        let service = service(db.clone(), invoker.clone(), clock);
+        let job = WorkflowJob {
+            name: "动作结果".to_string(),
+            triggers: vec![time_trigger(480, REPEAT_DAILY)],
+            actions: vec![action("p1", "message"), collect_action("p2")],
+            ..WorkflowJob::default()
+        };
+        let id = service.save(job)["jobId"].as_i64().unwrap();
+        let result = service.run(id);
+        assert_eq!(result["ok"], !failed);
+        assert_eq!(invoker.calls().len(), if failed { 1 } else { 2 });
+        assert_eq!(service.page()["runs"][0]["status"], if failed { STATUS_FAILED } else { STATUS_SUCCESS });
+        drop(service);
+        drop(db);
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 #[test]

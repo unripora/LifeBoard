@@ -224,6 +224,7 @@ interface DatasetStore {
      * 清空某 provider 的某个数据集（全部账号实例），返回删除的记录数。
      *
      * 只动这一份数据：其他插件、同插件其他数据集都不受影响。
+     * 保留各实例的 lastSeq，重新发布时继续递增，保证消费方旧游标仍可续读。
      */
     suspend fun clear(providerPluginId: String, datasetKey: String): Int
 

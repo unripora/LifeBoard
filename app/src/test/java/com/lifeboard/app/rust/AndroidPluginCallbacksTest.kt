@@ -71,6 +71,28 @@ class AndroidPluginCallbacksTest {
     }
 
     @Test
+    fun `动作抛异常经过调用入口返回明确失败种类`() {
+        val result = Json.parseToJsonElement(AndroidHostPluginInvoker(ThrowingInvoker)
+            .actionJson("demo", "", "refresh", null)).jsonObject
+        assertEquals("failed", result["kind"]?.jsonPrimitive?.content)
+        assertEquals("action failed", result["message"]?.jsonPrimitive?.content)
+        assertFalse(result["done"]?.jsonPrimitive?.boolean ?: true)
+    }
+
+    @Test
+    fun `严格入口成功提示不能被当成执行失败`() {
+        val invoker = object : PluginInvoker by ThrowingInvoker {
+            override suspend fun onActionChecked(
+                pluginId: String, actionId: String, value: String?, instanceId: String,
+            ): ActionResult = ActionResult.ShowMessage("请稍后")
+        }
+        val result = Json.parseToJsonElement(AndroidHostPluginInvoker(invoker)
+            .actionJson("demo", "", "refresh", null)).jsonObject
+        assertFalse(result.containsKey("kind"))
+        assertEquals("请稍后", result["message"]?.jsonPrimitive?.content)
+    }
+
+    @Test
     fun `网页回调异常返回 ok false`() {
         val json = AndroidHostPluginWeb(ThrowingWeb).fetchJson(
             pluginId = "demo",

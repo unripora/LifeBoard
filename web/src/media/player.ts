@@ -211,6 +211,8 @@ function applyNativeState(raw: unknown): void {
   const value = (raw ?? {}) as Record<string, unknown>
   const state = useMedia.getState()
   if (!state.pluginId) return
+  // 新宿主会回传会话号；旧宿主没有此字段时继续兼容原状态协议。
+  if ('sessionId' in value && value.sessionId !== state.sessionId) return
   const status = typeof value.status === 'string' ? (value.status as MediaStatus) : 'idle'
   if (status === 'idle') {
     useMedia.setState({ ...EMPTY })
@@ -433,10 +435,11 @@ async function start(
   pendingStart = requestTicket
   const allow = await allowlistOf(pluginId)
   if (pendingStart !== requestTicket) fail('MEDIA_NO_SESSION', '本次播放已取消')
-  pendingStart = null
   checkUrl(request.url, allow)
 
   const native = await nativeAvailable()
+  if (pendingStart !== requestTicket) fail('MEDIA_NO_SESSION', '本次播放已取消')
+  pendingStart = null
   const session = ++activeSession
   const sessionId = `m${session.toString(36)}${Date.now().toString(36)}`
 
@@ -466,6 +469,7 @@ async function start(
       await bridge.call('media.native.play', {
         // 原生侧要按插件白名单再复核一次地址，缺 pluginId 会被拒绝
         pluginId,
+        sessionId,
         url: request.url,
         title: request.title,
         artist: request.artist,
@@ -564,12 +568,15 @@ export async function resume(pluginId: string): Promise<void> {
     if (nativeSupported === true) {
       const snap = suspended.get(pluginId)
       if (!snap || snap.pausedBy === 'user') {
+        const session = activeSession
         try {
           await bridge.call('media.native.resume', undefined)
+          if (session !== activeSession) return
           suspended.delete(pluginId)
           useMedia.setState({ status: 'playing', pausedBy: null })
           return
         } catch {
+          if (session !== activeSession) return
           // 原生会话已不可用（服务被回收），按快照重新加载
         }
       }

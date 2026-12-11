@@ -119,6 +119,14 @@ interface PluginInvoker {
         instanceId: String = "",
     ): ActionResult
 
+    /** 自动化执行入口：失败抛出给宿主回调，合法 ShowMessage 仍是成功结果。 */
+    suspend fun onActionChecked(
+        pluginId: String,
+        actionId: String,
+        value: String? = null,
+        instanceId: String = "",
+    ): ActionResult = onAction(pluginId, actionId, value, instanceId)
+
     /**
      * 插件在调用过程中推送的文本增量。
      *

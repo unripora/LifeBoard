@@ -28,13 +28,17 @@ pub const MAX_PACKAGE_BYTES: u64 = 2 * 1024 * 1024;
 
 /// 一台设备对某个插件包的声明。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PackageEntry {
+    #[serde(alias = "plugin_id")]
     pub plugin_id: String,
+    #[serde(alias = "version_code")]
     pub version_code: i64,
     /// 包内容 SHA-256（大写十六进制），与 manifest 的 `declaredHash` 同口径
+    #[serde(alias = "content_hash")]
     pub content_hash: String,
     pub size: u64,
-    #[serde(default)]
+    #[serde(default, alias = "updated_at")]
     pub updated_at: i64,
 }
 
@@ -199,6 +203,21 @@ mod tests {
         let downloads = choose_downloads(&merged, &local);
         assert_eq!(downloads.len(), 1);
         assert_eq!(downloads[0].plugin_id, "b");
+    }
+
+    #[test]
+    fn 包清单与_android_camel_case互通并兼容旧snake_case() {
+        let android = br#"{"packages":[{"pluginId":"com.p","versionCode":3,"contentHash":"ABC","size":12,"updatedAt":100}]}"#;
+        let legacy = br#"{"packages":[{"plugin_id":"com.p","version_code":3,"content_hash":"ABC","size":12,"updated_at":100}]}"#;
+        let parsed = decode_index(android);
+        assert_eq!(parsed.packages.len(), 1);
+        assert_eq!(parsed.packages, decode_index(legacy).packages);
+        let encoded: serde_json::Value = serde_json::from_slice(&encode_index(&parsed.packages).unwrap()).unwrap();
+        assert_eq!(encoded["packages"][0]["pluginId"], "com.p");
+        assert_eq!(encoded["packages"][0]["versionCode"], 3);
+        assert_eq!(encoded["packages"][0]["contentHash"], "ABC");
+        assert_eq!(encoded["packages"][0]["updatedAt"], 100);
+        assert!(encoded["packages"][0].get("plugin_id").is_none());
     }
 
     #[test]

@@ -217,6 +217,7 @@ fn action_json(result: ActionResult) -> Value {
     match result {
         ActionResult::Done => json!({ "ok": true, "message": Value::Null }),
         ActionResult::ShowMessage(message) => json!({ "ok": true, "message": message }),
+        ActionResult::Failed(message) => json!({ "ok": false, "message": message }),
     }
 }
 
@@ -467,6 +468,16 @@ mod tests {
         assert_eq!(page["external"], "http://127.0.0.1:4100/");
         assert_eq!(page["origin"], "http://127.0.0.1:4100");
         assert!(page["resolutionId"].as_str().is_some(), "配置地址也要登记快照");
+    }
+
+    #[test]
+    fn 动作执行错误返回失败而普通提示仍成功() {
+        let failed = action_json(ActionResult::Failed("script failed".to_string()));
+        assert_eq!(failed["ok"], false);
+        assert_eq!(failed["message"], "script failed");
+        let message = action_json(ActionResult::ShowMessage("提示".to_string()));
+        assert_eq!(message["ok"], true);
+        assert_eq!(message["message"], "提示");
     }
 
     #[test]

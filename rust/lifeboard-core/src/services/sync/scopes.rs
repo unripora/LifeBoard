@@ -88,6 +88,37 @@ impl SyncScopes {
 /// 设置键：`sync.scopes`。
 pub const KEY: &str = "sync.scopes";
 
+/// 缺少范围只表示本机忽略，不得把其他设备的范围外行落地或恢复。
+pub(super) fn strip(snapshot: &mut super::SyncSnapshot, scopes: SyncScopes) {
+    if !scopes.core {
+        let tables = &mut snapshot.tables;
+        tables.task.clear();
+        tables.capture_rule.clear();
+        tables.custom_source.clear();
+        tables.daily_record.clear();
+        tables.metric.clear();
+        tables.metric_meta.clear();
+        tables.dashboard_tab.clear();
+        tables.dashboard_card.clear();
+        tables.workflow_job.clear();
+        tables.sync_tombstone.clear();
+        snapshot.settings.clear();
+    }
+    if !scopes.plugin_config {
+        snapshot.tables.plugin_instance.clear();
+        snapshot.tables.plugin_credential.clear();
+        snapshot.tables.plugin_credential_hint.clear();
+    }
+    if !scopes.plugin_data {
+        snapshot.tables.plugin_raw_record.clear();
+        snapshot.tables.plugin_metric_query.clear();
+    }
+    if !scopes.plugin_datasets {
+        snapshot.tables.plugin_dataset.clear();
+        snapshot.tables.plugin_dataset_state.clear();
+    }
+}
+
 const TOKEN_CORE: &str = "core";
 const TOKEN_PLUGIN_CONFIG: &str = "pluginConfig";
 const TOKEN_PLUGIN_DATA: &str = "pluginData";

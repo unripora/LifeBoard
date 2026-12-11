@@ -507,38 +507,39 @@ object PluginManager {
         actionId: String,
         value: String? = null,
         instanceId: String = "",
+    ): ActionResult = try {
+        onActionChecked(context, pluginId, actionId, value, instanceId)
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        ActionResult.ShowMessage("插件处理操作时出错：${e.message ?: e::class.simpleName}")
+    }
+
+    /** 核心自动化使用的入口：插件缺失、未信任、脚本异常和同步失败均须失败。 */
+    suspend fun onActionChecked(
+        context: Context,
+        pluginId: String,
+        actionId: String,
+        value: String? = null,
+        instanceId: String = "",
     ): ActionResult {
         val appContext = context.applicationContext
         val plugin = findPlugin(appContext, pluginId)
-            ?: return ActionResult.ShowMessage("插件未加载，请重新扫描")
-
-        if (!plugin.trusted) {
-            return ActionResult.ShowMessage("插件已停止使用，请先信任再操作")
-        }
+            ?: error("插件未加载，请重新扫描")
+        check(plugin.trusted) { "插件已停止使用，请先信任再操作" }
 
         val result = withContext(Dispatchers.IO) {
-            runCatching {
-                plugin.plugin.onAction(
-                    HostPluginContext(pluginId, appContext, instanceId),
-                    actionId,
-                    value,
-                )
-            }.getOrElse { e ->
-                // 第三方插件未必守规矩，异常不能打到 UI 上
-                ActionResult.ShowMessage("插件处理操作时出错：${e.message ?: e::class.simpleName}")
-            }
+            plugin.plugin.onAction(
+                HostPluginContext(pluginId, appContext, instanceId),
+                actionId,
+                value,
+            )
         }
-
         if (result !is ActionResult.TriggerSync) return result
-
-        val ok = DailyAggregateWorker.collectNow(appContext)
-        if (!ok) {
-            // 采集链路的失败原因（网络、未登录、脚本报错）由 Worker 与插件自己写进日志，
-            // 这里只给用户一句可执行的提示，不把内部细节抛到界面上
+        if (!DailyAggregateWorker.collectNow(appContext)) {
             AppLogger.warn("插件 $pluginId 手动同步未成功，详见运行日志")
-            return ActionResult.ShowMessage("同步未完成，请检查登录状态与网络后重试")
+            error("同步未完成，请检查登录状态与网络后重试")
         }
-        // 采集成功：优先用插件自己刚算好的区块，它最清楚该显示什么
         return ActionResult.RefreshUi(detailUi(appContext, pluginId, instanceId))
     }
 

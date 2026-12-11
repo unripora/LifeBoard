@@ -482,7 +482,11 @@ mod tests {
 
         let version = host.call("core.version", None);
         assert_eq!(version["ok"], true);
-        assert_eq!(version["result"]["schemaVersion"], json!(22));
+        // 跟随核心迁移常量：写死版本号会在每次数据库迁移后变成过期基线
+        assert_eq!(
+            version["result"]["schemaVersion"],
+            json!(lifeboard_core::db::SCHEMA_VERSION)
+        );
 
         let info = host.call("app.info", None);
         assert_eq!(info["ok"], true);

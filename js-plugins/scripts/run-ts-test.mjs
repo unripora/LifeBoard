@@ -7,10 +7,9 @@
 // 用法：node scripts/run-ts-test.mjs _debug/bills-sync.test.ts
 
 import { build } from 'esbuild';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const entry = process.argv[2];
 if (!entry) {
@@ -18,7 +17,9 @@ if (!entry) {
     process.exit(1);
 }
 
-const dir = mkdtempSync(join(tmpdir(), 'lb-plugin-test-'));
+const tempRoot = fileURLToPath(new URL('../../tmp/', import.meta.url));
+mkdirSync(tempRoot, { recursive: true });
+const dir = mkdtempSync(join(tempRoot, 'plugin-test-'));
 const outfile = join(dir, 'test.mjs');
 
 try {

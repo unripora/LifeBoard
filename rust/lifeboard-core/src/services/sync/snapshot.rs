@@ -77,6 +77,9 @@ pub struct SyncTables {
     /// 数据集内容镜像（不含 consumer 游标 `plugin_dataset_state`）。
     #[serde(default)]
     pub plugin_dataset: Vec<Value>,
+    /// 数据集组版本，可表达清空；不含本机 cursor/lastSeq。
+    #[serde(default)]
+    pub plugin_dataset_state: Vec<Value>,
 }
 
 /// 落地统计，用于日志与设置页展示。
@@ -141,7 +144,14 @@ pub(super) fn export_with(
         )?;
         tables.plugin_metric_query = read_rows_as_values(
             conn,
-            "SELECT pluginId, instanceId, date, metricKey FROM plugin_metric_query",
+            "SELECT q.pluginId, q.instanceId, q.date, q.metricKey, \
+                    COALESCE((SELECT MAX(m.updatedAt) FROM metric m \
+                      WHERE m.sourceType = 'PLUGIN_' || q.pluginId || ':' || q.metricKey \
+                        AND m.instanceId = q.instanceId AND m.date = q.date), \
+                      (SELECT MAX(r.timestamp) FROM plugin_raw_record r \
+                       WHERE r.pluginId = q.pluginId AND r.instanceId = q.instanceId \
+                         AND r.date = q.date AND r.metricKey = q.metricKey), 0) AS updatedAt \
+             FROM plugin_metric_query q",
         )?;
     }
     if scopes.plugin_datasets {
@@ -152,10 +162,15 @@ pub(super) fn export_with(
                     recordId, timestamp, payload, bytes, createdAt, updatedAt \
              FROM plugin_dataset",
         )?;
+        tables.plugin_dataset_state = read_rows_as_values(
+            conn,
+            "SELECT providerPluginId, providerInstanceId, datasetKey, schemaVersion, updatedAt \
+             FROM plugin_dataset_state",
+        )?;
     }
 
     let mut settings_map = BTreeMap::new();
-    if let Some(store) = settings {
+    if let Some(store) = settings.filter(|_| scopes.core) {
         for key in SETTINGS_KEYS {
             if store.contains(key) {
                 settings_map.insert((*key).to_string(), store.get(key));
@@ -243,6 +258,7 @@ fn export_core(conn: &rusqlite::Connection, tables: &mut SyncTables) -> Result<(
     tables.dashboard_tab = read_rows_as_values(conn, "SELECT * FROM dashboard_tab")?;
     tables.dashboard_card = read_rows_as_values(conn, "SELECT * FROM dashboard_card")?;
     tables.workflow_job = ensure_uid_rows(conn, "workflow_job")?;
+    super::workflow_refs::export(&mut tables.workflow_job);
     tables.sync_tombstone = read_rows_as_values(conn, "SELECT * FROM sync_tombstone")?;
     super::source_keys::make_portable(tables);
     Ok(())
@@ -298,7 +314,7 @@ pub fn apply_snapshot(db: &Db, snapshot: &SyncSnapshot) -> Result<ApplyStats, Sy
     validate_snapshot(snapshot)?;
     db.with_writer(|conn| {
         let tx = conn.transaction().map_err(|error| error.to_string())?;
-        let stats = apply_with(&tx, snapshot).map_err(|error| error.to_string())?;
+        let stats = apply_with(&tx, &snapshot).map_err(|error| error.to_string())?;
         tx.commit().map_err(|error| error.to_string())?;
         Ok(stats)
     })
@@ -316,6 +332,8 @@ pub fn replace_snapshot(
     scopes: super::SyncScopes,
 ) -> Result<ApplyStats, SyncError> {
     validate_snapshot(snapshot)?;
+    let mut snapshot = snapshot.clone();
+    super::scopes::strip(&mut snapshot, scopes);
     db.with_writer(|conn| {
         let tx = conn.transaction().map_err(|error| error.to_string())?;
         if scopes.core {
@@ -359,7 +377,7 @@ pub fn replace_snapshot(
             tx.execute("DELETE FROM plugin_dataset_state", [])
                 .map_err(|error| error.to_string())?;
         }
-        let stats = apply_with(&tx, snapshot).map_err(|error| error.to_string())?;
+        let stats = apply_with(&tx, &snapshot).map_err(|error| error.to_string())?;
         tx.commit().map_err(|error| error.to_string())?;
         Ok(stats)
     })
@@ -395,6 +413,7 @@ pub(super) fn apply_with(tx: &Transaction<'_>, snapshot: &SyncSnapshot) -> Resul
         rows += 1;
     }
     let mut tables = snapshot.tables.clone();
+    super::workflow_refs::make_portable(&mut tables.workflow_job);
     super::source_keys::bind_to_local(tx, &mut tables)?;
     for row in &tables.capture_rule {
         upsert_uid_row(tx, "capture_rule", "capture_rule", row)?;
@@ -455,6 +474,7 @@ pub(super) fn apply_with(tx: &Transaction<'_>, snapshot: &SyncSnapshot) -> Resul
         upsert_uid_row(tx, "workflow_job", "workflow_job", row)?;
         rows += 1;
     }
+    super::workflow_refs::bind(tx, &tables.workflow_job)?;
     for row in &tables.sync_tombstone {
         write_row(tx, "sync_tombstone", as_object(row)?, None, false)?;
         rows += 1;
@@ -476,19 +496,8 @@ pub(super) fn apply_with(tx: &Transaction<'_>, snapshot: &SyncSnapshot) -> Resul
             rows += 1;
         }
     }
-    for row in &tables.plugin_raw_record {
-        apply_raw_record(tx, row)?;
-        rows += 1;
-    }
-    for row in &tables.plugin_metric_query {
-        write_row(tx, "plugin_metric_query", as_object(row)?, None, false)?;
-        rows += 1;
-    }
-    for row in &tables.plugin_dataset {
-        if apply_dataset_record(tx, row)? {
-            rows += 1;
-        }
-    }
+    rows += super::raw_records::apply(tx, &tables)?;
+    rows += super::dataset_mirrors::apply(tx, &tables)?;
 
     // 墓碑只用于传播删除，过了保留期就没有意义；这里顺手清理本地的旧墓碑，
     // 避免它们永久占位并参与每一轮导出。
@@ -528,26 +537,9 @@ fn apply_credential_hint(tx: &Transaction<'_>, row: &Value) -> Result<bool, Sync
     Ok(true)
 }
 
-/// 原始条目：`id` 是设备本地自增值，按业务键先删后插，避免两台设备 id 碰撞。
-fn apply_raw_record(tx: &Transaction<'_>, row: &Value) -> Result<(), SyncError> {
-    let object = as_object(row)?;
-    let mut copy = object.clone();
-    copy.remove("id");
-    let plugin_id = object.get("pluginId").and_then(Value::as_str).unwrap_or_default();
-    let instance_id = object.get("instanceId").and_then(Value::as_str).unwrap_or_default();
-    let date = object.get("date").and_then(Value::as_str).unwrap_or_default();
-    let metric = object.get("metricKey").and_then(Value::as_str).unwrap_or_default();
-    tx.execute(
-        "DELETE FROM plugin_raw_record \
-         WHERE pluginId = ? AND instanceId = ? AND date = ? AND metricKey = ?",
-        params![plugin_id, instance_id, date, metric],
-    )?;
-    write_row(tx, "plugin_raw_record", &copy, None, false)
-}
-
 /// 数据集内容镜像：内容未变不分配新 `seq`；新增/变更按本机 `lastSeq` 续号，
 /// 这样 consumer 手里的游标不需要被改写就能读到新记录。
-fn apply_dataset_record(tx: &Transaction<'_>, row: &Value) -> Result<bool, SyncError> {
+pub(super) fn apply_dataset_record(tx: &Transaction<'_>, row: &Value) -> Result<bool, SyncError> {
     let object = as_object(row)?;
     let provider = object
         .get("providerPluginId")
@@ -575,18 +567,17 @@ fn apply_dataset_record(tx: &Transaction<'_>, row: &Value) -> Result<bool, SyncE
     let created_at = object.get("createdAt").and_then(Value::as_i64).unwrap_or(0);
     let updated_at = object.get("updatedAt").and_then(Value::as_i64).unwrap_or(0);
 
-    let existing: Option<(String, i64)> = tx
+    let existing: Option<(String, i64, i64)> = tx
         .query_row(
-            "SELECT payload, seq FROM plugin_dataset \
+            "SELECT payload, schemaVersion, timestamp FROM plugin_dataset \
              WHERE providerPluginId = ? AND providerInstanceId = ? \
                AND datasetKey = ? AND recordId = ?",
             params![provider, instance, key, record_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()?;
-    if let Some((current, _)) = &existing {
-        // 内容寻址：同一条记录内容未变，不推进 seq
-        if current == payload {
+    if let Some((current, current_schema, current_timestamp)) = &existing {
+        if current == payload && *current_schema == schema_version && *current_timestamp == timestamp {
             return Ok(false);
         }
     }
@@ -706,7 +697,7 @@ pub(super) fn lookup_local_id(
 }
 
 /// 动态拼一条 `INSERT OR REPLACE`。`skip_meta` 用于忽略同步专用的附加字段。
-fn write_row(
+pub(super) fn write_row(
     tx: &Transaction<'_>,
     table: &str,
     row: &Map<String, Value>,
@@ -743,7 +734,7 @@ fn write_row(
     Ok(())
 }
 
-fn as_object(row: &Value) -> Result<&Map<String, Value>, SyncError> {
+pub(super) fn as_object(row: &Value) -> Result<&Map<String, Value>, SyncError> {
     row.as_object().ok_or(SyncError::MissingKey("row"))
 }
 

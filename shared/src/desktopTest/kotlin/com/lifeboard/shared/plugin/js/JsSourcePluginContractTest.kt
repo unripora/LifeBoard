@@ -449,6 +449,33 @@ class JsSourcePluginContractTest {
     // ---- 可选实现与异常兜底 ----
 
     @Test
+    fun onActionPropagatesScriptFailures() {
+        for (declaration in listOf("function", "async function")) {
+            val plugin = buildPlugin(
+                "export $declaration onAction() { throw new Error('action failed') }",
+            )
+            val error = assertThrows(com.lifeboard.jsengine.JsException::class.java) {
+                runBlocking { plugin.onAction(fakeContext, "refresh") }
+            }
+            assertTrue(error.message.orEmpty().contains("action failed"))
+        }
+    }
+
+    @Test
+    fun onActionTypeErrorIsFailureButExplicitNoOpSucceeds() {
+        val broken = buildPlugin(
+            "export function onAction() { const api = {}; api.missingApi(); }",
+        )
+        val error = assertThrows(com.lifeboard.jsengine.JsException::class.java) {
+            runBlocking { broken.onAction(fakeContext, "refresh") }
+        }
+        assertTrue(error.message.orEmpty().contains("not a function"))
+
+        val noop = buildPlugin("export function onAction() { return { type: 'noOp' }; }")
+        assertTrue(runBlocking { noop.onAction(fakeContext, "refresh") } is ActionResult.NoOp)
+    }
+
+    @Test
     fun missingOptionalFunctionsFallBackGracefully() {
         // 只实现 fetch，其余都不实现——契约里 detailUi / onAction 是可选
         val plugin = buildPlugin(
@@ -458,7 +485,9 @@ class JsSourcePluginContractTest {
         runBlocking {
             // 未实现 detailUi 时返回 null（不是空列表）：「没有自定义内容」
             assertNull(plugin.detailUi(fakeContext))
-            assertTrue(plugin.onAction(fakeContext, "x") is ActionResult.NoOp)
+            assertThrows(com.lifeboard.jsengine.JsException::class.java) {
+                runBlocking { plugin.onAction(fakeContext, "x") }
+            }
             // authState 未实现时必须报错而不是「未登录」：
             // 把「没问出来」当成「插件说它未登录」，界面就会在用户
             // 明明登录着的时候显示未登录。上层据此显示「待确认」

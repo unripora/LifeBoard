@@ -1386,6 +1386,8 @@ export interface BridgeMethods {
     params: {
       /** 原生侧按插件白名单复核地址，缺失会被拒绝 */
       pluginId: string
+      /** 状态事件携带此值，防止旧会话回包改写新播放 */
+      sessionId?: string
       url: string
       title: string
       artist?: string

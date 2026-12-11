@@ -148,7 +148,7 @@ class SharedPluginWidgetsBackend(
         value: String?,
         instanceId: String,
     ): ActionResult = withContext(Dispatchers.IO) {
-        invoker.onAction(pluginId, actionId, value, instanceId)
+        invoker.onActionChecked(pluginId, actionId, value, instanceId)
     }
 
     /** 深度优先找所有带 widget 标记的卡片；嵌套在折叠块/列表里的也算 */

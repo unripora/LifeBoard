@@ -254,8 +254,14 @@ class DatasetStoreTest {
         }
 
         assertEquals(2, runBlocking { store.clear(provider, key) })
-        assertNull(query())
-        assertTrue(runBlocking { store.listInstances(provider, key) }.isEmpty())
+        val empty = query()!!
+        assertTrue(empty.records.isEmpty())
+        assertTrue(empty.hasGap, "清空未消费记录时必须提示缺口")
+        assertEquals(2L, empty.lastSeq, "清空内容必须保留序号水位")
+        assertEquals(listOf(""), runBlocking { store.listInstances(provider, key) })
+        assertFalse(query(afterSeq = 2)!!.hasGap)
+        assertEquals(3L, publish(listOf(record("new", "4"))).lastSeq)
+        assertEquals("new", query(afterSeq = 2)!!.records.single().id)
 
         val notes = runBlocking {
             store.query(

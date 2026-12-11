@@ -426,6 +426,7 @@ impl WorkflowService {
                 };
                 match invoker.action(&scope, &action.action_id, value) {
                     ActionResult::Done | ActionResult::ShowMessage(_) => None,
+                    ActionResult::Failed(message) => Some(message),
                 }
             }
             ACTION_COLLECT => match invoker.collect_now(&scope) {

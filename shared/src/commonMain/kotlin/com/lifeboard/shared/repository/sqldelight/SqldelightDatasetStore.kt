@@ -237,7 +237,8 @@ class SqldelightDatasetStore(private val db: LifeBoardDb) : DatasetStore {
             nextSeq = page.lastOrNull()?.seq ?: request.afterSeq,
             hasMore = hasMore,
             // 请求的游标与现存最早记录之间出现了空档：中间那段已被淘汰
-            hasGap = earliest != null && earliest > request.afterSeq + 1,
+            hasGap = if (earliest != null) earliest > request.afterSeq + 1
+                else (state?.lastSeq ?: 0L) > request.afterSeq,
             earliestSeq = earliest,
             lastSeq = state?.lastSeq ?: stats.latestSeq ?: 0L,
             updatedAt = state?.updatedAt ?: 0L,
@@ -270,8 +271,19 @@ class SqldelightDatasetStore(private val db: LifeBoardDb) : DatasetStore {
         q.selectDatasetInstances(providerPluginId, datasetKey).executeAsList()
 
     override suspend fun clear(providerPluginId: String, datasetKey: String): Int {
-        val deleted = q.deleteDatasetByProviderKey(providerPluginId, datasetKey).await().toInt()
-        q.deleteDatasetStateByProviderKey(providerPluginId, datasetKey).await()
+        var deleted = 0
+        db.transaction {
+            deleted = q.deleteDatasetByProviderKey(providerPluginId, datasetKey).value.toInt()
+            // 只清内容与 provider 游标，lastSeq 必须续增，避免消费方旧游标漏读。
+            q.selectDatasetInstances(providerPluginId, datasetKey).executeAsList().forEach { instance ->
+                val state = q.selectDatasetState(providerPluginId, instance, datasetKey)
+                    .executeAsOneOrNull() ?: return@forEach
+                q.upsertDatasetState(
+                    providerPluginId, instance, datasetKey, state.schemaVersion,
+                    "", state.lastSeq, System.currentTimeMillis(),
+                )
+            }
+        }
         return deleted
     }
 

@@ -72,6 +72,13 @@ class AndroidPluginInvoker(
         instanceId: String,
     ): ActionResult = PluginManager.onAction(appContext, pluginId, actionId, value, instanceId)
 
+    override suspend fun onActionChecked(
+        pluginId: String,
+        actionId: String,
+        value: String?,
+        instanceId: String,
+    ): ActionResult = PluginManager.onActionChecked(appContext, pluginId, actionId, value, instanceId)
+
     /** 增量输出，同桌面端：热流，必须在发起调用前订阅 */
     override fun streamDeltas(pluginId: String): Flow<String> =
         PluginManager.streamDeltas(appContext, pluginId)

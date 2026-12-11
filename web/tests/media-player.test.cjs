@@ -1,9 +1,9 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { loadSource, deferred } = require('./helpers/load-source.cjs');
+const { loadSource, deferred, flush } = require('./helpers/load-source.cjs');
 
 const request = (name = 'track') => ({ url: `https://media.example.test/${name}.mp3`, title: name });
-function fixture() {
+function fixture({ nativeProbe = null } = {}) {
   const allowances = new Map();
   let plays = 0;
   let playResult = null;
@@ -23,9 +23,14 @@ function fixture() {
     },
   };
   const player = loadSource('src/media/player.ts', { '../bridge': { bridge: {
-    call(method, { pluginId }) {
-      const task = deferred(); allowances.set(pluginId, task); return task.promise;
+    call(method, params) {
+      if (method === 'media.native.available') {
+        return nativeProbe?.promise ?? Promise.reject(new Error('METHOD_NOT_FOUND'));
+      }
+      assert.equal(method, 'plugin.proxy.allowlist');
+      const task = deferred(); allowances.set(params.pluginId, task); return task.promise;
     },
+    on() { return () => {}; },
   } } }, { document: { createElement: () => audio, body: { appendChild() {} } } });
   return { player, audio, allowances, plays: () => plays,
     allow(id) { allowances.get(id).resolve({ effective: ['media.example.test'] }); },
@@ -82,6 +87,21 @@ test('停止其他插件不误取消当前等待中的播放', async () => {
   assert.equal(f.player.useMedia.getState().pluginId, 'b');
 });
 
+for (const action of ['stop', 'pause', 'stopCurrent', 'suspendOwner']) {
+  test(`等待原生能力探测期间 ${action} 后不能开播`, async () => {
+    const probe = deferred();
+    const f = fixture({ nativeProbe: probe });
+    const pending = f.player.play('a', request());
+    const cancelled = assert.rejects(pending, /本次播放已取消/);
+    f.allow('a'); await flush();
+    f.player[action](action === 'suspendOwner' ? 'b' : 'a');
+    probe.reject(new Error('METHOD_NOT_FOUND'));
+    await cancelled;
+    assert.equal(f.plays(), 0);
+    assert.equal(f.player.useMedia.getState().status, 'idle');
+  });
+}
+
 test('正常播放、暂停、恢复与停止继续可用', async () => {
   const f = fixture();
   const pending = f.player.play('a', request()); f.allow('a'); await pending;
@@ -114,6 +134,65 @@ test('恢复播放等待期间再次暂停，晚到成功仍保持暂停', async
   const resuming = f.player.resume('a');
   f.player.pause('a'); playback.resolve(); await resuming;
   assert.equal(f.player.useMedia.getState().status, 'paused');
+});
+
+for (const action of ['stop', 'pause']) {
+  for (const succeeds of [true, false]) {
+    test(`原生恢复${succeeds ? '成功' : '失败'}晚于 ${action} 时不能复活会话`, async () => {
+      const resuming = deferred();
+      const events = new Map();
+      let starts = 0;
+      const player = loadSource('src/media/player.ts', { '../bridge': { bridge: {
+        call(method) {
+          if (method === 'plugin.proxy.allowlist') return Promise.resolve({ effective: ['media.example.test'] });
+          if (method === 'media.native.resume') return resuming.promise;
+          if (method === 'media.native.play') starts++;
+          return Promise.resolve(true);
+        },
+        on(name, fn) { events.set(name, fn); return () => {}; },
+      } } });
+      await player.play('a', request());
+      events.get('media.state')({ status: 'playing' });
+      player.pause('a');
+      const pending = player.resume('a');
+      player[action]('a');
+      if (succeeds) resuming.resolve(true);
+      else resuming.reject(new Error('迟到的恢复失败'));
+      await pending;
+      assert.equal(player.useMedia.getState().status, action === 'stop' ? 'idle' : 'paused');
+      assert.equal(starts, 1, '迟到的失败不能回退为一次新播放');
+    });
+  }
+}
+
+test('迟到的旧原生状态不能清空或改写新会话', async () => {
+  const events = new Map();
+  const starts = [];
+  const player = loadSource('src/media/player.ts', { '../bridge': { bridge: {
+    call(method, params) {
+      if (method === 'plugin.proxy.allowlist') return Promise.resolve({ effective: ['media.example.test'] });
+      if (method === 'media.native.play') starts.push(params);
+      return Promise.resolve(true);
+    },
+    on(name, fn) { events.set(name, fn); return () => {}; },
+  } } });
+  const old = await player.play('a', request('old'));
+  player.stop('a');
+  const current = await player.play('b', request('current'));
+  assert.equal(starts.at(-1).sessionId, current.sessionId);
+  for (const status of ['idle', 'playing', 'error']) {
+    events.get('media.state')({ sessionId: old.sessionId, status, positionMs: 999 });
+    assert.equal(player.useMedia.getState().pluginId, 'b');
+    assert.equal(player.useMedia.getState().status, 'loading');
+    assert.equal(player.useMedia.getState().positionMs, 0);
+  }
+  events.get('media.state')({ sessionId: null, status: 'idle' });
+  assert.equal(player.useMedia.getState().pluginId, 'b');
+  events.get('media.state')({ sessionId: current.sessionId, status: 'playing', positionMs: 500 });
+  assert.equal(player.useMedia.getState().status, 'playing');
+  assert.equal(player.useMedia.getState().positionMs, 500);
+  events.get('media.state')({ sessionId: current.sessionId, status: 'idle' });
+  assert.equal(player.useMedia.getState().status, 'idle');
 });
 
 test('没有快照的重复恢复晚到失败不能改写已停止状态', async () => {

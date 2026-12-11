@@ -178,6 +178,7 @@ pub enum LoginResult {
 pub enum ActionResult {
     Done,
     ShowMessage(String),
+    Failed(String),
 }
 
 /// 原始条目。

@@ -256,7 +256,7 @@ impl PluginInvoker for DesktopInvoker {
                     ActionResult::ShowMessage(message.to_string())
                 }
             }
-            Err(message) => ActionResult::ShowMessage(message),
+            Err(message) => ActionResult::Failed(message),
         }
     }
 

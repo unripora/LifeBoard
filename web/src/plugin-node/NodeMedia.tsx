@@ -17,10 +17,16 @@ type SourceState = 'checking' | 'allowed' | 'denied'
 export function NodeMedia({ node, pluginId }: { node: PluginNodeDto; pluginId: string | null }) {
   const kind = node.type === 'video' ? 'video' : 'audio'
   const source = (node.source ?? '').trim()
-  const [state, setState] = useState<SourceState>('checking')
+  const requestKey = JSON.stringify([source, kind, pluginId])
+  const [verdict, setVerdict] = useState<{ key: string; state: SourceState }>({
+    key: '', state: 'checking',
+  })
+  // 地址或身份变更的首帧就撤销旧结果，不能等被动 effect 才隐藏新 src。
+  const state = verdict.key === requestKey ? verdict.state : 'checking'
 
   useEffect(() => {
     let cancelled = false
+    const setState = (state: SourceState) => setVerdict({ key: requestKey, state })
     if (!source) {
       setState('denied')
       return
@@ -46,7 +52,7 @@ export function NodeMedia({ node, pluginId }: { node: PluginNodeDto; pluginId: s
     return () => {
       cancelled = true
     }
-  }, [source, kind, pluginId])
+  }, [source, kind, pluginId, requestKey])
 
   return (
     <div className="lb-node-card lb-node-media">

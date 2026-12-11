@@ -515,7 +515,7 @@ var PROVIDER_ID = "com.lifeboard.plugin.autoaccounting";
 var DATASET_KEY = "bills";
 var DATASET_SCHEMA = 1;
 var QUERY_LIMIT = 200;
-var SCAN_MAX_PAGES = 50;
+var SCAN_MAX_PAGES = 100;
 var DatasetNotGrantedError = class extends Error {
 };
 var DatasetMissingError = class extends Error {
@@ -1031,7 +1031,7 @@ async function pushBatch(push, startSeq, options = {}) {
   };
   let afterSeq = startSeq;
   let pages = 0;
-  while (outcome.pushed < maxPush && pages < maxPages) {
+  pagesLoop: while (outcome.pushed < maxPush && pages < maxPages) {
     if (Date.now() - started >= budgetMs) break;
     pages++;
     const page = queryPage(afterSeq);
@@ -1044,7 +1044,7 @@ async function pushBatch(push, startSeq, options = {}) {
       continue;
     }
     for (const record of page.records) {
-      if (outcome.pushed >= maxPush) break;
+      if (outcome.pushed >= maxPush || Date.now() - started >= budgetMs) break pagesLoop;
       if (state.pending.length >= MAX_PENDING) {
         outcome.pendingFull = true;
         outcome.done = true;
@@ -1140,6 +1140,10 @@ async function retryPending(push, counters) {
   for (const item of state.pending) {
     if (counters.pushed >= MAX_PUSH_PER_RUN) {
       kept.push(item);
+      continue;
+    }
+    if (state.bills[String(item.bill.billId)]) {
+      counters.skipped++;
       continue;
     }
     const bill = latest.get(item.bill.billId);
@@ -1253,8 +1257,7 @@ async function runSyncTaskStep(cfg, defaults, cursorText, budgetMs) {
     state.unresolved = { accounts: [], categories: [] };
     await retryPending(push, { pushed: 0, skipped: 0, failed: 0 });
   }
-  const start = cursorText ? Number(cursorText) || 0 : state.consumedSeq;
-  const batch = await pushBatch(push, start, {
+  const batch = await pushBatch(push, state.consumedSeq, {
     budgetMs: budgetMs > 0 ? budgetMs : DEFAULT_BATCH_BUDGET_MS,
     maxPush: 50
   });

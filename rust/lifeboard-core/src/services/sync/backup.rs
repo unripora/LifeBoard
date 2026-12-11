@@ -132,7 +132,8 @@ pub fn restore_backup(
     let raw = STANDARD
         .decode(&entry.data)
         .map_err(|error| SyncError::Codec(format!("备份数据损坏：{error}")))?;
-    let snapshot = decode_snapshot(&raw)?;
+    let mut snapshot = decode_snapshot(&raw)?;
+    super::scopes::strip(&mut snapshot, super::scopes::read(settings));
 
     super::snapshot::validate_snapshot(&snapshot)?;
     let current = export_snapshot(db, device_id, settings)?;
@@ -163,7 +164,8 @@ pub fn import_local(
     bytes: &[u8],
     settings: Option<&dyn SettingsStore>,
 ) -> Result<RestoreOutcome, SyncError> {
-    let snapshot = decode_snapshot(bytes)?;
+    let mut snapshot = decode_snapshot(bytes)?;
+    super::scopes::strip(&mut snapshot, super::scopes::read(settings));
     let applied = replace_snapshot(db, &snapshot, super::scopes::read(settings))?;
     if let Some(store) = settings {
         apply_settings(store, &snapshot.settings);

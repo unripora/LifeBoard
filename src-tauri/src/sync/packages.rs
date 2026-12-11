@@ -57,15 +57,15 @@ pub fn sync_packages(
     // 上传本机手上有的包体；内容寻址，重复写幂等
     let mut uploaded = 0;
     for entry in &merged {
-        if entry.size > MAX_PACKAGE_BYTES {
-            continue;
-        }
         let Some(bytes) = read_local(plugins_root, &entry.plugin_id) else {
             continue;
         };
-        if bytes.len() as u64 != entry.size {
+        if !matches(entry, &bytes) {
             continue;
         }
+        transport
+            .ensure_dir(&join_url(&base, &entry.plugin_id))
+            .map_err(|e| e.to_string())?;
         transport
             .put(&package_url(&base, entry), &bytes, None)
             .map_err(|e| e.to_string())?;
@@ -142,25 +142,73 @@ fn read_local(plugins_root: &Path, plugin_id: &str) -> Option<Vec<u8>> {
     std::fs::read(plugins_root.join(format!("{plugin_id}.jsplugin"))).ok()
 }
 
-/// 落地为待信任包：不覆盖本机已有文件，且要求包内 manifest id 与清单一致。
+/// 对实际传输字节复核同一份规范化内容摘要，不能仅靠 ZIP 长度判断身份。
+fn matches(entry: &PackageEntry, bytes: &[u8]) -> bool {
+    use std::collections::BTreeMap;
+    use std::io::{Cursor, Read};
+
+    if !crate::platform::files::is_safe_plugin_id(&entry.plugin_id)
+        || entry.content_hash.len() != 64
+        || !entry.content_hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+        || bytes.len() as u64 != entry.size
+        || entry.size > MAX_PACKAGE_BYTES
+    {
+        return false;
+    }
+    let Ok(mut archive) = zip::ZipArchive::new(Cursor::new(bytes)) else {
+        return false;
+    };
+    if archive.len() > crate::platform::files::MAX_ENTRIES {
+        return false;
+    }
+    let mut files = BTreeMap::new();
+    let mut total = 0u64;
+    for index in 0..archive.len() {
+        let Ok(item) = archive.by_index(index) else { return false };
+        let name = item.name().to_string();
+        if item.is_dir() || !package::is_safe_entry_name(&name) || !package::is_packaged_entry(&name) {
+            continue;
+        }
+        let remaining = crate::platform::files::MAX_UNCOMPRESSED_BYTES - total;
+        let mut content = Vec::new();
+        if item.take(remaining + 1).read_to_end(&mut content).is_err() {
+            return false;
+        }
+        total += content.len() as u64;
+        if total > crate::platform::files::MAX_UNCOMPRESSED_BYTES
+            || files.insert(name, content).is_some()
+        {
+            return false;
+        }
+    }
+    let Some(manifest) = files.get("manifest.json")
+        .and_then(|text| std::str::from_utf8(text).ok())
+        .and_then(|text| package::PluginManifest::parse(text).ok())
+    else {
+        return false;
+    };
+    manifest.id == entry.plugin_id
+        && manifest.version_code == entry.version_code
+        && package::content_hash(&files).eq_ignore_ascii_case(&entry.content_hash)
+}
+
+/// 落地为待信任包：验证通过才创建正式文件，不覆盖本机已有文件。
 fn accept_local(plugins_root: &Path, entry: &PackageEntry, bytes: &[u8]) -> bool {
-    if !crate::platform::files::is_safe_plugin_id(&entry.plugin_id) {
+    use std::io::Write;
+
+    if !matches(entry, bytes) {
         return false;
     }
     let target = plugins_root.join(format!("{}.jsplugin", entry.plugin_id));
-    if target.exists() {
+    let Ok(mut file) = std::fs::OpenOptions::new().write(true).create_new(true).open(&target) else {
+        return false;
+    };
+    if file.write_all(bytes).is_err() {
+        drop(file);
+        let _ = std::fs::remove_file(&target);
         return false;
     }
-    if std::fs::write(&target, bytes).is_err() {
-        return false;
-    }
-    match package::load(&target) {
-        Ok(pkg) if pkg.manifest.id == entry.plugin_id => true,
-        _ => {
-            let _ = std::fs::remove_file(&target);
-            false
-        }
-    }
+    true
 }
 
 fn other_devices(transport: &dyn SyncTransport, root: &str, device_id: &str) -> Vec<String> {
@@ -178,74 +226,5 @@ fn other_devices(transport: &dyn SyncTransport, root: &str, device_id: &str) -> 
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::HashMap;
-    use std::sync::Mutex;
-
-    /// 内存传输：够验证「清单往返 + 只下载缺的」这条主链路。
-    struct MemoryTransport {
-        objects: Mutex<HashMap<String, Vec<u8>>>,
-    }
-
-    impl MemoryTransport {
-        fn new() -> Self {
-            Self {
-                objects: Mutex::new(HashMap::new()),
-            }
-        }
-    }
-
-    impl SyncTransport for MemoryTransport {
-        fn ensure_dir(&self, _: &str) -> Result<(), lifeboard_core::services::sync::TransportError> {
-            Ok(())
-        }
-
-        fn get(
-            &self,
-            url: &str,
-        ) -> Result<
-            Option<lifeboard_core::services::sync::RemoteObject>,
-            lifeboard_core::services::sync::TransportError,
-        > {
-            Ok(self
-                .objects
-                .lock()
-                .unwrap()
-                .get(url)
-                .map(|bytes| lifeboard_core::services::sync::RemoteObject {
-                    bytes: bytes.clone(),
-                    etag: None,
-                }))
-        }
-
-        fn put(
-            &self,
-            url: &str,
-            body: &[u8],
-            _: Option<&str>,
-        ) -> Result<Option<String>, lifeboard_core::services::sync::TransportError> {
-            self.objects
-                .lock()
-                .unwrap()
-                .insert(url.to_string(), body.to_vec());
-            Ok(None)
-        }
-    }
-
-    #[test]
-    fn 空目录同步只登记本机清单() {
-        let dir = std::env::temp_dir().join(format!("lb-pkg-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let transport = MemoryTransport::new();
-        let stats = sync_packages(&transport, "https://relay.test/root", "dev-a", &dir).unwrap();
-        assert_eq!(stats.uploaded, 0);
-        assert_eq!(stats.downloaded, 0);
-        assert!(transport
-            .objects
-            .lock()
-            .unwrap()
-            .contains_key("https://relay.test/root/packages/dev-a.json"));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+#[path = "packages_tests.rs"]
+mod tests;

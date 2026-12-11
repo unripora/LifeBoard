@@ -19,6 +19,9 @@ pub mod packages;
 pub mod runner;
 pub mod scopes;
 pub mod snapshot;
+mod raw_records;
+mod dataset_mirrors;
+mod workflow_refs;
 mod source_keys;
 mod streaks;
 pub mod transport;
@@ -27,6 +30,12 @@ pub mod transport;
 mod tests;
 #[cfg(test)]
 mod regression_tests;
+#[cfg(test)]
+mod boundary_tests;
+#[cfg(test)]
+mod scope_tests;
+#[cfg(test)]
+mod dataset_mirror_tests;
 #[cfg(test)]
 mod streak_tests;
 

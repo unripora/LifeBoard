@@ -272,7 +272,7 @@ class JsSourcePlugin(
         // 第二个实参固定占位：JS 侧 onAction(actionId) 只写一个参数也能正常工作，
         // 需要输入文本时再取第二个——不必为了可选参数维护两套签名
         val valueJson = if (value == null) "null" else PluginJson.quote(value)
-        val raw = invoke(context, "onAction", "[${PluginJson.quote(actionId)}, $valueJson]")
+        val raw = invoke(context, "onAction", "[${PluginJson.quote(actionId)}, $valueJson]", strict = true)
             ?: return ActionResult.NoOp
         return JsTypeConverter.toActionResult(raw)
     }
@@ -368,6 +368,7 @@ class JsSourcePlugin(
         context: PluginContext,
         function: String,
         argsJson: String,
+        strict: Boolean = false,
     ): String? = mutex.withLock {
         bindContext(context)
         contextBridge.setCollectDate(collectDate)
@@ -398,6 +399,7 @@ class JsSourcePlugin(
                 // 连续超限由上层（故障停用策略）处理，这里只负责不把线程卡死
                 runtime.post { rt -> rt.dropInflightCall(callKey) }
                 AppLogger.error("JS 插件 $id.$function ${e.message}")
+                if (strict) throw e
                 return@withLock null
             } catch (e: PendingResultException) {
                 // 还没落定。让出线程等回调推进，然后带着同一个键再问一次
@@ -414,10 +416,12 @@ class JsSourcePlugin(
                     AppLogger.warn(
                         "JS 插件 $id.$function 已 $inactivityTimeoutMillis ms 无进展（Promise 未落地），已放弃"
                     )
+                    if (strict) error("JS 插件 $id.$function 已超时，$inactivityTimeoutMillis ms 无进展")
                     return@withLock null
                 }
                 delay(ASYNC_POLL_INTERVAL_MILLIS)
             } catch (e: JsException) {
+                if (strict) throw e
                 // 函数不存在（未实现）与执行失败都走这里。用消息前缀区分：
                 // native 侧对缺失函数用的是 "not a function" 文案。
                 if (e.message?.contains("not a function") == true) {
@@ -429,6 +433,7 @@ class JsSourcePlugin(
             } catch (e: IllegalStateException) {
                 // 运行时已关闭（插件被卸载/撤销信任）——不是插件的问题，只记一次
                 AppLogger.warn("JS 插件 $id.$function 调用时运行时已关闭")
+                if (strict) throw e
                 return@withLock null
             }
         }

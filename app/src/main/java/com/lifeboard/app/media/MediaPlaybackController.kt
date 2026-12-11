@@ -57,10 +57,12 @@ class MediaPlaybackController(
 
     /** 校验 allowlist 要读 manifest（IO），所以动作统一在主线程协程里串行落地。 */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val operations = MediaOperationGate()
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var future: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
+    private var mediaSessionId: String? = null
     /** 控制器尚未连上时，只保留最后一次动作，避免连点累积。 */
     private var pendingAction: ((MediaController) -> Unit)? = null
     /** 连接失败时要回包，不能让桥调用一直无响应。 */
@@ -119,14 +121,19 @@ class MediaPlaybackController(
 
     /** 处理 `media.native.*` 调用；返回桥要求的 JSON 信封字符串。 */
     fun handle(method: String, params: JsonObject?, callback: (String) -> Unit) {
+        val operation = operations.begin(method)
         ensureConnected()
         if (method != "media.native.play") {
             dispatch(method, params, callback)
             return
         }
-        // 播放要先查白名单（读 manifest 是 IO），校验不过直接回包，不进播放器
+        // 白名单读取会挂起；任何后来改变播放状态的动作都须作废本次播放。
         scope.launch {
             val verdict = guardUrl(params)
+            if (!operations.isCurrent(operation)) {
+                callback(errorJson("MEDIA_CANCELLED", "播放请求已被后续操作取代"))
+                return@launch
+            }
             if (verdict != null) {
                 callback(verdict)
                 return@launch
@@ -185,6 +192,7 @@ class MediaPlaybackController(
 
     /** Activity 销毁时断开连接；正在播放的事实由服务与会话保留。 */
     fun shutdown() {
+        operations.invalidate()
         mainHandler.removeCallbacksAndMessages(null)
         scope.cancel()
         pendingAction = null
@@ -236,6 +244,7 @@ class MediaPlaybackController(
 
     private fun play(connected: MediaController, params: JsonObject?) {
         val url = text(params, "url") ?: return
+        mediaSessionId = text(params, "sessionId")
         val metadata = MediaMetadata.Builder()
             .setTitle(text(params, "title"))
             .setArtist(text(params, "artist"))
@@ -266,6 +275,7 @@ class MediaPlaybackController(
             current.isPlaying -> "playing"
             else -> "paused"
         }
+        put("sessionId", JsonPrimitive(mediaSessionId))
         put("status", JsonPrimitive(status))
         put("positionMs", JsonPrimitive(current.currentPosition.coerceAtLeast(0)))
         put(

@@ -15,6 +15,7 @@
     "package:ezbookkeeping": "npm run build:ezbookkeeping && node scripts/package-plugin.mjs ezbookkeeping",
     "test:bills": "node scripts/run-ts-test.mjs _debug/bills-sync.test.ts",
     "test:sync": "node _debug/bills-e2e.test.mjs",
+    "test:sync-regressions": "node scripts/run-ts-test.mjs tests/sync-regressions.test.ts",
     "test:repair": "node _debug/bills-repair.test.mjs",
     "build:mihealth": "esbuild mihealth/main.ts --bundle --format=esm --target=es2020 --outfile=mihealth/main.js --log-level=warning",
     "verify:mihealth": "node scripts/verify-bundle.mjs mihealth/main.js",

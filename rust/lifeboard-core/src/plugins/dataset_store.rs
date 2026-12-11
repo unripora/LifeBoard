@@ -194,7 +194,8 @@ pub fn query(db: &Db, request: &DatasetQueryRequest) -> Result<Option<DatasetQue
         }
         let next_seq = records.last().map(|record| record.seq).unwrap_or(request.after_seq);
         // 请求游标与现存最早记录之间出现空档：中间那段已被淘汰
-        let has_gap = earliest.map(|value| value > request.after_seq + 1).unwrap_or(false);
+        let has_gap = earliest.map(|value| value > request.after_seq + 1)
+            .unwrap_or_else(|| state.as_ref().map(|value| value.2 > request.after_seq).unwrap_or(false));
         let (last_seq, updated_at) = match &state {
             Some(state) => (state.2, state.3),
             None => (latest.unwrap_or(0), 0),
@@ -274,17 +275,21 @@ pub fn instances(db: &Db, provider_plugin_id: &str, dataset_key: &str) -> Result
 /// 只动这一份数据：其他插件、同插件其他数据集都不受影响。
 pub fn clear(db: &Db, provider_plugin_id: &str, dataset_key: &str) -> Result<usize, String> {
     db.with_writer(|conn| {
-        let deleted = conn
+        let tx = conn.transaction().map_err(|error| error.to_string())?;
+        let deleted = tx
             .execute(
                 "DELETE FROM plugin_dataset WHERE providerPluginId = ?1 AND datasetKey = ?2",
                 params![provider_plugin_id, dataset_key],
             )
             .map_err(|error| error.to_string())?;
-        conn.execute(
-            "DELETE FROM plugin_dataset_state WHERE providerPluginId = ?1 AND datasetKey = ?2",
-            params![provider_plugin_id, dataset_key],
+        // 保留每个实例的 lastSeq：消费方的游标不会随宿主清空而重置。
+        tx.execute(
+            "UPDATE plugin_dataset_state SET cursor = '', updatedAt = ?3 \
+             WHERE providerPluginId = ?1 AND datasetKey = ?2",
+            params![provider_plugin_id, dataset_key, now_millis()],
         )
         .map_err(|error| error.to_string())?;
+        tx.commit().map_err(|error| error.to_string())?;
         Ok(deleted)
     })
 }
@@ -769,8 +774,17 @@ mod tests {
         publish(&db, &other).unwrap();
 
         assert_eq!(clear(&db, "com.p", "bills").unwrap(), 2);
-        assert!(query(&db, &query_request(0, 10)).unwrap().is_none());
-        assert_eq!(instances(&db, "com.p", "bills").unwrap().len(), 0);
+        let empty = query(&db, &query_request(0, 10)).unwrap().unwrap();
+        assert!(empty.records.is_empty());
+        assert!(empty.has_gap, "清掉未消费记录时必须提示缺口");
+        assert_eq!(empty.last_seq, 2, "清空内容不能删除序号水位");
+        assert_eq!(instances(&db, "com.p", "bills").unwrap(), vec!["inst_1"]);
+        assert!(!query(&db, &query_request(2, 10)).unwrap().unwrap().has_gap);
+
+        let republished = publish(&db, &request(vec![("new", 3, "{}")], DatasetWriteMode::Upsert)).unwrap();
+        assert_eq!(republished.last_seq, 3);
+        let resumed = query(&db, &query_request(2, 10)).unwrap().unwrap();
+        assert_eq!(resumed.records[0].id, "new", "旧消费游标必须读到重发记录");
 
         let mut notes = query_request(0, 10);
         notes.dataset_key = "notes".to_string();
