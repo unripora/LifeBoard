@@ -1,0 +1,3 @@
+# QuickJS 是内嵌的第三方 JS 引擎源码，不属于本项目自有语言构成，
+# 标记为 vendored 后 GitHub 语言统计会自动排除这批 C 代码。
+js-engine/src/main/cpp/quickjs/** linguist-vendored
