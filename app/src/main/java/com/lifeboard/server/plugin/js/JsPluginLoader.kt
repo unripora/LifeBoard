@@ -104,6 +104,23 @@ internal object JsPluginLoader {
                     .datasetGrantStore(app),
                 // 宿主驱动任务：Kotlin 负责驱动 taskStep，任务表写进 Rust background
                 taskBridge = AndroidPluginTaskBridge,
+                // 过盾（Cloudflare）：http 命中挑战时弹内置 WebView，拿到 clearance 后回放
+                webChallengeProvider = com.lifeboard.app.web.AndroidWebChallengeProvider(app),
+                // 与插件网页后端共用同一份 clearance 会话
+                originSessions = com.lifeboard.app.rust.PluginWebRuntime.originSessionStore,
+                // 页面读取（阶段 4.4）：只转发给当前打开的外站容器，并校验容器归属
+                surfaceReadProvider = { pluginId, specJson ->
+                    com.lifeboard.app.web.SurfaceReadChannel.read(pluginId, specJson)
+                },
+                // 登录态迁移（ctx.auth.ensureSession）：把沉浸页已有 Cookie 同步到插件
+                // 自己的 HTTP 会话，插件无需再登录一次
+                webCookieProvider = com.lifeboard.app.web.AndroidWebCookieProvider(),
+                // 同源 GET 取 JSON（ctx.surface.json）：被 Cloudflare 挡住的站点接口
+                // 改由插件沉浸页发请求；白名单在调用时按插件 manifest 现取
+                surfaceJsonProvider = { pluginId, specJson ->
+                    com.lifeboard.app.web.SurfaceJsonChannel { httpAllowlistOf(app, pluginId) }
+                        .fetch(pluginId, specJson)
+                },
             ).apply {
                 // 运行时生命周期开关：**默认关闭**，与改造前行为一致。
                 // 开启需要专项测试与真机验证通过（见任务 P_plan 的 B7/9.2）。
@@ -121,6 +138,19 @@ internal object JsPluginLoader {
 
     /** 插件包与解压目录的根位置 */
     fun pluginsDir(context: Context): File = File(context.filesDir, "js-plugins").apply { mkdirs() }
+
+    /**
+     * 取某插件 manifest 声明的主机白名单。
+     *
+     * `ctx.surface.json` 的越权防线就是它：插件只能读自己声明过的站点。
+     * 插件未安装或未声明时返回空表，调用方据此拒绝。
+     */
+    fun httpAllowlistOf(context: Context, pluginId: String): List<String> {
+        val plugin = find(context, pluginId) ?: return emptyList()
+        val info = plugin.archive as? com.lifeboard.shared.plugin.js.JsPluginPackageInfo
+            ?: return emptyList()
+        return info.manifest.httpAllowlist
+    }
 
     @Synchronized
     fun loadedPlugins(context: Context): List<LoadedPlugin> =

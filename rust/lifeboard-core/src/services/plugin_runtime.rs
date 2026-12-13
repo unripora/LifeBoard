@@ -16,6 +16,26 @@ use serde_json::{json, Value};
 /// `purpose:'surface'` 的运行时解析预算：覆盖冷启动、排队、同步执行与异步等待。
 pub const SURFACE_BUDGET_MS: u32 = 2_500;
 
+/// `plugin.web.config` 的运行时预算：超时按「没有配置」处理，不阻塞 iframe 初始化。
+pub const WEB_CONFIG_BUDGET_MS: u32 = 1_500;
+
+/// 运行期配置上限：序列化后 64 KiB，超过按「没有配置」处理。
+const WEB_CONFIG_MAX_BYTES: usize = 64 * 1024;
+
+/// `plugin.web.config`：问插件要一份运行期配置，由宿主前端注入 iframe 的 init 消息。
+///
+/// 未装配网页后端、插件未实现 / 未信任 / 执行失败 / 超时 / 超 64 KiB 都返回
+/// `config: null`：这段内容只是详情页的增强信息，不能让它拖垮页面加载。
+pub fn web_config(web: Option<&dyn PluginWeb>, scope: &PluginScope) -> Value {
+    let Some(web) = web else {
+        return json!({ "config": Value::Null });
+    };
+    let config = web
+        .config(scope, WEB_CONFIG_BUDGET_MS)
+        .filter(|value| value.to_string().len() <= WEB_CONFIG_MAX_BYTES);
+    json!({ "config": config.unwrap_or(Value::Null) })
+}
+
 /// `plugin.web.page`：没有网页入口不是错误，前端回落到节点协议。
 ///
 /// `view` 不调用插件运行时，保持卡片/详情页原有行为；`surface` 才允许插件
@@ -29,6 +49,21 @@ pub fn web_page(
     scope: &PluginScope,
     purpose: PagePurpose,
     budget_ms: u32,
+) -> Value {
+    web_page_at(web, settings, scope, purpose, budget_ms, "")
+}
+
+/// 带站内位置的版本：`route` 非空时优先走插件 `webPage(route)`，由插件拼地址。
+///
+/// 宿主「沉浸式」配置仍然优先——用户手填的地址明确表达了「就用这个」，
+/// 不该被某次点击带来的路由覆盖。
+pub fn web_page_at(
+    web: Option<&dyn PluginWeb>,
+    settings: Option<&dyn SettingsStore>,
+    scope: &PluginScope,
+    purpose: PagePurpose,
+    budget_ms: u32,
+    route: &str,
 ) -> Value {
     if purpose == PagePurpose::Surface {
         if let Some(value) = config_page(web, settings, scope) {
@@ -44,11 +79,12 @@ pub fn web_page(
             Some(page) => page_value(scope, purpose, page, None, None),
         },
         PagePurpose::Surface => {
-            let page = web.page_for(
+            let page = web.page_for_route(
                 &scope.plugin_id,
                 &scope.instance_id,
                 PagePurpose::Surface,
                 budget_ms,
+                route,
             );
             let Some(page) = page else {
                 return unavailable(scope, purpose, "这个插件没有网页入口");
@@ -57,7 +93,7 @@ pub fn web_page(
                 // 没有运行时地址：退回包内静态页面。
                 return page_value(scope, purpose, page, None, None);
             };
-            let Some(target) = plugin_page::validate_surface_url(raw) else {
+            let Some(target) = plugin_page::validate_surface_url(raw, &page.http_allowlist) else {
                 // 非法钩子结果按无返回值回退：再按 view 优先级找一次安全页面。
                 return match web.page(&scope.plugin_id) {
                     None => unavailable(scope, purpose, "插件返回的页面地址不可用"),
@@ -89,7 +125,7 @@ fn config_page(
 ) -> Option<Value> {
     let config = surface_config::load(settings, &scope.plugin_id)?;
     let selection = surface_config::select(&config)?;
-    let target = plugin_page::validate_surface_url(&selection.url)?;
+    let target = plugin_page::validate_surface_url(&selection.url, &[])?;
     let mut page = web.and_then(|web| web.page(&scope.plugin_id)).unwrap_or(PluginWebPage {
         entry: String::new(),
         html: String::new(),
@@ -98,6 +134,7 @@ fn config_page(
         skin_declaration_digest: None,
         surface_effects: None,
         surface_chrome: None,
+        http_allowlist: Vec::new(),
     });
     page.external = Some(target.url.clone());
     let resolution_id = plugin_page::register(
@@ -316,6 +353,7 @@ mod tests {
         surface: Option<String>,
         effects: Option<Value>,
         chrome: Option<Value>,
+        allowlist: Vec<String>,
     }
 
     impl crate::platform::plugin::PluginWeb for FakeWeb {
@@ -328,6 +366,7 @@ mod tests {
                 skin_declaration_digest: None,
                 surface_effects: self.effects.clone(),
                 surface_chrome: self.chrome.clone(),
+                http_allowlist: self.allowlist.clone(),
             })
         }
 
@@ -349,6 +388,7 @@ mod tests {
                 skin_declaration_digest: None,
                 surface_effects: self.effects.clone(),
                 surface_chrome: self.chrome.clone(),
+                http_allowlist: self.allowlist.clone(),
             })
         }
 
@@ -374,6 +414,7 @@ mod tests {
             surface: Some("http://127.0.0.1:3000".to_string()),
             effects: None,
             chrome: None,
+            allowlist: Vec::new(),
         };
         let scope = PluginScope::new("com.demo", "inst_1");
         let page = web_page(Some(&web), None, &scope, PagePurpose::Surface, SURFACE_BUDGET_MS);
@@ -390,11 +431,45 @@ mod tests {
     }
 
     #[test]
+    fn surface_白名单内的公网地址可用而未声明的被拒() {
+        let web = FakeWeb {
+            surface: Some("https://linux.do".to_string()),
+            effects: None,
+            chrome: None,
+            allowlist: vec!["linux.do".to_string()],
+        };
+        let scope = PluginScope::new("com.demo", "inst_1");
+        let page = web_page(Some(&web), None, &scope, PagePurpose::Surface, SURFACE_BUDGET_MS);
+        assert_eq!(page["available"], true);
+        assert_eq!(page["external"], "https://linux.do/");
+        assert_eq!(page["origin"], "https://linux.do");
+        assert!(page["resolutionId"].as_str().is_some(), "命中白名单也要登记快照");
+
+        // 同样的地址，manifest 未声明时按原规则拒绝并回退
+        let undeclared = FakeWeb {
+            surface: Some("https://linux.do".to_string()),
+            effects: None,
+            chrome: None,
+            allowlist: Vec::new(),
+        };
+        let fallback = web_page(
+            Some(&undeclared),
+            None,
+            &scope,
+            PagePurpose::Surface,
+            SURFACE_BUDGET_MS,
+        );
+        assert_eq!(fallback["external"], Value::Null);
+        assert!(fallback["message"].as_str().unwrap_or("").contains("不可用"));
+    }
+
+    #[test]
     fn surface_非法地址回退到view页面() {
         let web = FakeWeb {
             surface: Some("https://example.com".to_string()),
             effects: None,
             chrome: None,
+            allowlist: Vec::new(),
         };
         let scope = PluginScope::new("com.demo", "inst_1");
         let page = web_page(Some(&web), None, &scope, PagePurpose::Surface, SURFACE_BUDGET_MS);
@@ -411,6 +486,7 @@ mod tests {
             surface: Some("http://127.0.0.1:3000".to_string()),
             effects: Some(json!({ "blur": 8, "accent": "#4f8cff" })),
             chrome: Some(json!({ "collapse": "top-left", "close": "hidden" })),
+            allowlist: Vec::new(),
         };
         let scope = PluginScope::new("com.demo", "inst_1");
         let page = web_page(Some(&web), None, &scope, PagePurpose::Surface, SURFACE_BUDGET_MS);
@@ -455,6 +531,7 @@ mod tests {
             surface: Some("http://127.0.0.1:3000".to_string()),
             effects: None,
             chrome: None,
+            allowlist: Vec::new(),
         };
         let scope = PluginScope::plugin("com.demo");
         let page = web_page(

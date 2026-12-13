@@ -40,6 +40,7 @@ export function TopbarEditDrawer({
   onPin,
   onHide,
   onClose,
+  dock = 'floating',
 }: {
   items: TopbarItem[]
   cardById: Map<string, PluginHeaderCardDto>
@@ -48,6 +49,8 @@ export function TopbarEditDrawer({
   onPin: (id: string) => void
   onHide: (id: string) => void
   onClose: () => void
+  /** floating：桌面窗口顶栏下方浮层；top：移动端抽屉内嵌在卡片区下方 */
+  dock?: 'floating' | 'top'
 }) {
   const panelRef = useRef<HTMLDivElement>(null)
   const ordered = orderTopbarItems(items)
@@ -84,6 +87,14 @@ export function TopbarEditDrawer({
   }
 
   useEffect(() => {
+    // 内嵌在移动端抽屉里时，点外部即关闭会与抽屉内的其它操作打架，只保留 Esc 关闭
+    if (dock === 'top') {
+      const onKey = (event: KeyboardEvent) => {
+        if (event.key === 'Escape') onClose()
+      }
+      document.addEventListener('keydown', onKey)
+      return () => document.removeEventListener('keydown', onKey)
+    }
     const close = (event: PointerEvent) => {
       if (panelRef.current?.contains(event.target as Node)) return
       const target = event.target as Element | null
@@ -100,7 +111,7 @@ export function TopbarEditDrawer({
       document.removeEventListener('pointerdown', close)
       document.removeEventListener('keydown', onKey)
     }
-  }, [onClose])
+  }, [onClose, dock])
 
   function handleDragEnd(event: DragEndEvent) {
     if (event.over) onMove(String(event.active.id), String(event.over.id))
@@ -157,7 +168,12 @@ export function TopbarEditDrawer({
 
   // 挂到 body：顶栏 header 的层叠上下文会被主内容区盖住
   return createPortal(
-    <div ref={panelRef} className="lb-topbar-drawer" role="dialog" aria-label="编辑顶栏卡片">
+    <div
+      ref={panelRef}
+      className={`lb-topbar-drawer${dock === 'top' ? ' lb-topbar-drawer-docked' : ''}`}
+      role="dialog"
+      aria-label="编辑顶栏卡片"
+    >
       <div className="lb-topbar-drawer-head">
         <span className="lb-topbar-drawer-title">编辑顶栏卡片</span>
         <span className="lb-topbar-drawer-hint">拖动排序 · 固定后置顶且不参与拖动</span>

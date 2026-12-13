@@ -251,9 +251,22 @@ class JsSourcePlugin(
      * 约定返回 `{ external }` 或 `null`；未实现/抛错/超时都由 [invoke] 折成 `null`。
      * 地址合法性由宿主在落盘前统一校验，这里不做第二套规则。
      */
-    override suspend fun webPage(context: PluginContext, budgetMs: Long): String? {
+    override suspend fun webPage(context: PluginContext, budgetMs: Long): String? =
+        webPageAt(context, budgetMs, null)
+
+    /**
+     * 带站内位置的沉浸页地址：把 `route` 一起交给 JS 的 `webPage({ budgetMs, route })`。
+     *
+     * 旧插件不关心第二个参数，行为与不带 route 时完全一致。
+     */
+    override suspend fun webPageRoute(context: PluginContext, budgetMs: Long, route: String): String? =
+        webPageAt(context, budgetMs, route)
+
+    /** webPage 的公共实现；`route` 为 null 时不输出该字段，保持旧入参形状 */
+    private suspend fun webPageAt(context: PluginContext, budgetMs: Long, route: String?): String? {
         val safeBudget = budgetMs.coerceIn(0L, 60_000L)
-        val raw = invoke(context, "webPage", "[{\"budgetMs\":$safeBudget}]") ?: return null
+        val routeArg = route?.let { ",\"route\":${PluginJson.quote(it)}" }.orEmpty()
+        val raw = invoke(context, "webPage", "[{\"budgetMs\":$safeBudget$routeArg}]") ?: return null
         val obj = runCatching {
             kotlinx.serialization.json.Json.parseToJsonElement(raw)
         }.getOrNull() as? kotlinx.serialization.json.JsonObject ?: return null
@@ -263,6 +276,15 @@ class JsSourcePlugin(
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
     }
+
+    /**
+     * 运行期配置：转发给 JS 的 `webConfig(instanceId)`。
+     *
+     * 约定返回任意可序列化对象或 `null`；未实现/抛错/超时都由 [invoke] 折成 `null`。
+     * 64 KiB 上限与最终取值由宿主服务层统一判定，这里不做第二套规则。
+     */
+    override suspend fun webConfig(context: PluginContext, instanceId: String): String? =
+        invoke(context, "webConfig", "[${PluginJson.quote(instanceId)}]")
 
     override suspend fun onAction(
         context: PluginContext,

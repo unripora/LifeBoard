@@ -83,13 +83,58 @@ export function buildDetail(status: ProviderStatus): UiNode {
         });
     }
 
+    // 发布状态卡：详情页与主界面页签渲染同一棵子树，状态必须在这里给全，
+    // 否则卡片加到页签后只能看到按钮
+    const dataset = status.dataset
+    const accountCount = run?.accounts
+    children.push({
+        type: 'column',
+        card: true,
+        title: '发布状态',
+        widget: { id: 'aa-publish-status', title: '发布状态', size: 'large' },
+        children: [
+            {
+                type: 'keyValue',
+                entries: [
+                    { key: '自动记账地址', value: status.baseUrl },
+                    { key: '上次发布', value: run ? formatTime(run.at) : '尚未发布' },
+                    { key: '上次结果', value: run ? run.message : '—' },
+                    {
+                        key: '拉取 / 变更 / 写入',
+                        value: run ? `${run.pulled} / ${run.changed} / ${run.published}` : '—',
+                    },
+                    {
+                        key: '账单数据集',
+                        value: dataset ? `${dataset.recordCount} 条 · 游标 ${dataset.lastSeq}` : '暂无数据',
+                    },
+                    {
+                        key: '账户数据集',
+                        value: status.accountsDataset ? `${status.accountsDataset.recordCount} 个` : '暂无数据',
+                    },
+                    {
+                        key: '账户清单',
+                        value:
+                            accountCount === undefined
+                                ? '—'
+                                : accountCount > 0
+                                  ? `已发布 ${accountCount} 个`
+                                  : '没有可发布的账户',
+                    },
+                ],
+            },
+            {
+                type: 'row',
+                children: [
+                    { type: 'button', label: '立即发布', actionId: 'publish-now', primary: true },
+                    { type: 'button', label: '预览', actionId: 'dry-run' },
+                ],
+            },
+        ],
+    });
+
     children.push({
         type: 'row',
-        children: [
-            { type: 'button', label: '立即发布', actionId: 'publish-now', primary: true },
-            { type: 'button', label: '预览（不写入）', actionId: 'dry-run' },
-            { type: 'button', label: '重建索引', actionId: 'reset-index' },
-        ],
+        children: [{ type: 'button', label: '重建索引', actionId: 'reset-index' }],
     });
 
     children.push({

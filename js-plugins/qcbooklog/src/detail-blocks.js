@@ -60,9 +60,11 @@ export function buildDetailBlocks(countRes, summaryRes, addedRes, recentRes, dai
   ].concat(addressBlocks(cfg, selection))
 
   // 1) 总览数字
+  // card 与 widget 必须同时给：widget 决定卡片能进「添加卡片」列表，card 决定页签名下是否画边框
   blocks.push({
     type: 'column',
     title: '阅读总览',
+    card: true,
     widget: { id: 'overview', title: '阅读总览', size: 'large' },
     children: [
       {
@@ -81,6 +83,7 @@ export function buildDetailBlocks(countRes, summaryRes, addedRes, recentRes, dai
   blocks.push({
     type: 'chart',
     title: '近 7 天阅读时长',
+    card: true,
     widget: { id: 'reading-trend', title: '阅读趋势', size: 'large' },
     chart: {
       kind: 'bar',
@@ -96,6 +99,7 @@ export function buildDetailBlocks(countRes, summaryRes, addedRes, recentRes, dai
   blocks.push({
     type: 'column',
     title: '近期添加',
+    card: true,
     widget: { id: 'recent-added', title: '近期添加', size: 'large' },
     children: [
       listBlock(added, '还没有新书', function (book) {
@@ -112,6 +116,7 @@ export function buildDetailBlocks(countRes, summaryRes, addedRes, recentRes, dai
   blocks.push({
     type: 'column',
     title: '近期阅读',
+    card: true,
     widget: { id: 'recent-reading', title: '近期阅读', size: 'large' },
     children: [
       listBlock(recent, '最近还没有阅读记录', function (book) {

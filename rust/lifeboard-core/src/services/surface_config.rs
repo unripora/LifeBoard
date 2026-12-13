@@ -101,7 +101,7 @@ pub fn save(
         if value.is_empty() {
             continue;
         }
-        if plugin_page::validate_surface_url(value).is_none() {
+        if plugin_page::validate_surface_url(value, &[]).is_none() {
             return Err(format!(
                 "地址不可用：{value}（只接受本机/私网 http(s)，不能带用户名密码）"
             ));
@@ -250,7 +250,7 @@ pub fn select(config: &SurfaceConfig) -> Option<Selection> {
     let urls: Vec<String> = config
         .urls
         .iter()
-        .filter(|url| plugin_page::validate_surface_url(url).is_some())
+        .filter(|url| plugin_page::validate_surface_url(url, &[]).is_some())
         .cloned()
         .collect();
     let first = urls.first()?.clone();

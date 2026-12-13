@@ -175,6 +175,7 @@ class AndroidHostPluginInvoker(
                                 card.actionId?.let { put("actionId", it) }
                                 card.actionValue?.let { put("actionValue", it) }
                                 card.launch?.let { put("launch", it) }
+                                card.launchRoute?.let { put("launchRoute", it) }
                             },
                         )
                     }
@@ -286,8 +287,9 @@ class AndroidHostPluginWeb(
         instanceId: String,
         purpose: String,
         budgetMs: UInt,
+        route: String,
     ): String? = guarded("webPage", { null }) {
-        backend.page(pluginId, instanceId, purpose, budgetMs.toLong())?.let { page ->
+        backend.page(pluginId, instanceId, purpose, budgetMs.toLong(), route)?.let { page ->
             buildJsonObject {
                 put("entry", page.entry)
                 put("html", page.html)
@@ -297,6 +299,13 @@ class AndroidHostPluginWeb(
                 // M8：manifest 里已校验过的声明，原样作为 JSON 对象交给核心
                 page.surfaceEffects?.let { put("surfaceEffects", Json.parseToJsonElement(it)) }
                 page.surfaceChrome?.let { put("surfaceChrome", Json.parseToJsonElement(it)) }
+                // 核心复验 surface 外部地址要用 manifest 声明的白名单，避免公网地址被误拒
+                if (page.httpAllowlist.isNotEmpty()) {
+                    put(
+                        "httpAllowlist",
+                        buildJsonArray { page.httpAllowlist.forEach { add(it) } },
+                    )
+                }
             }.toString()
         }
     }

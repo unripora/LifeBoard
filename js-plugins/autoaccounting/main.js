@@ -201,13 +201,50 @@ function buildDetail(status2) {
       card: false
     });
   }
+  const dataset = status2.dataset;
+  const accountCount = run?.accounts;
+  children.push({
+    type: "column",
+    card: true,
+    title: "\u53D1\u5E03\u72B6\u6001",
+    widget: { id: "aa-publish-status", title: "\u53D1\u5E03\u72B6\u6001", size: "large" },
+    children: [
+      {
+        type: "keyValue",
+        entries: [
+          { key: "\u81EA\u52A8\u8BB0\u8D26\u5730\u5740", value: status2.baseUrl },
+          { key: "\u4E0A\u6B21\u53D1\u5E03", value: run ? formatTime(run.at) : "\u5C1A\u672A\u53D1\u5E03" },
+          { key: "\u4E0A\u6B21\u7ED3\u679C", value: run ? run.message : "\u2014" },
+          {
+            key: "\u62C9\u53D6 / \u53D8\u66F4 / \u5199\u5165",
+            value: run ? `${run.pulled} / ${run.changed} / ${run.published}` : "\u2014"
+          },
+          {
+            key: "\u8D26\u5355\u6570\u636E\u96C6",
+            value: dataset ? `${dataset.recordCount} \u6761 \xB7 \u6E38\u6807 ${dataset.lastSeq}` : "\u6682\u65E0\u6570\u636E"
+          },
+          {
+            key: "\u8D26\u6237\u6570\u636E\u96C6",
+            value: status2.accountsDataset ? `${status2.accountsDataset.recordCount} \u4E2A` : "\u6682\u65E0\u6570\u636E"
+          },
+          {
+            key: "\u8D26\u6237\u6E05\u5355",
+            value: accountCount === void 0 ? "\u2014" : accountCount > 0 ? `\u5DF2\u53D1\u5E03 ${accountCount} \u4E2A` : "\u6CA1\u6709\u53EF\u53D1\u5E03\u7684\u8D26\u6237"
+          }
+        ]
+      },
+      {
+        type: "row",
+        children: [
+          { type: "button", label: "\u7ACB\u5373\u53D1\u5E03", actionId: "publish-now", primary: true },
+          { type: "button", label: "\u9884\u89C8", actionId: "dry-run" }
+        ]
+      }
+    ]
+  });
   children.push({
     type: "row",
-    children: [
-      { type: "button", label: "\u7ACB\u5373\u53D1\u5E03", actionId: "publish-now", primary: true },
-      { type: "button", label: "\u9884\u89C8\uFF08\u4E0D\u5199\u5165\uFF09", actionId: "dry-run" },
-      { type: "button", label: "\u91CD\u5EFA\u7D22\u5F15", actionId: "reset-index" }
-    ]
+    children: [{ type: "button", label: "\u91CD\u5EFA\u7D22\u5F15", actionId: "reset-index" }]
   });
   children.push({
     type: "text",

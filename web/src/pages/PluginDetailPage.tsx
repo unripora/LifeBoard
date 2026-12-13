@@ -11,7 +11,7 @@ import { disambiguateInstanceLabels } from '../instanceLabels'
 import { usePluginDetail } from '../store/pluginDetail'
 import { usePlugins } from '../store/plugins'
 import { pluginWebKey, usePluginWeb } from '../store/pluginWeb'
-import { useSurface } from '../store/surface'
+import { surfaceContainer } from '../surface'
 import { PluginDetailSettings } from './plugin-detail/SettingsTab'
 
 /** 树上是否有宿主托管值（会话消息/状态/输入开关）：有就需要轮询等快照 */
@@ -322,34 +322,8 @@ function PluginPageContent({
   }
 
   const hasPage = page?.available === true
-  // 插件自带网页时整页交给它自己画；只有节点树形态才由宿主分节
-  if (hasPage) {
-    if (page?.external) {
-      // 外部网页是另一套完整应用，详情页这一块放不下，只给入口
-      return (
-        <div className="lb-block">
-          <div className="lb-hint">
-            这个插件使用外部网页入口（{page.external}），需要在沉浸式页面里打开。
-            <button
-              type="button"
-              className="lb-btn"
-              onClick={() => {
-                void (async () => {
-                  try {
-                    await bridge.call('surface.enter', { pluginId, instanceId })
-                  } catch {
-                    return
-                  }
-                  await useSurface.getState().enter(pluginId, { instanceId })
-                })()
-              }}
-            >
-              在沉浸页打开
-            </button>
-          </div>
-        </div>
-      )
-    }
+  // 包内网页本身就是详情页的全部内容，整页交给它自己画
+  if (hasPage && !page?.external) {
     return (
       <div className="lb-block">
         <PluginFrame pluginId={pluginId} instanceId={instanceId} title={page?.entry ?? undefined} />
@@ -357,6 +331,8 @@ function PluginPageContent({
     )
   }
 
+  // 外部站点是另一套完整应用，详情页这一块放不下；但插件在 `detailUi` 里声明的
+  // 卡片不能因此消失——入口由插件自己在卡片里给（`button launch: 'surface'`）。
   if (root) {
     return (
       <PluginSections
@@ -367,6 +343,33 @@ function PluginPageContent({
         onAction={onAction}
         onSessionSubmit={onSessionSubmit}
       />
+    )
+  }
+
+  if (hasPage) {
+    // 外部网页是另一套完整应用，详情页这一块放不下，只给入口
+    return (
+      <div className="lb-block">
+        <div className="lb-hint">
+          这个插件使用外部网页入口（{page?.external}），需要在沉浸式页面里打开。
+          <button
+            type="button"
+            className="lb-btn"
+            onClick={() => {
+              void (async () => {
+                try {
+                  await bridge.call('surface.enter', { pluginId, instanceId })
+                } catch {
+                  return
+                }
+                await surfaceContainer.open({ pluginId, instanceId })
+              })()
+            }}
+          >
+            在沉浸页打开
+          </button>
+        </div>
+      </div>
     )
   }
 

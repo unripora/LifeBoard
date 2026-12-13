@@ -20,6 +20,8 @@
  * 但什么都没检查。一条 `export {}` 就能让它成为模块，语义就回来了。
  */
 
+import type { PluginCtx } from './ctx.js';
+
 // 见上方说明：这条语句让本文件成为模块，`index.d.ts` 的 re-export 才生效
 export {};
 
@@ -385,6 +387,12 @@ export interface FeedItem {
     actionId?: string;
     /** 随动作回传的载荷 */
     payload?: string;
+    /**
+     * 点击后直接打开沉浸页的站内位置，语义同 `ButtonNode.launchRoute`。
+     *
+     * 声明后宿主不再回传 `actionId`：行本身就是入口，适合「列表里点某条看详情」。
+     */
+    launchRoute?: string;
 }
 
 /**
@@ -620,6 +628,13 @@ export type UiNode =
            * 适合「详情页放概览、完整功能去网页」的插件；地址由 `webPage({ budgetMs })` 给出。
            */
           launch?: 'surface';
+          /**
+           * 配合 `launch: 'surface'`：本次要打开的站内位置（如 `#/t/123`、`/inbox`）。
+           *
+           * 宿主把它透传给 `webPage({ route })`，由插件决定怎么拼到 `external` 上；
+           * 宿主**不自己拼**——站点路由形态只有插件自己知道。忽略 `launch` 时此字段无效。
+           */
+          launchRoute?: string;
           id?: string;
           locked?: boolean;
       }
@@ -779,6 +794,8 @@ export interface HeaderCard {
     actionValue?: string;
     /** 宿主级入口动作，目前仅 'surface'；由宿主直接处理，不回传 onAction。与 actionId 同时存在时优先 launch */
     launch?: 'surface';
+    /** 配合 `launch: 'surface'` 的站内位置，语义同 `ButtonNode.launchRoute` */
+    launchRoute?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -824,6 +841,15 @@ export type ActionResult =
  */
 export interface WebPageOptions {
     budgetMs?: number;
+
+    /**
+     * 入口带来的站内位置，来自 `launchRoute`。
+     *
+     * 只在用户从卡片/按钮指定了位置时出现；直接进首页时不传。
+     * 插件把它拼进返回的 `external`（如 `${site}#/t/123`），
+     * 不处理或无法映射时返回原首页地址即可，宿主不会因此报错。
+     */
+    route?: string;
 }
 
 /** `webPage` 的返回值：给出本次沉浸页地址，返回 `null` 表示回退。 */
@@ -831,6 +857,22 @@ export interface WebPageResult {
     /** 本机 / 私网 http(s) 地址；公网、宿主 origin 与带凭据的地址会被拒绝。 */
     external?: string | null;
 }
+
+/**
+ * 插件可选导出：运行期配置。
+ *
+ * ```ts
+ * export function webConfig(ctx: PluginCtx, instanceId: string): unknown
+ * ```
+ *
+ * 返回任意可 JSON 序列化对象（服务器地址、偏好、主题等），宿主序列化后注入
+ * 插件网页的 `init` 消息，页面通过 `window.lifeboard.config` 读取。
+ *
+ * - 序列化后不得超过 **64 KiB**，超过按 `null` 处理；
+ * - 抛错或超过 1500ms 未返回也按 `null` 处理，不会让详情页加载失败；
+ * - **不得放密钥、令牌或凭据**——这段内容会进入插件网页。
+ */
+export type WebConfigFn = (ctx: PluginCtx, instanceId: string) => unknown;
 
 /**
  * 插件包内皮肤（manifest 的 `surface.skin`）。

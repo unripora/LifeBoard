@@ -50,3 +50,12 @@ test('缺省 id 用位置兜底，动作与载荷透传', () => {
   assert.equal(items[0].actionId, 'open');
   assert.equal(items[0].payload, '42');
 });
+
+test('站内位置透传，缺省为空串', () => {
+  const [withRoute, without] = feedItemsOf([
+    { title: 'a', launchRoute: ' /t/42 ' },
+    { title: 'b' },
+  ]);
+  assert.equal(withRoute.launchRoute, '/t/42');
+  assert.equal(without.launchRoute, '');
+});

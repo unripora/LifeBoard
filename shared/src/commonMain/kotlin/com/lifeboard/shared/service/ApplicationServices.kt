@@ -283,8 +283,16 @@ class ApplicationServices(
         pluginId: String,
         instanceId: String = "",
         purpose: String = "view",
+        route: String = "",
     ): PluginWebPageDto =
-        pluginRuntimeService.pluginWebPage(pluginId, instanceId, purpose)
+        pluginRuntimeService.pluginWebPage(pluginId, instanceId, purpose, route)
+
+    /** 对应桥方法 `plugin.web.config` */
+    suspend fun pluginWebConfig(
+        pluginId: String,
+        instanceId: String = "",
+    ): PluginWebConfigDto =
+        pluginRuntimeService.pluginWebConfig(pluginId, instanceId)
 
     /** 对应桥方法 `http.fetch` */
     suspend fun httpFetch(pluginId: String, request: PluginWebFetchRequest): HttpFetchResultDto =

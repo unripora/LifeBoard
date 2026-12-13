@@ -6,6 +6,7 @@
 //! - [`context`]：实现 `CtxBackend`（凭据、文件、指标、原始记录、通知）；
 //! - [`http`]：实现 `AsyncHost`（白名单、Cookie、固定 CA）；
 //! - [`ws`]：实现 `ctx.ws.*` / `ctx.live.*`（WebSocket 长连接与实时订阅）；
+//! - [`surface_channel`]：沉浸页通道（页面取数 / 取 Cookie），实现核心 `SurfaceChannel`；
 //! - [`invoker`]：实现 `PluginInvoker` + `PluginDetailStore`；
 //! - [`web`]、[`widgets`]：网页入口、受控网络与卡片。
 
@@ -20,6 +21,7 @@ pub mod repository;
 mod repository_tests;
 pub mod session;
 pub mod skin;
+pub mod surface_channel;
 pub mod trust;
 pub mod web;
 pub mod widgets;
@@ -38,6 +40,7 @@ use lifeboard_core::plugins::package::{MetricSpec, PluginPackage};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use tauri::AppHandle;
 
 use trust::PluginTrustStore;
 use web::PluginCookieJars;
@@ -153,6 +156,8 @@ pub struct PluginRegistry {
     invoker: Mutex<Option<std::sync::Weak<dyn PluginInvoker>>>,
     /// 自引用弱指针：数据集授权校验要按 provider 的**当前** manifest 重算声明摘要。
     this: std::sync::Weak<PluginRegistry>,
+    /// 桌面应用句柄：沉浸页通道要按 label 找到 surface 窗口。
+    app: AppHandle,
 }
 
 impl PluginRegistry {
@@ -160,6 +165,7 @@ impl PluginRegistry {
         db: Arc<Db>,
         settings: Arc<dyn SettingsStore>,
         secret: Arc<dyn SecretCodec>,
+        app: &AppHandle,
     ) -> Arc<Self> {
         // 会话中心反过来要拿 registry 起插件线程，用 Weak 打断循环引用
         let trust = PluginTrustStore::new(settings.clone());
@@ -175,6 +181,8 @@ impl PluginRegistry {
             cookies: Arc::new(PluginCookieJars::new()),
             invoker: Mutex::new(None),
             this: weak.clone(),
+            // 直接持有句柄：AppHandle 是廉价克隆的引用，不会与 registry 形成环
+            app: app.clone(),
         })
     }
 
@@ -309,6 +317,17 @@ impl PluginRegistry {
         // HTTP 与 WS 共用同一份钉扎 CA：`trustCa` 装一次，两边都生效。
         let pinned_ca = Arc::new(Mutex::new(None));
         let ws_hub = ws::WsHub::new(plugin_id, pinned_ca.clone());
+        let app_handle = self.app.clone();
+        let http_host = std::sync::Arc::new(http::ReqwestHost::new(
+            entry.package.clone(),
+            pinned_ca,
+            ws_hub.clone(),
+            proxy::ProxyPolicy::new(self.settings.clone()),
+        ));
+        let surface: std::sync::Arc<dyn lifeboard_core::plugins::ctx::SurfaceChannel> =
+            std::sync::Arc::new(surface_channel::DesktopSurfaceChannel::new(
+                app_handle.clone(),
+            ));
         let backend = Box::new(context::HostContext::new(
             self.db.clone(),
             self.secret.clone(),
@@ -318,13 +337,10 @@ impl PluginRegistry {
             self.sessions.clone(),
             self.invoker_arc(),
             self.this.clone(),
+            surface,
+            http_host.clone(),
         ));
-        let async_host = Box::new(http::ReqwestHost::new(
-            entry.package.clone(),
-            pinned_ca,
-            ws_hub.clone(),
-            proxy::ProxyPolicy::new(self.settings.clone()),
-        ));
+        let async_host = Box::new((*http_host).clone());
         let policy = PluginRuntimePolicy::declared(entry.package.manifest.lifecycle);
         let worker = RuntimeWorker::start(
             entry.package.clone(),

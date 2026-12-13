@@ -40,7 +40,8 @@
     "nte/**/*.ts",
     "shared-src/**/*.ts",
     "autoaccounting/**/*.ts",
-    "ezbookkeeping/**/*.ts"
+    "ezbookkeeping/**/*.ts",
+    "linuxdo/**/*.ts"
   ],
   "exclude": [
     "mihealth/main.js",
@@ -48,6 +49,7 @@
     "nte/main.js",
     "autoaccounting/main.js",
     "ezbookkeeping/main.js",
+    "linuxdo/main.js",
     "node_modules",
     "_debug"
   ]

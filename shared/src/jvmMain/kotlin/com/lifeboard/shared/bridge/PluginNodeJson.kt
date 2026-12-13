@@ -228,6 +228,8 @@ object PluginNodeJson {
             putNullable("payload", node.payload)
             // 宿主级入口：Web 壳据此直接打开沉浸页，不回调 onAction
             putNullable("launch", node.launch)
+            // 站内位置：原样透传给 webPage(route)，宿主不拼
+            putNullable("launchRoute", node.launchRoute)
         }
 
         is InputNode -> obj("input", node) {

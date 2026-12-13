@@ -1,6 +1,6 @@
 //! 桥方法清单与注册（Phase 5）。
 //!
-//! [`BRIDGE_METHODS`] 共 94 项；其中 `workflow.*` 由 Rust 独占实现，
+//! [`BRIDGE_METHODS`] 共 95 项；其中 `workflow.*` 由 Rust 独占实现，
 //! 其余与 Kotlin `BridgeContract.IMPLEMENTED` 逐项一致。
 //! 已迁移的业务域注册真实处理器；其余显式返回 `NOT_MIGRATED`，避免外壳
 //! 把「还没做」误当成「方法不存在」或「参数错误」。
@@ -13,7 +13,7 @@ use crate::services::AppServices;
 use serde_json::{json, Value};
 
 /// 全部业务桥方法（与 `BridgeContract.IMPLEMENTED` 一致）。
-pub const BRIDGE_METHODS: [&str; 94] = [
+pub const BRIDGE_METHODS: [&str; 95] = [
     "app.info",
     "settings.get",
     "settings.set",
@@ -48,6 +48,7 @@ pub const BRIDGE_METHODS: [&str; 94] = [
     "plugin.action",
     "plugin.session.submit",
     "plugin.web.page",
+    "plugin.web.config",
     "http.fetch",
     "plugin.proxy.status",
     "plugin.proxy.configure",
@@ -111,7 +112,7 @@ pub const BRIDGE_METHODS: [&str; 94] = [
 ];
 
 /// 已迁移到 Rust Core 的方法（用于进度门禁与文档同步）。
-pub const MIGRATED_METHODS: [&str; 94] = [
+pub const MIGRATED_METHODS: [&str; 95] = [
     "panel.list",
     "panel.tab.create",
     "panel.tab.rename",
@@ -181,6 +182,7 @@ pub const MIGRATED_METHODS: [&str; 94] = [
     "plugin.action",
     "plugin.session.submit",
     "plugin.web.page",
+    "plugin.web.config",
     "http.fetch",
     "plugin.list",
     "plugin.page",
@@ -612,14 +614,26 @@ fn register_plugin_runtime(dispatcher: &mut Dispatcher, services: &AppServices) 
         let purpose = crate::platform::plugin::PagePurpose::parse(
             params::optional_string(params, "purpose").as_deref(),
         );
+        // 站点路由由插件定义，宿主只透传；长度上限防止异常负载撑爆 URL 拼接
+        let route = params::optional_string(params, "route").unwrap_or_default();
+        let route: String = route.chars().take(256).collect();
         let scope = crate::platform::plugin::PluginScope::new(plugin_id, instance_id);
-        Ok(plugin_runtime::web_page(
+        Ok(plugin_runtime::web_page_at(
             page_web.as_deref(),
             page_settings.as_deref(),
             &scope,
             purpose,
             plugin_runtime::SURFACE_BUDGET_MS,
+            &route,
         ))
+    });
+
+    let config_web = web.clone();
+    dispatcher.register("plugin.web.config", move |params| {
+        let plugin_id = params::string(params, "pluginId")?;
+        let instance_id = params::optional_string(params, "instanceId").unwrap_or_default();
+        let scope = crate::platform::plugin::PluginScope::new(plugin_id, instance_id);
+        Ok(plugin_runtime::web_config(config_web.as_deref(), &scope))
     });
 
     let fetch_web = web.clone();
@@ -741,7 +755,7 @@ fn register_surface_config(dispatcher: &mut Dispatcher, services: &AppServices) 
         let valid: Vec<String> = config
             .urls
             .iter()
-            .filter(|url| plugin_page::validate_surface_url(url).is_some())
+            .filter(|url| plugin_page::validate_surface_url(url, &[]).is_some())
             .cloned()
             .collect();
         let candidates = surface_config::probe_urls(&valid);
@@ -1867,7 +1881,7 @@ mod tests {
 
     #[test]
     fn 全部桥方法都已注册且未迁移项明确报错() {
-        assert_eq!(MIGRATED_METHODS.len(), 94);
+        assert_eq!(MIGRATED_METHODS.len(), 95);
         let mut dispatcher = Dispatcher::new();
         register_all(&mut dispatcher, None);
         let registered = dispatcher.implemented_methods();
@@ -1959,6 +1973,7 @@ mod tests {
                 "plugin.action" => json!({ "pluginId": "com.demo", "actionId": "refresh" }),
                 "plugin.session.submit" => json!({ "pluginId": "com.demo", "key": "chat", "text": "hi" }),
                 "plugin.web.page" => json!({ "pluginId": "com.demo" }),
+                "plugin.web.config" => json!({ "pluginId": "com.demo", "instanceId": "" }),
                 "http.fetch" => json!({ "pluginId": "com.demo", "url": "https://example.com" }),
                 "panel.widget.tree" => json!({ "pluginId": "com.demo", "widgetId": "w1" }),
                 "app.task.cancel" => json!({ "taskId": 0 }),

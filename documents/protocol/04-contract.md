@@ -91,3 +91,43 @@ return { status: 'success', metrics: [{ metricKey: 'STEPS', value: 5200 }] };
   否则界面会进入一个永远收不到消息的空对话
 - `sessionStop` 可能被重复调用，必须幂等
 - 后台收发靠插件自己的循环 + `ctx.ws` 拉取模型，不要在一次调用里长等
+
+## 卡片声明 `widget`（可添加到页签）
+
+`detailUi()` 返回的节点树里，**只有 `column` 与 `chart` 节点**能声明卡片。
+`widget.id` 相同即视为同一张卡；`card: true` 决定在页签里是否再画一层边框
+（页签容器本身已有边框）。**两者要同时给**，否则要么选不到，要么卡片里套卡片。
+
+```js
+export function detailUi() {
+  return {
+    version: 1,
+    root: {
+      type: 'column',
+      title: '阅读统计',
+      widget: { id: 'reading-trend', title: '阅读趋势', size: 'large' }, // ← 卡片标识
+      card: true,                                                         // ← 页签内再画边框
+      children: [/* … */],
+    },
+  };
+}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `widget.id` | 卡片标识，同 id 即同一张卡；稳定的英文短横线命名 |
+| `widget.title` | 添加卡片对话框里显示的名字 |
+| `widget.size` | `small` / `medium` / `large`，决定页签里的默认占格 |
+| `card` | 与 `widget` 一起给；页签容器已画边框，节点内不要重复「卡片套卡片」 |
+
+- **一张卡 = 一个带 `widget` 的节点子树**。想拆成多张卡就拆成多个并列的顶层节点，
+  不要在同一个节点里塞多套内容再指望用户选其中一部分。
+- 宿主据此列清单：`SharedPluginWidgetsBackend.listWidgets()`（Android/桌面共用）
+  → 调插件 `detailUi()`，**每个插件最多等 6 秒**。`detailUi` 里不要做网络请求，
+  否则卡片清单会变空或超时。
+- 桌面侧由 `src-tauri/src/plugins/widgets.rs` 转发同一份清单；Web 侧
+  `AddCardDialog.tsx` 每次打开对话框都重新取一次，所以改完 `detailUi` 要重新打包插件。
+- **内容随数据变的部分不要靠重新返回整棵树**：卡片节点内部用 `binding`（见 03-host-api），
+  由宿主自己订阅数据重绘。
+- 账号未就绪时**可以只返回一张引导卡**（不声明 `widget`），避免用户添加一张永远空着的卡；
+  等用户填过配置再声明，清单会在下次打开对话框时刷新。

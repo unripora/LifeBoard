@@ -4,7 +4,7 @@ import { bridge } from '../bridge'
 import type { PluginHeaderCardDto } from '../bridge/types'
 import { Icon, isIconName } from '../components/Icon'
 import { disambiguateInstanceLabels } from '../instanceLabels'
-import { useSurface } from '../store/surface'
+import { surfaceContainer } from '../surface'
 import { ResourceHeaderCard } from './ResourceHeaderCard'
 import { TopbarEditDrawer } from './TopbarEditDrawer'
 import { TopbarGroup } from './TopbarGroup'
@@ -44,13 +44,14 @@ function isActionCard(card: PluginHeaderCardDto): boolean {
  * `web.topbar.layout`，顶栏实时跟着变化。同插件的纯展示卡片合并成一个聚合入口，
  * 操作型卡片仍留在顶栏一键触发。
  */
-export function TopbarCards() {
+export function TopbarCards({ showEditButton = true }: { showEditButton?: boolean }) {
   const navigate = useNavigate()
   const [cards, setCards] = useState<PluginHeaderCardDto[]>([])
   const [loaded, setLoaded] = useState(false)
   const [score, setScore] = useState<number | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [layout, setLayout] = useState<TopbarItem[] | null>(null)
+  // 移动端抽屉里不显示编辑按钮，编辑态由抽屉头部统一开关
   const [editing, setEditing] = useState(false)
   // 右键卡片后的快速查看浮层：记录插件与鼠标位置
   const [peek, setPeek] = useState<{ pluginId: string; x: number; y: number } | null>(null)
@@ -279,12 +280,15 @@ export function TopbarCards() {
         await bridge.call('surface.enter', {
           pluginId: card.pluginId,
           instanceId: card.instanceId,
+          ...(card.launchRoute ? { route: card.launchRoute } : {}),
         })
         // 带上卡片的名字、图标与实例：折叠成浮标后仍能认出是哪个账号
-        await useSurface.getState().enter(card.pluginId, {
+        await surfaceContainer.open({
+          pluginId: card.pluginId,
           label: card.pluginName || card.title,
           icon: card.icon,
           instanceId: card.instanceId,
+          route: card.launchRoute ?? undefined,
         })
       } catch {
         // 宿主未实现 Surface 时静默，用户可重试；不弹错打断顶栏
@@ -387,7 +391,7 @@ export function TopbarCards() {
         )}
       </div>
 
-      {loaded && (
+      {showEditButton && loaded && (
         <button
           type="button"
           data-topbar-edit=""

@@ -341,6 +341,8 @@ data class PluginHeaderCardDto(
     val actionValue: String? = null,
     /** 宿主级入口动作（目前仅 `surface`）与目标地址 */
     val launch: String? = null,
+    /** 配合 [launch] 的站内位置，原样透传给 `webPage(route)` */
+    val launchRoute: String? = null,
     val error: String? = null,
 )
 

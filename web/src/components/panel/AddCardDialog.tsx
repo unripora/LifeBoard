@@ -82,10 +82,12 @@ export function AddCardDialog({
   }, [])
 
   // 插件清单要实际调各插件的 detailUi，等用户选中插件卡片再读会多一次空白等待，
-  // 这里在弹窗打开时并行取一次
+  // 这里在弹窗打开时并行取一次。
+  // 每次都重取：插件可能在本次运行期间才装好/启用，启动时那次超时留下的空列表
+  // 不能一直当成结论，否则用户会一直看到「没有插件声明可添加到页签的卡片」。
   useEffect(() => {
-    if (widgetList === null) void loadWidgetList()
-  }, [widgetList, loadWidgetList])
+    void loadWidgetList()
+  }, [loadWidgetList])
 
   const existingTypes = new Set(cards.map((card) => card.type))
   const canAdd =

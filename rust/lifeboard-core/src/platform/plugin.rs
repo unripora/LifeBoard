@@ -250,6 +250,10 @@ pub struct PluginWebPage {
     pub surface_effects: Option<Value>,
     /// manifest `surface.chrome` 的已校验 JSON（M8）；未声明为 `None`。
     pub surface_chrome: Option<Value>,
+    /// manifest `httpAllowlist`：核心复验外部地址时使用的声明；未声明为空。
+    ///
+    /// 只有命中这里的公网域名才允许进入沉浸页，私网地址不受影响。
+    pub http_allowlist: Vec<String>,
 }
 
 /// `http.fetch` 请求；字段与桥参数一一对应。
@@ -465,6 +469,30 @@ pub trait PluginWeb: Send + Sync {
         _budget_ms: u32,
     ) -> Option<PluginWebPage> {
         self.page(plugin_id)
+    }
+
+    /// 带站内位置的页面查询。
+    ///
+    /// `route` 为空时语义与 `page_for` 完全一致；非空时交给插件
+    /// `webPage(route)` 拼进返回地址。默认实现忽略 `route`，
+    /// 让只接了 `page_for` 的端保持原行为而不是报错。
+    fn page_for_route(
+        &self,
+        plugin_id: &str,
+        instance_id: &str,
+        purpose: PagePurpose,
+        budget_ms: u32,
+        _route: &str,
+    ) -> Option<PluginWebPage> {
+        self.page_for(plugin_id, instance_id, purpose, budget_ms)
+    }
+
+    /// 运行期配置：调用插件导出的 `webConfig(instanceId)`。
+    ///
+    /// 默认返回 `None`，表示该端没有接入运行期配置；插件未实现、未信任、
+    /// 超时或返回非法值同样应折成 `None`，由服务层统一换算成 `config: null`。
+    fn config(&self, _scope: &PluginScope, _budget_ms: u32) -> Option<Value> {
+        None
     }
 
     /// 受控请求：Cookie 会话按作用域隔离，两个账号互不可见。

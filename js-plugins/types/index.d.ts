@@ -81,6 +81,8 @@ type LogApi = import('./ctx.js').LogApi;
 type MetricSample = import('./ctx.js').MetricSample;
 type PluginCtx = import('./ctx.js').PluginCtx;
 type RawRecord = import('./ctx.js').RawRecord;
+type SurfaceApi = import('./ctx.js').SurfaceApi;
+type SurfaceReadSpec = import('./ctx.js').SurfaceReadSpec;
 type TaskApi = import('./ctx.js').TaskApi;
 
 /**

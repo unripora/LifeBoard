@@ -25,20 +25,53 @@ if (!existsSync(join(srcDir, 'manifest.json'))) {
     process.exit(1);
 }
 
-/** 递归收集需要打进包的文件：manifest.json、所有 .js 与 surface 下的 .css */
+/** 随包保留的网页资源扩展名：与宿主 `is_packaged_entry`（Rust/Kotlin）逐条对齐 */
+const WEB_ASSET_EXTENSIONS = new Set([
+    'html', 'htm', 'css', 'js', 'mjs', 'svg', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'woff',
+    'woff2', 'json',
+]);
+
+/** 网页资源总大小上限：超限由宿主按请求读包，首次加载会明显变慢 */
+const WEB_BUNDLE_LIMIT = 1.5 * 1024 * 1024;
+
+function extensionOf(name) {
+    const index = name.lastIndexOf('.');
+    return index >= 0 ? name.slice(index + 1).toLowerCase() : '';
+}
+
+/**
+ * 是否属于插件包内容。
+ *
+ * 宿主只认三类：manifest.json、包根的 .js（QuickJS 模块图）、
+ * surface/ 下的皮肤脚本与样式、web/ 下的网页静态资源。
+ * 与宿主的 `is_packaged_entry` 保持一致，避免「打进去了但宿主不认」。
+ */
+function isPackagedEntry(rel) {
+    if (rel === 'manifest.json') return true;
+    if (rel.startsWith('web/')) return WEB_ASSET_EXTENSIONS.has(extensionOf(rel));
+    if (rel.startsWith('surface/')) {
+        const extension = extensionOf(rel);
+        return extension === 'js' || extension === 'css';
+    }
+    return rel.endsWith('.js');
+}
+
+/** 递归收集需要打进包的文件：manifest.json、所有 .js、surface 皮肤与 web/ 网页资源 */
 function collect(dir, base = dir, out = []) {
     for (const name of readdirSync(dir)) {
         const full = join(dir, name);
         const rel = relative(base, full).replaceAll('\\', '/');
         if (statSync(full).isDirectory()) {
-            // 源码目录与调试目录不进包
-            if (rel === 'src' || rel === 'types' || rel === 'node_modules' || rel === '_debug') continue;
+            // 源码目录与调试目录不进包：web-src/ 是网页源码，产物在 web/
+            if (
+                rel === 'src' ||
+                rel === 'types' ||
+                rel === 'node_modules' ||
+                rel === '_debug' ||
+                rel === 'web-src'
+            ) continue;
             collect(full, base, out);
-        } else if (
-            rel === 'manifest.json' ||
-            rel.endsWith('.js') ||
-            (rel.startsWith('surface/') && rel.endsWith('.css'))
-        ) {
+        } else if (isPackagedEntry(rel)) {
             const data = readFileSync(full);
             // 与宿主一致：单个皮肤文件不超过 256 KiB
             if (rel.startsWith('surface/') && data.length > 256 * 1024) {
@@ -79,6 +112,25 @@ function assertSkin(entries) {
             console.error(`manifest 声明的皮肤资源不在包内：${path}`);
             process.exit(1);
         }
+    }
+}
+
+/**
+ * 校验网页入口与体积：
+ * 宿主靠「包内有没有 web/index.html」判断该插件是否有网页形态，
+ * 所以只要打了 web/ 资源就必须带入口文件。
+ */
+function assertWebBundle(entries) {
+    const webEntries = entries.filter((item) => item.name.startsWith('web/'));
+    if (webEntries.length === 0) return;
+    if (!webEntries.some((item) => item.name === 'web/index.html')) {
+        console.error('web/ 缺少 index.html：宿主无法识别网页入口');
+        process.exit(1);
+    }
+    const total = webEntries.reduce((sum, item) => sum + item.data.length, 0);
+    if (total > WEB_BUNDLE_LIMIT) {
+        console.error(`web/ 总大小 ${(total / 1024 / 1024).toFixed(2)} MB 超过 1.5 MB 上限`);
+        process.exit(1);
     }
 }
 
@@ -147,9 +199,15 @@ function buildZip(entries) {
 
 const entries = collect(srcDir);
 assertSkin(entries);
+assertWebBundle(entries);
 const manifest = JSON.parse(readFileSync(join(srcDir, 'manifest.json'), 'utf8'));
 const outPath = join(root, `${manifest.id}.jsplugin`);
 
 writeFileSync(outPath, buildZip(entries));
 console.log(`已生成 ${outPath}`);
 console.log(`  文件：${entries.map((e) => e.name).join(', ')}`);
+const webEntries = entries.filter((item) => item.name.startsWith('web/'));
+if (webEntries.length > 0) {
+    const total = webEntries.reduce((sum, item) => sum + item.data.length, 0);
+    console.log(`  网页资源：${webEntries.length} 个文件，合计 ${(total / 1024).toFixed(1)} KB`);
+}

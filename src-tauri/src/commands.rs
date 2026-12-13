@@ -57,6 +57,26 @@ pub async fn bridge_call(
         return Err(format!("禁止从页面调用管理方法：{method}"));
     }
     let method_for_log = method.clone();
+    // 沉浸容器不依赖 Rust 核心：放在 wait_ready 之前，核心未就绪也能开窗。
+    // 方法名与 Android 一致，Web 侧因此不需要平台分支。
+    if method.starts_with("surface.container.") {
+        let started = std::time::Instant::now();
+        // 与核心派发一致：失败也是正常回包，统一包成 {ok,result|error} 信封。
+        // 前端 TS 适配器只认信封，裸值会被当成「业务桥返回未知错误」。
+        let value = match dispatch_surface_container(&app, &method, params.as_ref()) {
+            Ok(result) => lifeboard_core::bridge::envelope_ok(result),
+            Err(message) => lifeboard_core::bridge::envelope_err(
+                &lifeboard_core::bridge::BridgeError::new("surface_container", message),
+            ),
+        };
+        if started.elapsed().as_millis() >= 200 {
+            crate::log_line(&format!(
+                "bridge: {method} 耗时 {} ms",
+                started.elapsed().as_millis()
+            ));
+        }
+        return Ok(value);
+    }
     let result = tauri::async_runtime::spawn_blocking(move || {
         // 窗口先于核心创建：首批调用等装配结束（失败立即带原因返回），不直接报错
         let host = app
@@ -182,7 +202,8 @@ pub async fn core_retry(
 ) -> Result<(), String> {
     ensure_main(&webview)?;
     host.begin();
-    let opened = tauri::async_runtime::spawn_blocking(core_host::open)
+    let core_app = app.clone();
+    let opened = tauri::async_runtime::spawn_blocking(move || core_host::open(&core_app))
         .await
         .map_err(|error| format!("核心调度失败：{error}"))
         .and_then(|result| result);
@@ -225,6 +246,44 @@ pub fn emit_core_failed(app: &AppHandle, message: &str) {
     // 同时保留窗口可操作（不因核心失败而白屏不可见）
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
+    }
+}
+
+/// 桥方法 `surface.container.*` 的桌面实现。
+///
+/// 方法名与 Android 的 `BridgeContract` 完全一致，Web 侧只需一条
+/// `bridge.call('surface.container.open', …)`，不再按平台分流。
+/// 只做参数解包与转发，窗口行为仍由 [crate::surface_window] 负责。
+pub fn dispatch_surface_container(
+    app: &AppHandle,
+    method: &str,
+    params: Option<&Value>,
+) -> Result<Value, String> {
+    let params = params.cloned().unwrap_or(Value::Null);
+    let text = |key: &str| -> Option<String> {
+        params
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    };
+    match method {
+        "surface.container.open" => {
+            let url = text("url").ok_or("缺少 url")?;
+            let plugin_id = text("pluginId").ok_or("缺少 pluginId")?;
+            crate::surface_window::open(
+                app,
+                &url,
+                &plugin_id,
+                text("resolutionId").as_deref(),
+                text("title").as_deref(),
+            )
+        }
+        // 同一时刻只有一个沉浸窗口，实例 id 暂不参与隔离
+        "surface.container.minimize" => Ok(crate::surface_window::minimize(app)),
+        "surface.container.close" => Ok(crate::surface_window::close(app)),
+        other => Err(format!("未知方法：{other}")),
     }
 }
 

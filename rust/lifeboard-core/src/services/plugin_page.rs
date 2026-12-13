@@ -3,8 +3,8 @@
 //! 插件运行时给出的地址会进入**不挂 sandbox** 的 iframe：页面拥有自己的 origin，
 //! Cookie、登录态都归那个站点。因此这里统一做两件事：
 //!
-//! 1. 只接受本机/私网 http(s)，并拒绝宿主自身 origin（防止插件把宿主页面
-//!    伪装成自己的沉浸页）；
+//! 1. 接受本机/私网 http(s)，以及插件 manifest `httpAllowlist` 显式声明的公网域名；
+//!    拒绝宿主自身 origin（防止插件把宿主页面伪装成自己的沉浸页）；
 //! 2. 为每次 surface 解析登记一份不可变快照，返回不透明 `resolutionId`，
 //!    后续 skin 授权与注入只认这份快照，不接受前端再传地址。
 //!
@@ -57,9 +57,13 @@ fn store() -> &'static Mutex<VecDeque<PageResolution>> {
 
 /// 校验并规范化 surface 地址。
 ///
-/// 拒绝：非 http/https、带用户名密码、空主机、公网主机、宿主保留 origin
-/// （含 `LIFEBOARD_WEB_ORIGIN` 声明的实际开发 origin）。
-pub fn validate_surface_url(raw: &str) -> Option<PageTarget> {
+/// 拒绝：非 http/https、带用户名密码、空主机、既非私网又未命中 `allowlist` 的公网主机、
+/// 宿主保留 origin（含 `LIFEBOARD_WEB_ORIGIN` 声明的实际开发 origin）。
+///
+/// `allowlist` 是插件 manifest 的 `httpAllowlist`：私网主机不受它影响；
+/// 公网主机必须命中（精确域名或 `*.example.com` 子域通配），才允许进入沉浸页。
+/// 这样插件只能打开自己声明过的站点，任意公网 URL 仍会被拒。
+pub fn validate_surface_url(raw: &str, allowlist: &[String]) -> Option<PageTarget> {
     let value = raw.trim();
     if value.is_empty() || value.chars().count() > MAX_URL_CHARS {
         return None;
@@ -72,7 +76,9 @@ pub fn validate_surface_url(raw: &str) -> Option<PageTarget> {
         return None;
     }
     let host = url.host_str().filter(|host| !host.is_empty())?;
-    if !crate::plugins::package::is_private_host(host) {
+    let host_allowed = crate::plugins::package::is_private_host(host)
+        || crate::proxy::policy::is_host_allowed(host, allowlist);
+    if !host_allowed {
         return None;
     }
     let origin = url.origin().ascii_serialization();
@@ -169,28 +175,48 @@ mod tests {
     #[test]
     fn 只接受本机与私网地址() {
         assert_eq!(
-            validate_surface_url("http://127.0.0.1:3000/").map(|item| item.origin),
+            validate_surface_url("http://127.0.0.1:3000/", &[]).map(|item| item.origin),
             Some("http://127.0.0.1:3000".to_string())
         );
-        assert!(validate_surface_url("http://192.168.1.8:8080").is_some());
-        assert!(validate_surface_url("http://localhost:3000").is_some());
-        assert!(validate_surface_url("http://[::1]:3000").is_some());
+        assert!(validate_surface_url("http://192.168.1.8:8080", &[]).is_some());
+        assert!(validate_surface_url("http://localhost:3000", &[]).is_some());
+        assert!(validate_surface_url("http://[::1]:3000", &[]).is_some());
 
-        assert!(validate_surface_url("https://example.com").is_none());
-        assert!(validate_surface_url("file:///etc/passwd").is_none());
-        assert!(validate_surface_url("http://user:pass@127.0.0.1:3000").is_none());
-        assert!(validate_surface_url("").is_none());
+        assert!(validate_surface_url("https://example.com", &[]).is_none());
+        assert!(validate_surface_url("file:///etc/passwd", &[]).is_none());
+        assert!(validate_surface_url("http://user:pass@127.0.0.1:3000", &[]).is_none());
+        assert!(validate_surface_url("", &[]).is_none());
+    }
+
+    #[test]
+    fn 公网地址只有命中白名单才允许() {
+        let allow = vec!["linux.do".to_string()];
+        assert!(validate_surface_url("https://linux.do", &allow).is_some());
+        // 未声明或声明了别的域名：仍然拒绝
+        assert!(validate_surface_url("https://linux.do", &[]).is_none());
+        assert!(validate_surface_url("https://example.com", &allow).is_none());
+        // 私网不受白名单影响
+        assert!(validate_surface_url("http://127.0.0.1:3000", &[]).is_some());
+        // 通配只匹配子域，不含裸域
+        let wildcard = vec!["*.example.com".to_string()];
+        assert!(validate_surface_url("https://api.example.com", &wildcard).is_some());
+        assert!(validate_surface_url("https://example.com", &wildcard).is_none());
     }
 
     #[test]
     fn 拒绝宿主保留地址() {
-        assert!(validate_surface_url("https://appassets.lifeboard.local/index.html").is_none());
-        assert!(validate_surface_url("http://tauri.localhost/").is_none());
+        assert!(validate_surface_url("https://appassets.lifeboard.local/index.html", &[]).is_none());
+        assert!(validate_surface_url("http://tauri.localhost/", &[]).is_none());
+        // 即使命中白名单，宿主 origin 也必须拒绝
+        let allow = vec!["appassets.lifeboard.local".to_string()];
+        assert!(
+            validate_surface_url("https://appassets.lifeboard.local/index.html", &allow).is_none()
+        );
     }
 
     #[test]
     fn 快照按插件失效且数量有界() {
-        let target = validate_surface_url("http://127.0.0.1:3000/").unwrap();
+        let target = validate_surface_url("http://127.0.0.1:3000/", &[]).unwrap();
         invalidate_all();
         let mut ids = Vec::new();
         for _ in 0..(MAX_RESOLUTIONS + 2) {

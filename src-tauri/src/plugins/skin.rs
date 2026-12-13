@@ -22,6 +22,8 @@ use tauri::AppHandle;
 
 const ACTIVATE_BUDGET: Duration = Duration::from_millis(200);
 const CLEAR_WAIT: Duration = Duration::from_millis(800);
+/// 皮肤脚本默认注入主窗口；独立沉浸窗口通过 `set_for_window` 指定。
+pub const MAIN_WINDOW: &str = "main";
 static OP: OnceLock<Mutex<()>> = OnceLock::new();
 
 fn op_lock() -> MutexGuard<'static, ()> {
@@ -32,7 +34,20 @@ fn op_lock() -> MutexGuard<'static, ()> {
 
 /// 撤销授权、卸载、停用或覆盖安装前结束皮肤会话；失败句柄仍保留供重试。
 pub fn retire_all(app: &AppHandle) {
-    let _ = clear(app, Some(&json!({})));
+    let _ = clear_session(app, Some(&json!({})));
+}
+
+/// 关闭某窗口前只结束该窗口的会话，不影响另一个窗口的皮肤注册。
+pub fn retire_window(app: &AppHandle, window: &str) {
+    let _guard = op_lock();
+    for id in sessions().ids_in_window(window) {
+        let _ = cleanup_session(app, &id, Duration::ZERO);
+    }
+}
+
+/// 窗口已销毁：直接丢弃该窗口的会话记录（脚本已随 WebView2 一起消失）。
+pub fn drop_window(window: &str) {
+    sessions().drop_window(window);
 }
 
 pub fn handles(method: &str) -> bool {
@@ -45,12 +60,39 @@ pub fn dispatch(
     method: &str,
     params: Option<&Value>,
 ) -> Value {
+    dispatch_for_window(app, MAIN_WINDOW, registry, method, params)
+}
+
+/// 指定目标窗口的皮肤分派：独立沉浸窗口用自己的 WebView2 注入，避免落到主窗口。
+pub fn dispatch_for_window(
+    app: &AppHandle,
+    window: &str,
+    registry: Option<&PluginRegistry>,
+    method: &str,
+    params: Option<&Value>,
+) -> Value {
     let result = match method {
-        "surface.skin.set" => set(app, registry, params),
-        "surface.skin.clear" => clear(app, params),
+        "surface.skin.set" => set(app, window, registry, params),
+        "surface.skin.clear" => clear_session(app, params),
         _ => Err(BridgeError::method_not_found(method)),
     };
     match result {
+        Ok(value) => envelope_ok(value),
+        Err(error) => envelope_err(&error),
+    }
+}
+
+/// 为独立沉浸窗口准备皮肤（不经过桥信封）。
+///
+/// 返回与 `surface.skin.set` 相同的结果结构，供窗口在导航前判断是否放行。
+pub fn prepare_for_window(
+    app: &AppHandle,
+    window: &str,
+    registry: Option<&PluginRegistry>,
+    resolution_id: &str,
+) -> Value {
+    let params = json!({ "resolutionId": resolution_id });
+    match set(app, window, registry, Some(&params)) {
         Ok(value) => envelope_ok(value),
         Err(error) => envelope_err(&error),
     }
@@ -72,6 +114,7 @@ fn authorized(registry: &PluginRegistry, resolution: &PageResolution) -> bool {
 
 fn set(
     app: &AppHandle,
+    window: &str,
     registry: Option<&PluginRegistry>,
     params: Option<&Value>,
 ) -> Result<Value, BridgeError> {
@@ -112,10 +155,10 @@ fn set(
     let script = skin.script.as_deref().map(|path| read_asset(&archive, path)).transpose()?;
     let style = skin.style.as_deref().map(|path| read_asset(&archive, path)).transpose()?;
     let wrapped = wrap_script(&id, &resolution.origin, script.as_deref(), style.as_deref());
-    if !sessions().insert(&id) {
+    if !sessions().insert(&id, window) {
         return Ok(cleanup_pending("会话表已满，请先关闭其他沉浸页"));
     }
-    Ok(finish_set(app, &id, register(app, &id, wrapped, ACTIVATE_BUDGET)))
+    Ok(finish_set(app, &id, register(app, window, &id, wrapped, ACTIVATE_BUDGET)))
 }
 
 fn read_asset(
@@ -161,7 +204,9 @@ fn finish_set(app: &AppHandle, id: &str, outcome: RegistrationOutcome) -> Value 
 fn cleanup_session(app: &AppHandle, id: &str, timeout: Duration) -> Result<(), String> {
     sessions().retire(id);
     if let Some(handler) = sessions().wait_for_handler(id, timeout) {
-        let result = remove_script(app, &handler);
+        // 移除必须回到注册时的窗口：独立沉浸窗口的脚本不在主窗口的 WebView2 里
+        let window = sessions().window(id).unwrap_or_else(|| MAIN_WINDOW.to_string());
+        let result = remove_script(app, &window, &handler);
         sessions().removed(id, &handler, result.is_ok());
         result?;
     }
@@ -184,7 +229,7 @@ fn spawn_cleanup(app: &AppHandle, id: &str) {
         });
 }
 
-fn clear(app: &AppHandle, params: Option<&Value>) -> Result<Value, BridgeError> {
+fn clear_session(app: &AppHandle, params: Option<&Value>) -> Result<Value, BridgeError> {
     let id = resolution_id(params);
     let _operation = op_lock();
     let mut failures = Vec::new();

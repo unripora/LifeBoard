@@ -33,6 +33,14 @@ import kotlinx.coroutines.runBlocking
  * | `ctx.reportRawRecords(key, records, date?)` | 上报原始条目 |
  * | `ctx.reportMetricQueried(key, date?)` | 标记「查过但没数据」 |
  * | `ctx.report(key, value, at?)` | 事件型指标的即时累加上报 |
+ * | `ctx.storage.get(key)` | 读本插件实例私有小数据，返回字符串或 null |
+ * | `ctx.storage.set(key, value)` | 写一条（value 必须是字符串） |
+ * | `ctx.storage.remove(key)` | 删一条 |
+ * | `ctx.storage.clear()` | 清空本插件实例的存储 |
+ * | `ctx.storage.quota()` | 当前占用与上限（字节） |
+ * | `ctx.surface.read(spec)` | 声明式读取当前沉浸页（只读；需 manifest 声明） |
+ * | `ctx.surface.json(spec)` | 在沉浸页里同源 GET 取 JSON（需 manifest 声明） |
+ * | `ctx.auth.ensureSession(spec)` | 把沉浸页已有登录态同步到本插件 HTTP 会话（需 manifest 声明） |
  * | `ctx.log.d/i/w/e(tag, msg)` | 写宿主日志 |
  * | `ctx.pluginId()` | 取本插件 id |
  *
@@ -96,6 +104,46 @@ class JsPluginContextBridge(
      * 不支持后台任务，`ctx.task.run` 如实报错，插件回退到详情页进度环。
      */
     private val taskRuntimeProvider: (() -> PluginTaskRuntime?)? = null,
+    /**
+     * 页面读取通道（阶段 4.4）。
+     *
+     * 由平台注入：Android 把它接到独立沉浸容器的 WebView（声明式脚本由宿主生成）。
+     * 入参是插件 id（供宿主校验容器归属）与序列化后的读取规格；
+     * 返回宿主原始信封 `{"ok":true,"data":[...]}` 或 `{"ok":false,"error":"..."}`。
+     * 为 null 表示这一端没有读取能力，`ctx.surface.read` 如实报错。
+     */
+    private val surfaceReadProvider: (suspend (pluginId: String, specJson: String) -> String)? = null,
+    /**
+     * manifest 是否显式声明了 `ctx.surface.read`。
+     *
+     * 未声明的插件即使能调到函数也一律拒绝：读取站点内容属于敏感能力，
+     * 必须先在包里写明依赖，用户在信任弹窗/升级时才看得到。
+     */
+    private val surfaceReadDeclared: Boolean = false,
+    /**
+     * 把沉浸页已有的登录态同步到本插件的 HTTP 会话（`ctx.auth.ensureSession`）。
+     *
+     * 入参是插件 id 与可选 origin（null 表示「用该插件白名单的第一个站点」）；
+     * 返回宿主原始信封 `{"ok":true,"loggedIn":true,"cookieNames":[...],"reason":"..."}`。
+     * 为 null 表示这一端没有 WebView Cookie 通道（桌面），如实报错。
+     */
+    private val authEnsureSessionProvider: (suspend (pluginId: String, origin: String?) -> String)? = null,
+    /**
+     * manifest 是否显式声明了 `ctx.auth.ensureSession`。
+     *
+     * 与页面读取同理：接触站点登录态属于敏感能力，必须先在包里写明依赖。
+     */
+    private val authEnsureSessionDeclared: Boolean = false,
+    /**
+     * 在沉浸页里同源 GET 取 JSON 的通道（`ctx.surface.json`）。
+     *
+     * 入参是插件 id 与序列化规格 `{url, waitFor?}`；返回宿主原始信封
+     * `{"ok":true,"data":<任意 JSON>}` 或 `{"ok":false,"error":"..."}`。
+     * 为 null 表示这一端没有沉浸页通道，`ctx.surface.json` 如实报错。
+     */
+    private val surfaceJsonProvider: (suspend (pluginId: String, specJson: String) -> String)? = null,
+    /** manifest 是否显式声明了 `ctx.surface.json`；未声明一律拒绝 */
+    private val surfaceJsonDeclared: Boolean = false,
 ) : HostFunctionDispatcher {
 
     private val pluginContext: PluginContext get() = contextProvider()
@@ -120,8 +168,13 @@ class JsPluginContextBridge(
     /** 无 `tag` 通知的自增序号 */
     private var notifySeq = 0
 
-    /** 注册到 JS 的函数名清单，交给 [JsRuntime.registerHostFunctions]。 */
-    fun functionNames(): List<String> = JsHostFunctions.CONTEXT
+    /**
+     * 注册到 JS 的函数名清单，交给 [JsRuntime.registerHostFunctions]。
+     *
+     * `ctx.storage.*` 的实现也在这里（同为插件实例私有能力），因此一并注册：
+     * 只挂 [JsHostFunctions.CONTEXT] 会让 `ctx.storage` 在 JS 侧不存在。
+     */
+    fun functionNames(): List<String> = JsHostFunctions.CONTEXT + JsHostFunctions.STORAGE
 
     /**
      * 把本对象注册给运行时。调用后 JS 侧即可使用 `ctx.*`。
@@ -160,6 +213,14 @@ class JsPluginContextBridge(
                 "ctx.barcode.scan" -> scanBarcode(args.optBoolean(0, false))
                 "ctx.task.run" -> taskRun(args)
                 "ctx.task.status" -> taskStatus(args)
+                "ctx.surface.read" -> surfaceRead(args)
+                "ctx.surface.json" -> surfaceJson(args)
+                "ctx.auth.ensureSession" -> authEnsureSession(args)
+                "ctx.storage.get" -> storageGet(args)
+                "ctx.storage.set" -> storageSet(args)
+                "ctx.storage.remove" -> storageRemove(args)
+                "ctx.storage.clear" -> storageClear()
+                "ctx.storage.quota" -> storageQuota()
                 "ctx.log.d", "ctx.log.i", "ctx.log.w", "ctx.log.e" ->
                     log(name.substringAfterLast('.'), args.stringOrNull(0), args.stringOrNull(1))
                 "ctx.pluginId" -> PluginJson.quote(pluginId)
@@ -328,6 +389,128 @@ class JsPluginContextBridge(
         return if (target.path == root.path || target.path.startsWith(rootPath)) target else null
     }
 
+    // ---------- 插件私有小数据 ----------
+
+    /**
+     * `storage.json` 的一条记录。
+     *
+     * [updatedAt] 落盘为 `u` 字段；全量重写时原样保留其他条目的时间戳，
+     * 只有真正被写的那条会更新。
+     */
+    private class StorageEntry(val value: String, val updatedAt: Long)
+
+    /** `ctx.storage.get(key)`：没设置过返回 null。 */
+    private fun storageGet(args: PluginJsonArray): String {
+        val key = args.optStringOrNull(0)?.takeIf { isValidStorageKey(it) }
+            ?: return storageKeyError("storage.get")
+        val entry = readStorageEntries()[key] ?: return "null"
+        return PluginJson.quote(entry.value)
+    }
+
+    /** `ctx.storage.set(key, value)`：value 必须是字符串，key 与配额不合规时抛错。 */
+    private fun storageSet(args: PluginJsonArray): String {
+        val key = args.optStringOrNull(0)?.takeIf { isValidStorageKey(it) }
+            ?: return storageKeyError("storage.set")
+        val value = args.optStringOrNull(1)
+            ?: return HostFunctionDispatcher.error("storage.set 的 value 必须是字符串")
+        val valueBytes = value.toByteArray(Charsets.UTF_8).size
+        if (valueBytes > STORAGE_VALUE_LIMIT_BYTES) {
+            return HostFunctionDispatcher.error(
+                "storage.set 的单条数据超过 ${STORAGE_VALUE_LIMIT_BYTES / 1024} KiB 上限" +
+                    "（当前 $valueBytes 字节）"
+            )
+        }
+        val entries = readStorageEntries()
+        // 覆盖同名 key 时先扣掉旧值占用，避免「改小一点也报超限」
+        val previous = entries[key]?.value?.toByteArray(Charsets.UTF_8)?.size?.toLong() ?: 0L
+        val next = storageUsedBytes(entries) - previous + valueBytes
+        if (next > STORAGE_LIMIT_BYTES) {
+            return HostFunctionDispatcher.error(
+                "插件私有存储超过 1 MiB 上限（写入后 $next 字节），请先 remove 或 clear"
+            )
+        }
+        entries[key] = StorageEntry(value, System.currentTimeMillis())
+        writeStorageEntries(entries)
+        return "null"
+    }
+
+    /** `ctx.storage.remove(key)`：不存在也算成功。 */
+    private fun storageRemove(args: PluginJsonArray): String {
+        val key = args.optStringOrNull(0)?.takeIf { isValidStorageKey(it) }
+            ?: return storageKeyError("storage.remove")
+        val entries = readStorageEntries()
+        if (entries.remove(key) != null) writeStorageEntries(entries)
+        return "null"
+    }
+
+    /** `ctx.storage.clear()`：清空本插件实例的全部小数据。 */
+    private fun storageClear(): String {
+        writeStorageEntries(LinkedHashMap())
+        return "null"
+    }
+
+    /** `ctx.storage.quota()`：`{ used, limit }`，单位字节。 */
+    private fun storageQuota(): String {
+        val used = storageUsedBytes(readStorageEntries())
+        return PluginJsonObject().apply {
+            put("used", used)
+            put("limit", STORAGE_LIMIT_BYTES)
+        }.toString()
+    }
+
+    /** `storage.json`：插件私有目录下唯一一个文件，作用域天然是 pid + instanceId。 */
+    private fun storageFile(): java.io.File =
+        java.io.File(pluginContext.filesDirPath, STORAGE_FILE_NAME)
+
+    /**
+     * 读取 `entries`；文件缺失或内容损坏一律按空表处理。
+     *
+     * 不把解析错误抛给插件：磁盘写满、旧版本残留都可能让它读不出来，
+     * 「当作没有这条数据」比「整个插件调用失败」更容易自愈。
+     */
+    private fun readStorageEntries(): LinkedHashMap<String, StorageEntry> {
+        val entries = LinkedHashMap<String, StorageEntry>()
+        val file = storageFile()
+        if (!file.isFile) return entries
+        val doc = runCatching { PluginJsonObject(file.readText()) }.getOrNull() ?: return entries
+        val raw = doc.optJSONObject("entries") ?: return entries
+        raw.keys().forEach { key ->
+            val item = raw.optJSONObject(key) ?: return@forEach
+            // 没有 v 字段的脏条目直接忽略，避免把损坏数据当空串返回
+            if (!item.has("v")) return@forEach
+            entries[key] = StorageEntry(item.optString("v"), item.optLong("u", 0L))
+        }
+        return entries
+    }
+
+    /** 整表重写：条目量小（配额 1 MiB），全量写比增量维护简单且不会出现半表。 */
+    private fun writeStorageEntries(entries: Map<String, StorageEntry>) {
+        val raw = PluginJsonObject()
+        entries.forEach { (key, entry) ->
+            raw.put(
+                key,
+                PluginJsonObject().apply {
+                    put("v", entry.value)
+                    put("u", entry.updatedAt)
+                },
+            )
+        }
+        val doc = PluginJsonObject().apply {
+            put("version", STORAGE_FILE_VERSION)
+            put("entries", raw)
+        }
+        writeAtomically(storageFile(), doc.toString().toByteArray(Charsets.UTF_8))
+    }
+
+    /** 已用字节数：所有 value 的 UTF-8 字节数之和（与 Rust 端口径一致）。 */
+    private fun storageUsedBytes(entries: Map<String, StorageEntry>): Long =
+        entries.values.sumOf { it.value.toByteArray(Charsets.UTF_8).size.toLong() }
+
+    private fun isValidStorageKey(key: String): Boolean = STORAGE_KEY_REGEX.matches(key)
+
+    private fun storageKeyError(method: String): String =
+        HostFunctionDispatcher.error("$method 的 key 不合法：$STORAGE_KEY_RULE")
+
     // ---------- 宿主驱动任务 ----------
 
     /** `ctx.task.run({ kind, title, total?, unit?, cursor?, budgetMs? })` */
@@ -371,6 +554,179 @@ class JsPluginContextBridge(
         return "{\"id\":${snapshot.id},\"running\":${snapshot.running}," +
             "\"done\":${snapshot.done},\"total\":$total,\"message\":$message," +
             "\"failed\":${snapshot.failed},\"cancelled\":${snapshot.cancelled}}"
+    }
+
+    // ---------- 页面读取 ----------
+
+    /**
+     * `ctx.surface.read(spec)`：声明式读取当前沉浸页。
+     *
+     * 与宿主桥方法 `surface.read` 共用同一份实现（Android 是独立容器的 WebView），
+     * 这里只做宿主侧三件事：
+     * 1. manifest 必须显式声明 `ctx.surface.read`；
+     * 2. 当前平台必须接入了读取通道；
+     * 3. 规格必须是对象（具体字段白名单由平台实现校验）。
+     *
+     * 读取可能要等页面节点出现（最多 3 秒），因此走 [hostAsyncRunner] 返回挂起
+     * Promise；没有运行时接线（单测）时退回同步等待，保持可测性。
+     */
+    private fun surfaceRead(args: PluginJsonArray): String {
+        if (!surfaceReadDeclared) {
+            return HostFunctionDispatcher.error(
+                "未在 manifest.requires 声明 ${HostCapabilities.CTX_SURFACE_READ}，不能读取页面"
+            )
+        }
+        val provider = surfaceReadProvider
+            ?: return HostFunctionDispatcher.error("当前平台不支持页面读取")
+        val spec = args.optJSONObject(0)
+            ?: return HostFunctionDispatcher.error("surface.read 需要读取规格对象")
+        val specJson = spec.toString()
+        val call: suspend () -> String = { decodeReadEnvelope(provider(pluginId, specJson)) }
+        val runner = hostAsyncRunner
+            ?: return try {
+                runBlocking { call() }
+            } catch (e: Exception) {
+                HostFunctionDispatcher.error(e.message ?: "页面读取失败")
+            }
+        return runner(call)
+    }
+
+    /**
+     * 把平台信封收敛成插件可见的结果。
+     *
+     * 成功只下发 `data` 数组；失败抛异常（经 hostAsync 变成 Promise reject），
+     * 与 `ctx.http.*` 的失败语义一致——插件在 catch 里回落到站点 API。
+     */
+    private fun decodeReadEnvelope(raw: String): String {
+        val envelope = runCatching { PluginJsonObject(raw) }.getOrNull()
+            ?: throw IllegalStateException("页面读取返回了无法解析的结果")
+        if (!envelope.optBoolean("ok", false)) {
+            throw IllegalStateException(
+                envelope.optString("error").ifBlank { "页面读取失败" }
+            )
+        }
+        return envelope.optJSONArray("data")?.toString() ?: "[]"
+    }
+
+    /**
+     * `ctx.surface.json(spec)`：在插件自己的沉浸页里发起同源 GET，取回 JSON。
+     *
+     * ## 为什么需要它
+     *
+     * 有些站点（linux.do 等）用 Cloudflare 把人挡在外面：`ctx.http` 从宿主进程直连
+     * 是「机器客户端」，指纹不符直接被 403。而 WebView 顶层导航发出的同源请求带着
+     * 真实浏览器指纹和站点自己的 `cf_clearance`，能正常拿到 JSON。
+     *
+     * ## 宿主强制约束
+     *
+     * 1. 只允许 `manifest.httpAllowlist` 内的站点（防越权与 SSRF）；
+     * 2. 只允许 GET（写操作一律拒绝，避免插件借用户身份改数据）；
+     * 3. 有响应大小/超时/限流上限，具体数值由平台实现。
+     *
+     * 入参 `{ url, waitFor? }`；`waitFor` 是可选选择器，等页面出现该节点再请求。
+     * 成功下发 `data`（任意 JSON），失败抛异常（经 hostAsync 变 Promise reject）。
+     */
+    private fun surfaceJson(args: PluginJsonArray): String {
+        if (!surfaceJsonDeclared) {
+            return HostFunctionDispatcher.error(
+                "未在 manifest.requires 声明 ${HostCapabilities.CTX_SURFACE_JSON}，不能取页面数据"
+            )
+        }
+        val provider = surfaceJsonProvider
+            ?: return HostFunctionDispatcher.error("当前平台不支持在沉浸页取数据")
+        val spec = args.optJSONObject(0)
+            ?: return HostFunctionDispatcher.error("surface.json 需要规格对象 {url}")
+        if (spec.optString("url").isBlank()) {
+            return HostFunctionDispatcher.error("surface.json 需要 url")
+        }
+        val specJson = spec.toString()
+        val call: suspend () -> String = { decodeJsonEnvelope(provider(pluginId, specJson)) }
+        val runner = hostAsyncRunner
+            ?: return try {
+                runBlocking { call() }
+            } catch (e: Exception) {
+                HostFunctionDispatcher.error(e.message ?: "取页面数据失败")
+            }
+        return runner(call)
+    }
+
+    /**
+     * 收敛同源 GET 的信封：成功原样下发 `data`（站点返回什么插件就拿到什么），
+     * 失败抛异常。
+     *
+     * 不能像 [decodeReadEnvelope] 那样假定 `data` 是数组——JSON 接口外层常常是对象
+     * `{code:0,data:{...}}`，强行转数组会把内容丢掉。
+     */
+    private fun decodeJsonEnvelope(raw: String): String {
+        val envelope = runCatching { PluginJsonObject(raw) }.getOrNull()
+            ?: throw IllegalStateException("取页面数据返回了无法解析的结果")
+        if (!envelope.optBoolean("ok", false)) {
+            throw IllegalStateException(
+                envelope.optString("error").ifBlank { "取页面数据失败" }
+            )
+        }
+        // opt() 返回原生值（对象/数组/字符串），toString 对对象/数组是 JSON 文本
+        return envelope.opt("data")?.toString() ?: "null"
+    }
+
+    /**
+     * `ctx.auth.ensureSession(spec)`：把沉浸页里已有的登录态同步到本插件的 HTTP 会话。
+     *
+     * ## 为什么是这个方向
+     *
+     * 用户已经在插件自己的沉浸页里登录过，那份 Cookie 存在 WebView 的
+     * CookieManager；而 `ctx.http` 用的是宿主按插件派生出的独立 CookieJar。
+     * 两套存储互不相通，于是「用户明明已登录，取‘我的’数据仍返回匿名」。
+     * 这里只搬运**该插件白名单内站点自己那份** Cookie，不涉及宿主凭据，
+     * 也不需要用户重新登录。
+     *
+     * ## 入参
+     *
+     * `{ origin?: string }`；`origin` 必须是 manifest `httpAllowlist` 中的站点，
+     * 缺省取白名单第一个。返回值是状态对象而不是 Cookie 值——插件拿不到凭据原文，
+     * 只能知道「是否已就绪」。
+     *
+     * 返回 `{ loggedIn: boolean, cookieNames: string[], reason?: string }`。
+     * `loggedIn` 为 false 表示沉浸页还没有该站点的登录态，插件应引导用户去登录；
+     * 平台不支持/站点越权等硬失败才 reject。
+     */
+    private fun authEnsureSession(args: PluginJsonArray): String {
+        if (!authEnsureSessionDeclared) {
+            return HostFunctionDispatcher.error(
+                "未在 manifest.requires 声明 ${HostCapabilities.CTX_AUTH_ENSURE_SESSION}，不能同步登录态"
+            )
+        }
+        val provider = authEnsureSessionProvider
+            ?: return HostFunctionDispatcher.error("当前平台不支持同步沉浸页登录态")
+        val spec = args.optJSONObject(0)
+        val origin = spec?.optString("origin")?.trim().orEmpty()
+        val call: suspend () -> String = {
+            decodeAuthEnvelope(provider(pluginId, origin.ifEmpty { null }))
+        }
+        val runner = hostAsyncRunner
+            ?: return try {
+                runBlocking { call() }
+            } catch (e: Exception) {
+                HostFunctionDispatcher.error(e.message ?: "同步登录态失败")
+            }
+        return runner(call)
+    }
+
+    /** 把登录态迁移信封收敛成插件可见结果；硬失败抛异常（经 hostAsync 变 Promise reject） */
+    private fun decodeAuthEnvelope(raw: String): String {
+        val envelope = runCatching { PluginJsonObject(raw) }.getOrNull()
+            ?: throw IllegalStateException("同步登录态返回了无法解析的结果")
+        if (!envelope.optBoolean("ok", false)) {
+            throw IllegalStateException(
+                envelope.optString("reason").ifBlank { "同步登录态失败" }
+            )
+        }
+        val result = PluginJsonObject()
+        result.put("loggedIn", envelope.optBoolean("loggedIn", false))
+        result.put("cookieNames", envelope.optJSONArray("cookieNames") ?: PluginJsonArray())
+        val reason = envelope.optString("reason")
+        if (reason.isNotEmpty()) result.put("reason", reason)
+        return result.toString()
     }
 
     // ---------- 历史指标 ----------
@@ -632,6 +988,24 @@ class JsPluginContextBridge(
 
         /** `ctx.metricSeries` 的窗口上限：约一年，避免一次查询把整段历史拉出来 */
         private const val MAX_SERIES_DAYS = 366
+
+        /** 插件小数据存储文件名（与桌面端逐字一致） */
+        const val STORAGE_FILE_NAME = "storage.json"
+
+        /** `storage.json` 的结构版本 */
+        private const val STORAGE_FILE_VERSION = 1
+
+        /** key 规则：与 Rust / `ctx.d.ts` 声明一致 */
+        private val STORAGE_KEY_REGEX = Regex("[A-Za-z0-9._-]{1,128}")
+
+        /** key 不合规时的可读原因 */
+        private const val STORAGE_KEY_RULE = "只允许字母、数字、点、下划线、连字符，长度 1~128"
+
+        /** 单条 value 的字节上限（64 KiB） */
+        private const val STORAGE_VALUE_LIMIT_BYTES = 64 * 1024
+
+        /** 单插件实例的总量上限（1 MiB） */
+        private const val STORAGE_LIMIT_BYTES = 1024L * 1024
     }
 }
 

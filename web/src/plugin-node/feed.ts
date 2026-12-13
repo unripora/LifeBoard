@@ -11,6 +11,8 @@ export interface FeedItemView {
   thumbnail: string | null
   actionId: string | null
   payload: string
+  /** 点击后直接打开沉浸页的站内位置；非空时优先于 actionId */
+  launchRoute: string
 }
 
 const DATA_IMAGE = /^data:image\/(png|jpe?g|gif|webp|svg\+xml);/i
@@ -57,6 +59,7 @@ export function feedItemsOf(items: PluginFeedItemDto[] | null | undefined): Feed
       thumbnail: safeThumbnail(item.thumbnailUri),
       actionId: item.actionId ?? null,
       payload: item.payload ?? '',
+      launchRoute: (item.launchRoute ?? '').trim(),
     })
     if (out.length >= FEED_MAX_ITEMS) break
   }

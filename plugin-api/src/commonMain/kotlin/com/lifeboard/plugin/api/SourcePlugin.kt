@@ -158,6 +158,39 @@ interface SourcePlugin {
     suspend fun webPage(context: PluginContext, budgetMs: Long): String? = null
 
     /**
+     * 带站内位置的沉浸页地址（可选）。
+     *
+     * 用户从卡片/顶栏卡片点击具体条目时，宿主把该条目的 `launchRoute`
+     * 原样传进来，插件据此返回指向该位置的地址（如 `https://site#/t/123`）。
+     * **宿主不拼路由**：不同站点的路由形态差别太大，只有插件自己知道怎么拼。
+     *
+     * 默认实现忽略 `route` 并退回 {@link webPage}，旧插件无须改动。
+     * 插件不处理这个位置时，返回首页地址即可，宿主不会报错。
+     *
+     * @param route 来自节点的 `launchRoute`，非空且已限长
+     */
+    suspend fun webPageRoute(context: PluginContext, budgetMs: Long, route: String): String? =
+        webPage(context, budgetMs)
+
+    /**
+     * 运行期下发给插件网页的配置（可选）。
+     *
+     * 用户打开插件的网页入口时，宿主会带 1500ms 超时调用本方法，把结果注入
+     * iframe 的 `init` 消息，页面通过 `window.lifeboard.config` 读取。
+     * 返回任意可 JSON 序列化对象（建议用 Map / List / 基本类型）：服务器地址、
+     * 偏好、主题等**非敏感**内容，由插件自己决定。
+     *
+     * 序列化后不得超过 64 KiB；超限、抛异常或超时一律按 `null` 处理，
+     * 不得让详情页加载失败。**不得放密钥、令牌或凭据**——这段内容会进入插件网页。
+     *
+     * 未实现时返回 `null`；插件未受信任时宿主不会调用本方法。
+     *
+     * @param instanceId 当前账号实例；默认实例为空串
+     * @return JSON 文本（宿主负责解析与限长），或 `null`
+     */
+    suspend fun webConfig(context: PluginContext, instanceId: String = ""): String? = null
+
+    /**
      * 用户在详情页触发了某个交互。
      *
      * 所有交互节点共用这一个入口：

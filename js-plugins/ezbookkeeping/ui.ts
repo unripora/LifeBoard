@@ -75,56 +75,89 @@ export function buildDetail(status: ConsumerStatus): UiNode {
         });
     }
 
-    // 同步进度环：一眼看出「已推多少 / 还剩多少」，避免误以为一直卡在同一批
-    if (status.datasetSeq > 0) {
-        const remaining = Math.max(0, status.datasetSeq - status.consumedSeq);
-        const fraction = Math.min(1, status.consumedSeq / status.datasetSeq);
-        children.push({
-            type: 'chart',
-            chart: {
-                kind: 'progressRing',
-                fraction,
-                centerText: `${Math.round(fraction * 100)}%`,
-                subtitle: `已同步 ${status.consumedSeq} / ${status.datasetSeq} 条，剩余 ${remaining}`,
-            },
+    // 同步状态卡：详情页与主界面页签渲染同一棵子树，所以所有状态在这里给全，
+    // 不等配置完才出现——否则用户先加到页签时只会看到一张空白卡
+    const remaining = Math.max(0, status.datasetSeq - status.consumedSeq);
+    const syncChildren: UiNode[] = [
+        {
+            type: 'keyValue',
+            entries: [
+                {
+                    key: '连接',
+                    value: status.configured ? status.baseUrl : '未配置',
+                    tone: status.configured ? 'ok' : 'warn',
+                },
+                {
+                    key: '同步进度',
+                    value:
+                        status.datasetSeq > 0
+                            ? `已同步 ${status.consumedSeq} / ${status.datasetSeq} 条，剩余 ${remaining}`
+                            : '尚未读取数据集',
+                },
+                { key: '上次同步', value: run ? formatTime(run.at) : '尚未同步' },
+                { key: '推送 / 跳过 / 变更', value: run ? `${run.pushed} / ${run.skipped} / ${run.changed}` : '—' },
+                {
+                    key: '失败',
+                    value: run ? String(run.failed) : '0',
+                    tone: run && run.failed > 0 ? 'warn' : 'neutral',
+                },
+                { key: '待修复', value: `${status.pending} 笔`, tone: status.pending > 0 ? 'warn' : 'neutral' },
+                { key: '已跳过', value: `${status.skipped} 笔` },
+                { key: '上游已变', value: `${status.changed} 笔`, tone: status.changed > 0 ? 'warn' : 'neutral' },
+                {
+                    key: '账户同步',
+                    value: status.accountSync
+                        ? `已扫描 ${status.accountSync.accounts} 个账户 · ${formatTime(status.accountSync.scannedAt)}`
+                        : '尚未执行',
+                },
+            ],
+        },
+        // 进度环：一眼看出「已推多少 / 还剩多少」，避免误以为一直卡在同一批
+        ...(status.datasetSeq > 0
+            ? [
+                  {
+                      type: 'chart' as const,
+                      chart: {
+                          kind: 'progressRing' as const,
+                          fraction: Math.min(1, status.consumedSeq / status.datasetSeq),
+                          centerText: `${Math.round(
+                              Math.min(1, status.consumedSeq / status.datasetSeq) * 100,
+                          )}%`,
+                          subtitle: `已同步 ${status.consumedSeq} / ${status.datasetSeq} 条，剩余 ${remaining}`,
+                      },
+                  },
+              ]
+            : []),
+        {
+            type: 'row',
+            children: [
+                { type: 'button', label: '立即同步', actionId: 'sync-now', primary: true },
+                { type: 'button', label: '打开 ezBookkeeping', launch: 'surface' },
+            ],
+        },
+    ];
+    if (!status.configured) {
+        syncChildren.unshift({
+            type: 'text',
+            card: false,
+            tone: 'warn',
+            body: '尚未配置地址与账号密码：请回插件详情页点「登录」，配置完成后这里会自动有数据。',
         });
     }
 
     children.push({
-        type: 'keyValue',
-        entries: [
-            {
-                key: '同步进度',
-                value:
-                    status.datasetSeq > 0
-                        ? `${status.consumedSeq} / ${status.datasetSeq} 条（剩余 ${Math.max(
-                              0,
-                              status.datasetSeq - status.consumedSeq,
-                          )}）`
-                        : '尚未读取数据集',
-            },
-            { key: '上次同步', value: run ? formatTime(run.at) : '尚未同步' },
-            { key: '推送 / 跳过 / 变更', value: run ? `${run.pushed} / ${run.skipped} / ${run.changed}` : '—' },
-            { key: '失败', value: run ? String(run.failed) : '0', tone: run && run.failed > 0 ? 'warn' : 'neutral' },
-            { key: '待修复', value: String(status.pending), tone: status.pending > 0 ? 'warn' : 'neutral' },
-            { key: '已跳过', value: String(status.skipped) },
-            { key: '上游已变', value: String(status.changed), tone: status.changed > 0 ? 'warn' : 'neutral' },
-            {
-                key: '账户同步',
-                value: status.accountSync
-                    ? `已扫描 ${status.accountSync.accounts} 个账户 · ${formatTime(status.accountSync.scannedAt)}`
-                    : '尚未执行',
-            },
-        ],
+        type: 'column',
+        card: true,
+        title: '同步状态',
+        widget: { id: 'eb-sync-status', title: '同步状态', size: 'large' },
+        children: syncChildren,
     });
 
     children.push({
         type: 'row',
         children: [
-            { type: 'button', label: '立即同步', actionId: 'sync-now', primary: true },
             { type: 'button', label: '预览', actionId: 'sync-dry-run' },
             { type: 'button', label: '同步账户', actionId: 'sync-accounts' },
-            { type: 'button', label: '打开 ezBookkeeping', launch: 'surface' },
         ],
     });
 

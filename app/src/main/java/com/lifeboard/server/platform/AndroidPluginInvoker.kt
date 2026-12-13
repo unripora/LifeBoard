@@ -63,7 +63,11 @@ class AndroidPluginInvoker(
         pluginId: String,
         instanceId: String,
         budgetMs: Long,
-    ): String? = PluginManager.webPage(appContext, pluginId, instanceId, budgetMs)
+        route: String,
+    ): String? = PluginManager.webPage(appContext, pluginId, instanceId, budgetMs, route)
+
+    override suspend fun webConfig(pluginId: String, instanceId: String): String? =
+        PluginManager.webConfig(appContext, pluginId, instanceId)
 
     override suspend fun onAction(
         pluginId: String,

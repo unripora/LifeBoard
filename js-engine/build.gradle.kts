@@ -59,9 +59,9 @@ android {
             //   - armeabi-v7a：更老的 32 位设备。之前只打 arm64，
             //     装上就是启动闪退（`UnsatisfiedLinkError`），而这类机器
             //     在国内存量不小，缺它等于把这批用户全挡在门外
-            //   - x86 / x86_64：仅模拟器需要。真机市场份额为零，
-            //     真要跑模拟器时在下面临时加一行即可
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            //   - x86 / x86_64：仅模拟器需要。真机市场份额为零；
+            //     当前保留 x86_64 用于模拟器回归，x86 仍不打包
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }
     }
 

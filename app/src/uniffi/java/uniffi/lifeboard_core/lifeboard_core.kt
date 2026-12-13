@@ -754,7 +754,7 @@ internal interface UniffiCallbackInterfaceHostPluginInvokerMethod8 : com.sun.jna
     fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,`uniffiOutReturn`: ByteByReference,uniffiCallStatus: UniffiRustCallStatus,)
 }
 internal interface UniffiCallbackInterfaceHostPluginWebMethod0 : com.sun.jna.Callback {
-    fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`purpose`: RustBuffer.ByValue,`budgetMs`: Int,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
+    fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`purpose`: RustBuffer.ByValue,`budgetMs`: Int,`route`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
 }
 internal interface UniffiCallbackInterfaceHostPluginWebMethod1 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`requestJson`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
@@ -1582,7 +1582,7 @@ fun uniffi_lifeboard_core_fn_free_hostpluginweb(`ptr`: Pointer,uniffi_out_err: U
 ): Unit
 fun uniffi_lifeboard_core_fn_init_callback_vtable_hostpluginweb(`vtable`: UniffiVTableCallbackInterfaceHostPluginWeb,
 ): Unit
-fun uniffi_lifeboard_core_fn_method_hostpluginweb_page_json(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`purpose`: RustBuffer.ByValue,`budgetMs`: Int,uniffi_out_err: UniffiRustCallStatus, 
+fun uniffi_lifeboard_core_fn_method_hostpluginweb_page_json(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`purpose`: RustBuffer.ByValue,`budgetMs`: Int,`route`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_lifeboard_core_fn_method_hostpluginweb_fetch_json(`ptr`: Pointer,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`requestJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
@@ -1885,7 +1885,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_lifeboard_core_checksum_method_hostplugininvoker_submit_session() != 53716.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_lifeboard_core_checksum_method_hostpluginweb_page_json() != 64512.toShort()) {
+    if (lib.uniffi_lifeboard_core_checksum_method_hostpluginweb_page_json() != 27512.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_lifeboard_core_checksum_method_hostpluginweb_fetch_json() != 44032.toShort()) {
@@ -5265,8 +5265,10 @@ public interface HostPluginWeb {
      *
      * `purpose` 为 `surface` 时才允许调用插件运行时钩子，
      * `budget_ms` 是该次运行时解析的剩余预算（毫秒）。
+     * `route` 是入口带来的站内位置（对应节点 `launchRoute`），为空表示进首页；
+     * 宿主只透传，由插件拼进它返回的地址。
      */
-    fun `pageJson`(`pluginId`: kotlin.String, `instanceId`: kotlin.String, `purpose`: kotlin.String, `budgetMs`: kotlin.UInt): kotlin.String?
+    fun `pageJson`(`pluginId`: kotlin.String, `instanceId`: kotlin.String, `purpose`: kotlin.String, `budgetMs`: kotlin.UInt, `route`: kotlin.String): kotlin.String?
     
     /**
      * `request_json` 字段与 `PluginWebRequest` 一致。
@@ -5367,12 +5369,14 @@ open class HostPluginWebImpl: Disposable, AutoCloseable, HostPluginWeb
      *
      * `purpose` 为 `surface` 时才允许调用插件运行时钩子，
      * `budget_ms` 是该次运行时解析的剩余预算（毫秒）。
-     */override fun `pageJson`(`pluginId`: kotlin.String, `instanceId`: kotlin.String, `purpose`: kotlin.String, `budgetMs`: kotlin.UInt): kotlin.String? {
+     * `route` 是入口带来的站内位置（对应节点 `launchRoute`），为空表示进首页；
+     * 宿主只透传，由插件拼进它返回的地址。
+     */override fun `pageJson`(`pluginId`: kotlin.String, `instanceId`: kotlin.String, `purpose`: kotlin.String, `budgetMs`: kotlin.UInt, `route`: kotlin.String): kotlin.String? {
             return FfiConverterOptionalString.lift(
     callWithPointer {
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_method_hostpluginweb_page_json(
-        it, FfiConverterString.lower(`pluginId`),FfiConverterString.lower(`instanceId`),FfiConverterString.lower(`purpose`),FfiConverterUInt.lower(`budgetMs`),_status)
+        it, FfiConverterString.lower(`pluginId`),FfiConverterString.lower(`instanceId`),FfiConverterString.lower(`purpose`),FfiConverterUInt.lower(`budgetMs`),FfiConverterString.lower(`route`),_status)
 }
     }
     )
@@ -5406,7 +5410,7 @@ open class HostPluginWebImpl: Disposable, AutoCloseable, HostPluginWeb
 // Put the implementation in an object so we don't pollute the top-level namespace
 internal object uniffiCallbackInterfaceHostPluginWeb {
     internal object `pageJson`: UniffiCallbackInterfaceHostPluginWebMethod0 {
-        override fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`purpose`: RustBuffer.ByValue,`budgetMs`: Int,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
+        override fun callback(`uniffiHandle`: Long,`pluginId`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,`purpose`: RustBuffer.ByValue,`budgetMs`: Int,`route`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
             val uniffiObj = FfiConverterTypeHostPluginWeb.handleMap.get(uniffiHandle)
             val makeCall = { ->
                 uniffiObj.`pageJson`(
@@ -5414,6 +5418,7 @@ internal object uniffiCallbackInterfaceHostPluginWeb {
                     FfiConverterString.lift(`instanceId`),
                     FfiConverterString.lift(`purpose`),
                     FfiConverterUInt.lift(`budgetMs`),
+                    FfiConverterString.lift(`route`),
                 )
             }
             val writeReturn = { value: kotlin.String? -> uniffiOutReturn.setValue(FfiConverterOptionalString.lower(value)) }

@@ -923,6 +923,7 @@ function actionCard(view) {
     card: true,
     title: "\u7B7E\u5230",
     spacing: "compact",
+    widget: { id: "nte-sign", title: "\u7B7E\u5230", size: "large" },
     children
   };
 }
@@ -931,6 +932,7 @@ function guestCard(view) {
     type: "column",
     card: true,
     title: "\u8FD8\u6CA1\u6709\u767B\u5F55",
+    widget: { id: "nte-sign", title: "\u7B7E\u5230", size: "large" },
     children: [
       {
         type: "text",

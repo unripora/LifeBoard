@@ -10,6 +10,8 @@ import com.lifeboard.shared.plugin.PluginTrustStore
 import com.lifeboard.shared.plugin.TrustState
 import com.lifeboard.shared.plugin.TrustVerdict
 import com.lifeboard.shared.plugin.fs.PluginFileSystem
+import com.lifeboard.shared.plugin.session.OriginSessionStore
+import com.lifeboard.shared.plugin.session.WebChallengeProvider
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 
@@ -95,6 +97,43 @@ class JsPluginLoader(
      * 为 null 时也不会创建 [PluginTaskRuntime]，避免空转协程。
      */
     private val taskBridge: PluginTaskBridge? = null,
+    /**
+     * 平台侧过盾实现（Cloudflare challenge）。
+     *
+     * 由各端装配时注入（Android 传内置 WebView 实现）；不传表示当前平台不支持
+     * 主动过盾，`ctx.http` 命中挑战时原样返回 403。透传给 [JsHttpBridge]。
+     */
+    private val webChallengeProvider: WebChallengeProvider? = null,
+    /**
+     * clearance 会话存储。
+     *
+     * 装配时应与插件网页后端（`http.fetch`）共用同一实例，否则同一次过盾
+     * 结果在两条链路之间不可见，会反复触发挑战。不传则本加载器自持一份。
+     */
+    private val originSessions: OriginSessionStore? = null,
+    /**
+     * 页面读取通道（阶段 4.4，`ctx.surface.read`）。
+     *
+     * 由平台注入：Android 接到独立沉浸容器的 WebView；桌面 Rust 运行时暂未接入。
+     * 为 null 时不提供该能力——声明了 `ctx.surface.read` 的插件在能力协商阶段
+     * 会被拒载，而不是运行时才报 `is not a function`。
+     */
+    private val surfaceReadProvider: (suspend (pluginId: String, specJson: String) -> String)? = null,
+    /**
+     * 读取沉浸页 WebView 当前 Cookie 的平台能力（`ctx.auth.ensureSession`）。
+     *
+     * 由平台注入（Android 读 CookieManager）；为 null 表示这一端没有 WebView
+     * Cookie 通道，声明了该能力的插件会被拒载。真实迁移在 [JsHttpBridge] 内完成：
+     * 它把这批 Cookie 写进插件自己的 CookieJar，插件随后用 `ctx.http` 取「我的」数据。
+     */
+    private val webCookieProvider: com.lifeboard.shared.plugin.session.WebCookieProvider? = null,
+    /**
+     * 在沉浸页里同源 GET 取 JSON 的通道（`ctx.surface.json`）。
+     *
+     * 由平台注入：Android 接到沉浸容器的 WebView（复用或静默拉起）。
+     * 为 null 时不提供该能力，声明了 `ctx.surface.json` 的插件在能力协商阶段被拒载。
+     */
+    private val surfaceJsonProvider: (suspend (pluginId: String, specJson: String) -> String)? = null,
 ) {
 
     /**
@@ -1068,12 +1107,31 @@ class JsPluginLoader(
 
             // 能力协商：显式声明 requires 的插件必须在执行入口前满足全部必需能力。
             // 缺省不校验——旧包没有这个字段，强制校验会让它们全部被拒。
-            val unmet = HostCapabilities.unmet(manifest.requires)
+            val unmet = HostCapabilities.unmet(manifest.requires).toMutableList()
+            // 页面读取依赖平台注入的通道：没有接入的端（当前桌面 Kotlin 运行时）
+            // 即便契约里存在该能力，也不能对插件谎称可用。
+            if (surfaceReadProvider == null &&
+                HostCapabilities.CTX_SURFACE_READ in manifest.requires
+            ) {
+                unmet += HostCapabilities.CTX_SURFACE_READ
+            }
+            // 登录态迁移依赖 WebView Cookie 通道：没有 WebView 的端（桌面）不放行
+            if (webCookieProvider == null &&
+                HostCapabilities.CTX_AUTH_ENSURE_SESSION in manifest.requires
+            ) {
+                unmet += HostCapabilities.CTX_AUTH_ENSURE_SESSION
+            }
+            // 同源取 JSON 同样依赖沉浸页通道
+            if (surfaceJsonProvider == null &&
+                HostCapabilities.CTX_SURFACE_JSON in manifest.requires
+            ) {
+                unmet += HostCapabilities.CTX_SURFACE_JSON
+            }
             if (unmet.isNotEmpty()) {
                 return LoadResult.Failure(
                     BrokenJsPlugin(
                         archiveName,
-                        HostCapabilities.rejectReason(manifest.requires, unmet),
+                        HostCapabilities.rejectReason(manifest.requires, unmet.distinct()),
                     )
                 )
             }
@@ -1184,6 +1242,20 @@ class JsPluginLoader(
         // 任务驱动同样要等插件实例构造后才能绑定 taskStep
         val taskHolder = arrayOfNulls<PluginTaskRuntime>(1)
 
+        // 登录态迁移：真正执行者是 HTTP 桥（持有本插件 CookieJar），它在后面才构造，
+        // 所以这里用一个延迟到调用时才取 holder 的 lambda。
+        // 默认站点取白名单首项拼成 https origin；插件也可显式传 origin 覆盖。
+        val defaultOrigin = manifest.httpAllowlist.firstOrNull()
+            ?.let { "https://${it.removePrefix("*.")}" }
+        val authProvider: suspend (String, String?) -> String = { _, origin ->
+            httpHolder[0]?.ensureSessionFromWeb(
+                origin = origin,
+                sessionName = null,
+                allowedHosts = manifest.httpAllowlist,
+                defaultOrigin = defaultOrigin,
+            ) ?: """{"ok":false,"loggedIn":false,"reason":"插件运行时尚未就绪"}"""
+        }
+
         val startResult = runtime.start(
             modules = sources,
             entry = manifest.entry,
@@ -1199,6 +1271,17 @@ class JsPluginLoader(
                     runtime.hostAsync(block) { json -> json }
                 },
                 taskRuntimeProvider = { taskHolder[0] },
+                surfaceReadProvider = surfaceReadProvider,
+                // 未声明就不放行：读取站点内容是敏感能力，必须先写进 manifest
+                surfaceReadDeclared =
+                    HostCapabilities.CTX_SURFACE_READ in manifest.requires,
+                // 登录态迁移的实际执行者是 HTTP 桥（它持有本插件的 CookieJar），
+                // 桥在后面才构造，这里用 holder 延迟取
+                authEnsureSessionProvider = authProvider,
+                authEnsureSessionDeclared =
+                    HostCapabilities.CTX_AUTH_ENSURE_SESSION in manifest.requires,
+                surfaceJsonProvider = surfaceJsonProvider,
+                surfaceJsonDeclared = HostCapabilities.CTX_SURFACE_JSON in manifest.requires,
             )
             // WebSocket 桥同样只持有 runtime：OkHttp 回调在别的线程，
             // 帧统一投回插件专用线程再落地 Promise
@@ -1230,6 +1313,13 @@ class JsPluginLoader(
                     ws.installPinnedCa(der)
                     live.installPinnedCa(der)
                 },
+                // 命中 Cloudflare 挑战时由平台弹出内置 WebView 过盾；
+                // 未注入时命中挑战原样返回 403，不做重试
+                challengeProvider = webChallengeProvider,
+                // 与网页后端共用同一份 clearance 会话，避免两条链路重复过盾
+                originSessions = originSessions ?: OriginSessionStore("js"),
+                // 沉浸页 Cookie 通道：ctx.auth.ensureSession 靠它把登录态搬到本插件会话
+                webCookieProvider = webCookieProvider,
             )
             val crypto = JsCryptoBridge()
             // 数据集总线：写归属由加载器绑定，读必须命中 manifest.consumes 且已授权

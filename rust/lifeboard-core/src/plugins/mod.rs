@@ -22,6 +22,7 @@
 //! | [`package`] | `.jsplugin`/目录读取、manifest 校验、内容哈希 |
 //! | [`runtime`] | 把上述能力装配成可调用的插件实例 |
 
+pub mod capabilities;
 pub mod ctx;
 pub mod dataset;
 pub mod dataset_store;

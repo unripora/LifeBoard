@@ -1,0 +1,832 @@
+/*
+ * LINUX DO 网页视图样式。
+ *
+ * 配色跟随宿主（iOS 风格）：主色 #007AFF、页面底 #F2F2F7、卡片 #FFFFFF，
+ * 深色下换成 #0A84FF / #000000 / #1C1C1E。全部走 CSS 变量，方便统一调整。
+ */
+
+:root {
+    --primary: #007aff;
+    --bg: #f2f2f7;
+    --card: #ffffff;
+    --text: #1c1c1e;
+    --secondary: #6c6c70;
+    --separator: rgba(60, 60, 67, 0.12);
+    --fill: rgba(120, 120, 128, 0.12);
+    --radius: 10px;
+    --pad: 16px;
+    color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root {
+        --primary: #0a84ff;
+        --bg: #000000;
+        --card: #1c1c1e;
+        --text: #ffffff;
+        --secondary: #8e8e93;
+        --separator: rgba(84, 84, 88, 0.6);
+        --fill: rgba(120, 120, 128, 0.24);
+        color-scheme: dark;
+    }
+}
+
+* {
+    box-sizing: border-box;
+}
+
+html,
+body {
+    margin: 0;
+    padding: 0;
+}
+
+body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Helvetica Neue', sans-serif;
+    font-size: 15px;
+    line-height: 1.5;
+    -webkit-text-size-adjust: 100%;
+    overflow-wrap: break-word;
+}
+
+button {
+    font-family: inherit;
+    font-size: inherit;
+    color: inherit;
+    cursor: pointer;
+}
+
+/* ---------------------------------------------------------------- 顶栏 */
+
+.bar {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    padding: 10px var(--pad) 8px;
+    background: var(--bg);
+    border-bottom: 1px solid var(--separator);
+}
+
+.bar-top {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.bar-title {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: 0.2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.bar-title.topic-title {
+    font-size: 17px;
+    font-weight: 600;
+}
+
+.icon-button {
+    flex: none;
+    padding: 6px 12px;
+    border: none;
+    border-radius: 999px;
+    background: var(--fill);
+    color: var(--primary);
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.icon-button.back {
+    padding: 6px 10px 6px 6px;
+    background: transparent;
+}
+
+/* 通知入口：未读数变化时按文案自适应宽度 */
+.icon-button.inbox {
+    font-variant-numeric: tabular-nums;
+}
+
+.tabs {
+    display: flex;
+    gap: 2px;
+    margin-top: 8px;
+    padding: 2px;
+    border-radius: 9px;
+    background: var(--fill);
+}
+
+.tab {
+    flex: 1;
+    padding: 6px 0;
+    border: none;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--secondary);
+    font-size: 14px;
+    font-weight: 500;
+}
+
+.tab.active {
+    background: var(--card);
+    color: var(--text);
+    font-weight: 600;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+
+/* ---------------------------------------------------------------- 列表 */
+
+.list {
+    padding: 10px var(--pad) 24px;
+}
+
+.item {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    margin-bottom: 8px;
+    padding: 12px;
+    border-radius: var(--radius);
+    background: var(--card);
+}
+
+.item:active {
+    opacity: 0.7;
+}
+
+.item-main {
+    flex: 1;
+    min-width: 0;
+}
+
+.item-title {
+    display: -webkit-box;
+    overflow: hidden;
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 1.4;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+}
+
+.item-meta {
+    margin-top: 6px;
+    color: var(--secondary);
+    font-size: 12px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.item-thumb {
+    flex: none;
+    width: 64px;
+    height: 64px;
+    border-radius: 8px;
+    object-fit: cover;
+    background: var(--fill);
+}
+
+/* ---------------------------------------------------------------- 详情 */
+
+.posts {
+    padding: 10px var(--pad) 24px;
+}
+
+.post {
+    margin-bottom: 8px;
+    padding: 12px var(--pad) 4px;
+    border-radius: var(--radius);
+    background: var(--card);
+}
+
+.post-head {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--secondary);
+}
+
+.post-user {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text);
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.post-user:not(:disabled):active {
+    color: var(--primary);
+}
+
+.post-floor {
+    color: var(--primary);
+    font-weight: 600;
+}
+
+.post-time {
+    margin-left: auto;
+    flex: none;
+}
+
+.post-reply {
+    margin-top: 4px;
+    color: var(--secondary);
+    font-size: 12px;
+}
+
+/* 楼层操作条：点赞 / 编辑 / 删除 */
+.post-foot {
+    display: flex;
+    gap: 8px;
+    padding-top: 6px;
+    border-top: 1px solid var(--separator);
+}
+
+.post-action {
+    min-height: 32px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: 16px;
+    background: var(--fill);
+    color: var(--secondary);
+    font-size: 13px;
+}
+
+.post-action:active {
+    opacity: 0.7;
+}
+
+.post-action.like.active {
+    background: rgba(255, 59, 48, 0.14);
+    color: #ff3b30;
+}
+
+.post-action.danger {
+    color: #ff3b30;
+}
+
+/* 登录态提示条 */
+.auth-banner {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 8px 0 0;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: rgba(255, 149, 0, 0.14);
+    color: var(--text);
+    font-size: 12px;
+}
+
+.auth-banner.broken {
+    background: rgba(255, 59, 48, 0.14);
+}
+
+.auth-text {
+    flex: 1;
+    min-width: 0;
+    word-break: break-word;
+}
+
+.auth-action {
+    flex: none;
+    min-height: 28px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 14px;
+    background: var(--card);
+    color: var(--primary);
+    font-size: 12px;
+}
+
+/* 收藏按钮选中态 */
+.bar-top .bookmark.active {
+    color: var(--primary);
+    font-weight: 600;
+}
+
+/* 回复入口：贴在页底，滚动内容之上 */
+.reply-fab {
+    position: sticky;
+    bottom: 16px;
+    display: block;
+    width: 100%;
+    min-height: 44px;
+    margin: 16px 0 4px;
+    border: 0;
+    border-radius: 22px;
+    background: var(--primary);
+    color: #fff;
+    font-size: 15px;
+    font-weight: 600;
+    box-shadow: 0 4px 14px rgba(0, 122, 255, 0.32);
+}
+
+/* 编辑器浮层 */
+.editor-overlay {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    align-items: flex-end;
+    background: rgba(0, 0, 0, 0.4);
+    z-index: 50;
+}
+
+.editor-panel {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    max-height: 88vh;
+    padding: 12px var(--pad) calc(var(--pad) + env(safe-area-inset-bottom, 0px));
+    border-radius: 16px 16px 0 0;
+    background: var(--card);
+}
+
+.editor-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 8px;
+}
+
+.editor-title {
+    flex: 1;
+    font-size: 15px;
+    font-weight: 600;
+}
+
+.editor-input {
+    flex: 1;
+    min-height: 34vh;
+    max-height: 56vh;
+    padding: 10px;
+    border: 1px solid var(--separator);
+    border-radius: 10px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 15px;
+    line-height: 1.6;
+    resize: vertical;
+}
+
+.editor-foot {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 10px;
+}
+
+/* 工具栏：横向排列、可滚动，窄屏不换行挤压输入区 */
+.editor-tools {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 8px;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+}
+
+.editor-tool {
+    flex: none;
+    min-height: 30px;
+    padding: 0 12px;
+    border: 1px solid var(--separator);
+    border-radius: 15px;
+    background: var(--bg);
+    color: var(--text);
+    font-size: 13px;
+}
+
+.editor-tool:disabled {
+    opacity: 0.5;
+}
+
+.editor-preview {
+    display: none;
+    max-height: 30vh;
+    margin-top: 8px;
+    padding: 10px;
+    overflow-y: auto;
+    border-radius: 10px;
+    background: var(--fill);
+    font-size: 14px;
+    line-height: 1.6;
+}
+
+.editor-preview.visible {
+    display: block;
+}
+
+.preview-quote {
+    margin: 6px 0;
+    padding-left: 10px;
+    border-left: 3px solid var(--separator);
+    color: var(--secondary);
+}
+
+.preview-list {
+    margin: 6px 0;
+    padding-left: 20px;
+}
+
+.preview-title {
+    margin: 8px 0 4px;
+    font-size: 15px;
+}
+
+/* 续读入口：粘在列表条目底部的小按钮，避免和条目点击冲突 */
+.item-resume {
+    margin-top: 6px;
+    padding: 2px 10px;
+    border: 0;
+    border-radius: 10px;
+    background: var(--fill);
+    color: var(--primary);
+    font-size: 12px;
+}
+
+/* 已读过的话题标题降权，视觉上区分「新内容」 */
+.item.visited .item-title {
+    color: var(--secondary);
+    font-weight: 500;
+}
+
+.editor-submit {
+    min-height: 40px;
+    padding: 0 22px;
+    border: 0;
+    border-radius: 20px;
+    background: var(--primary);
+    color: #fff;
+    font-size: 15px;
+    font-weight: 600;
+}
+
+.editor-submit:disabled {
+    opacity: 0.6;
+}
+
+/* 轻提示 */
+.toast {
+    position: fixed;
+    left: 50%;
+    bottom: 72px;
+    max-width: 80%;
+    padding: 10px 16px;
+    border-radius: 10px;
+    background: rgba(0, 0, 0, 0.82);
+    color: #fff;
+    font-size: 13px;
+    text-align: center;
+    opacity: 0;
+    transform: translate(-50%, 8px);
+    transition: opacity 0.18s, transform 0.18s;
+    pointer-events: none;
+    z-index: 60;
+}
+
+.toast.show {
+    opacity: 1;
+    transform: translate(-50%, 0);
+}
+
+.post-body {
+    padding: 8px 0 10px;
+    font-size: 15px;
+    line-height: 1.65;
+    word-break: break-word;
+}
+
+/* 正文里的基础排版 */
+
+.post-body p {
+    margin: 0 0 10px;
+}
+
+.post-body p:last-child {
+    margin-bottom: 0;
+}
+
+.post-body h1,
+.post-body h2,
+.post-body h3,
+.post-body h4,
+.post-body h5,
+.post-body h6 {
+    margin: 14px 0 8px;
+    font-size: 16px;
+    font-weight: 700;
+}
+
+.post-body a {
+    color: var(--primary);
+    text-decoration: none;
+}
+
+.post-body strong,
+.post-body b {
+    font-weight: 700;
+}
+
+.post-body blockquote {
+    margin: 8px 0;
+    padding: 6px 10px;
+    border-left: 3px solid var(--primary);
+    border-radius: 4px;
+    background: var(--fill);
+    color: var(--secondary);
+}
+
+.post-body blockquote p {
+    margin: 0 0 6px;
+}
+
+.post-body ul,
+.post-body ol {
+    margin: 8px 0;
+    padding-left: 22px;
+}
+
+.post-body li {
+    margin: 2px 0;
+}
+
+.post-body code {
+    padding: 1px 4px;
+    border-radius: 4px;
+    background: var(--fill);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 13px;
+}
+
+.post-body pre {
+    margin: 8px 0;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: var(--fill);
+    overflow-x: auto;
+}
+
+.post-body pre code {
+    padding: 0;
+    background: transparent;
+    font-size: 13px;
+    line-height: 1.5;
+}
+
+.post-body hr {
+    height: 1px;
+    margin: 12px 0;
+    border: none;
+    background: var(--separator);
+}
+
+.post-body table {
+    display: block;
+    width: 100%;
+    margin: 8px 0;
+    border-collapse: collapse;
+    overflow-x: auto;
+    font-size: 13px;
+}
+
+.post-body td,
+.post-body th {
+    padding: 4px 8px;
+    border: 1px solid var(--separator);
+}
+
+.post-img {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    margin: 8px 0;
+    border-radius: 8px;
+}
+
+/* ---------------------------------------------------------------- 用户主页 */
+
+.profile-card {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    grid-template-areas:
+        "avatar main"
+        "stats stats"
+        "extra extra";
+    gap: 12px;
+    padding: var(--pad);
+    margin: 0 0 16px;
+    border-radius: var(--radius);
+    background: var(--card);
+}
+
+.profile-avatar {
+    grid-area: avatar;
+    width: 64px;
+    height: 64px;
+    border-radius: 50%;
+    object-fit: cover;
+    background: var(--fill);
+}
+
+.profile-main {
+    grid-area: main;
+    min-width: 0;
+}
+
+.profile-name {
+    margin: 0 0 4px;
+    font-size: 17px;
+    font-weight: 600;
+    color: var(--text);
+}
+
+.profile-handle,
+.profile-title {
+    font-size: 13px;
+    color: var(--secondary);
+}
+
+.profile-stats {
+    grid-area: stats;
+    display: flex;
+    gap: 8px;
+}
+
+.stat {
+    flex: 1;
+    padding: 8px 4px;
+    border-radius: 8px;
+    background: var(--fill);
+    text-align: center;
+}
+
+.stat-value {
+    font-size: 16px;
+    font-weight: 600;
+}
+
+.stat-label {
+    font-size: 12px;
+    color: var(--secondary);
+}
+
+.profile-extra {
+    grid-area: extra;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.info-row {
+    display: flex;
+    justify-content: space-between;
+    font-size: 13px;
+}
+
+.info-label {
+    color: var(--secondary);
+}
+
+.section-title {
+    margin: 0 0 8px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--secondary);
+}
+
+/* ---------------------------------------------------------------- 通知页 */
+
+.notice {
+    padding: 10px var(--pad);
+    margin-bottom: 8px;
+    border-radius: var(--radius);
+    background: var(--card);
+    border-left: 3px solid transparent;
+}
+
+/* 未读：左侧高亮条 + 标题加粗 */
+.notice.unread {
+    border-left-color: var(--primary);
+}
+
+.notice.unread .notice-title {
+    font-weight: 600;
+}
+
+.notice.disabled {
+    opacity: 0.55;
+}
+
+.notice-head {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--secondary);
+}
+
+.notice-kind {
+    color: var(--primary);
+    font-weight: 600;
+}
+
+.notice-user {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.notice-time {
+    flex: none;
+    margin-left: auto;
+}
+
+.notice-title {
+    margin-top: 4px;
+    font-size: 15px;
+    line-height: 1.45;
+    word-break: break-word;
+}
+
+.notice-meta {
+    margin-top: 4px;
+    font-size: 12px;
+    color: var(--secondary);
+}
+
+/* ---------------------------------------------------------------- 状态与按钮 */
+
+.state {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    padding: 40px var(--pad);
+    text-align: center;
+}
+
+.state-title {
+    font-size: 16px;
+    font-weight: 600;
+}
+
+.state-detail {
+    color: var(--secondary);
+    font-size: 13px;
+    line-height: 1.5;
+}
+
+.state-action {
+    margin-top: 6px;
+    padding: 8px 20px;
+    border: none;
+    border-radius: 999px;
+    background: var(--primary);
+    color: #ffffff;
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.spinner {
+    display: inline-block;
+    width: 18px;
+    height: 18px;
+    border: 2px solid var(--separator);
+    border-top-color: var(--primary);
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+.more {
+    display: block;
+    width: 100%;
+    margin-top: 4px;
+    padding: 11px 0;
+    border: none;
+    border-radius: var(--radius);
+    background: var(--card);
+    color: var(--primary);
+    font-size: 15px;
+    font-weight: 600;
+}
+
+.more:disabled {
+    color: var(--secondary);
+    cursor: default;
+}

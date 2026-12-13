@@ -27,11 +27,11 @@ use sha2::Sha256;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// 宿主实际注入给 JS 的 `ctx.*` 函数全集（与 Kotlin 端同一清单）。
-pub const CTX_FUNCTIONS: [&str; 70] = [
+pub const CTX_FUNCTIONS: [&str; 78] = [
     // CONTEXT：凭据 / 文件 / 历史指标 / 事件上报 / 通知 / 日志 / id
     "ctx.credentials.get",
     "ctx.credentials.set",
@@ -54,11 +54,26 @@ pub const CTX_FUNCTIONS: [&str; 70] = [
     // 宿主驱动任务：插件声明任务，宿主按批调用 `taskStep`
     "ctx.task.run",
     "ctx.task.status",
+    // 声明式读取沉浸页（阶段 4.4）：Android 已接入，
+    // 桌面容器暂未接入读取通道，调用会如实报错
+    "ctx.surface.read",
+    // 同源取 JSON（阶段 4.4）：复用沉浸页 WebView 的登录态与浏览器指纹，
+    // 由宿主在 surface 窗口内发 GET；两端契约一致，未装配时如实报错
+    "ctx.surface.json",
+    // 把沉浸页 WebView 的 Cookie 搬进插件会话：插件据此用 ctx.http 访问需登录接口
+    "ctx.auth.ensureSession",
     "ctx.log.d",
     "ctx.log.i",
     "ctx.log.w",
     "ctx.log.e",
     "ctx.pluginId",
+    // STORAGE：插件实例私有小数据（草稿、阅读位置、私钥等），
+    // 落在 pluginId + instanceId 的私有目录，不参与多设备同步
+    "ctx.storage.get",
+    "ctx.storage.set",
+    "ctx.storage.remove",
+    "ctx.storage.clear",
+    "ctx.storage.quota",
     // HTTP / WS / LIVE：异步
     "ctx.http.get",
     "ctx.http.post",
@@ -127,6 +142,8 @@ pub fn group_of(name: &str) -> &'static str {
         "DATASET"
     } else if name.starts_with("ctx.task.") {
         "TASK"
+    } else if name.starts_with("ctx.storage.") {
+        "STORAGE"
     } else if name.starts_with("ctx.crypto.") || name.starts_with("ctx.codec.") {
         "CRYPTO"
     } else {
@@ -149,6 +166,7 @@ pub fn is_async(name: &str) -> bool {
             | "ctx.http.request"
             | "ctx.http.postForm"
             | "ctx.http.caCertificate"
+            | "ctx.surface.json"
             | "ctx.ws.connect"
             | "ctx.ws.recv"
             | "ctx.live.next"
@@ -190,8 +208,31 @@ impl DeliveryLevel {
     }
 }
 
+/// 页面通道：在宿主沉浸页（WebView）内取数/取 Cookie。
+///
+/// 核心不能依赖各端 UI 框架（Tauri / Android WebView），因此把这两个能力
+/// 定义为 trait 由各端装配；未装配时 [`CtxBackend`] 的默认实现如实报错。
+/// 两个方法都是同步阻塞语义（调用发生在插件工作线程，不占 UI 线程）。
+pub trait SurfaceChannel: Send + Sync {
+    /// 在沉浸页内以同源 GET 取 JSON，返回 `{"ok":true,"data":...}` 信封文本。
+    fn fetch_json(&self, plugin_id: &str, url: &str, allowlist: &[String]) -> Result<String, String>;
+
+    /// 取沉浸页对 `origin` 的 Cookie 头（`a=1; b=2`），没有登录态返回 `None`。
+    fn cookie_of(&self, origin: &str) -> Result<Option<String>, String>;
+}
+
 /// 平台能力注入点。未装配的能力返回明确错误，不静默成功。
 pub trait CtxBackend {
+    /// 页面通道；`None` 表示本端没有沉浸页读取能力（如纯浏览器调试）。
+    fn surface_channel(&self) -> Option<Arc<dyn SurfaceChannel>> {
+        None
+    }
+
+    /// 插件 HTTP 会话可直接写入 Cookie（`ctx.auth.ensureSession` 落点）。
+    fn adopt_session_cookies(&self, _cookies: &[SessionCookie]) -> Result<(), String> {
+        Err("当前端不支持从网页同步登录态".to_string())
+    }
+
     fn credentials_get(&self, _slot: &str) -> Result<Option<String>, String> {
         Err("凭据未装配".to_string())
     }
@@ -206,6 +247,31 @@ pub trait CtxBackend {
 
     fn files_root(&self) -> Option<PathBuf> {
         None
+    }
+
+    /// 读取一条插件私有小数据；未设置返回 `None`。
+    fn storage_get(&self, _key: &str) -> Result<Option<String>, String> {
+        Err("插件存储未装配".to_string())
+    }
+
+    /// 写入一条插件私有小数据（覆盖同名 key）。
+    fn storage_set(&self, _key: &str, _value: &str) -> Result<(), String> {
+        Err("插件存储未装配".to_string())
+    }
+
+    /// 删除一条插件私有小数据；key 不存在时也应成功。
+    fn storage_remove(&self, _key: &str) -> Result<(), String> {
+        Err("插件存储未装配".to_string())
+    }
+
+    /// 清空本插件实例的全部小数据。
+    fn storage_clear(&self) -> Result<(), String> {
+        Err("插件存储未装配".to_string())
+    }
+
+    /// 当前已用字节数（所有 value 的 UTF-8 字节数之和），配额判定用它。
+    fn storage_used(&self) -> Result<u64, String> {
+        Err("插件存储未装配".to_string())
     }
 
     fn recent_metrics(&self, _key: &str, _days: u32) -> Result<Vec<MetricSample>, String> {
@@ -315,6 +381,128 @@ pub trait CtxBackend {
     fn dataset_granted(&self, _request: &DatasetGrantRequest) -> Result<bool, String> {
         Ok(false)
     }
+
+    /// 在沉浸页窗口内以同源 GET 取 JSON（`ctx.surface.json`）。
+    ///
+    /// 返回解包后的 JSON 文本（`data` 部分）；失败返回 `Err(error)`。
+    /// 未装配时返回 `Err`，插件据此回落到 `ctx.http`。
+    fn surface_json(&self, plugin_id: &str, url: &str, allowlist: &[String]) -> Result<String, String> {
+        validate_surface_url(url, allowlist)?;
+        let channel = self
+            .surface_channel()
+            .ok_or_else(|| "当前端不支持页面取数".to_string())?;
+        channel
+            .fetch_json(plugin_id, url, allowlist)
+            .and_then(|text| decode_json_envelope(&text))
+    }
+
+    /// 把沉浸页 WebView 的 Cookie 搬进本插件的 HTTP 会话（`ctx.auth.ensureSession`）。
+    ///
+    /// 返回信封文本：`{"ok":true,"loggedIn":bool,"cookieNames":[...]}` /
+    /// `{"ok":false,"loggedIn":false,"reason":"..."}`。不回传 Cookie 值。
+    fn auth_ensure_session(&self, origin: Option<&str>, allowlist: &[String]) -> Result<String, String> {
+        let origin = match origin.map(str::trim).filter(|value| !value.is_empty()) {
+            Some(value) => value.to_string(),
+            None => {
+                // 缺省取白名单首项：与 Kotlin 版 `authProvider` 的默认 origin 一致
+                allowlist
+                    .first()
+                    .map(|host| format!("https://{host}"))
+                    .ok_or_else(|| "插件未声明请求白名单，无法确定登录域".to_string())?
+            }
+        };
+        let channel = self
+            .surface_channel()
+            .ok_or_else(|| "当前端不支持从网页同步登录态".to_string())?;
+        let cookie = match channel.cookie_of(&origin)? {
+            Some(cookie) if !cookie.trim().is_empty() => cookie,
+            _ => {
+                // 没登录不是错误：让插件按未登录处理，不要抛异常
+                return Ok(json!({
+                    "ok": true,
+                    "loggedIn": false,
+                    "cookieNames": Vec::<String>::new(),
+                })
+                .to_string());
+            }
+        };
+        let cookies = parse_cookie_header(&origin, &cookie);
+        let names: Vec<String> = cookies.iter().map(|item| item.name.clone()).collect();
+        self.adopt_session_cookies(&cookies)?;
+        Ok(json!({
+            "ok": true,
+            "loggedIn": !names.is_empty(),
+            "cookieNames": names,
+        })
+        .to_string())
+    }
+}
+
+/// 一条待写入插件会话的 Cookie。
+#[derive(Clone, Debug)]
+pub struct SessionCookie {
+    pub name: String,
+    pub value: String,
+    pub domain: String,
+    pub path: String,
+}
+
+/// 拆开宿主页面取数的信封（与 Android `decodeJsonEnvelope` 同语义）。
+///
+/// `{"ok":true,"data":...}` → `data` 文本；`{"ok":false,"error":"..."}` → `Err(error)`。
+/// 两端只在「谁负责解包」上不同，插件看到的结果必须一致，所以统一在核心解。
+fn decode_json_envelope(text: &str) -> Result<String, String> {
+    let Ok(doc) = serde_json::from_str::<serde_json::Value>(text) else {
+        return Err("页面取数返回的不是 JSON".to_string());
+    };
+    let ok = doc.get("ok").and_then(serde_json::Value::as_bool).unwrap_or(false);
+    if ok {
+        return Ok(doc
+            .get("data")
+            .map(|data| data.to_string())
+            .unwrap_or_else(|| "null".to_string()));
+    }
+    let reason = doc
+        .get("error")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("页面取数失败")
+        .to_string();
+    Err(reason)
+}
+
+/// 把 `Set-Cookie` 风格的 `name=value; name2=value2` 拆成带域/路径的条目。
+///
+/// `origin` 为 `https://linux.do` 形式：域取其主机、路径固定 `/`，
+/// 与 [`CtxBackend::adopt_session_cookies`] 的域匹配规则配合即可覆盖整站。
+fn parse_cookie_header(origin: &str, header: &str) -> Vec<SessionCookie> {
+    let domain = origin
+        .split("://")
+        .nth(1)
+        .unwrap_or(origin)
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .to_string();
+    if domain.is_empty() {
+        return Vec::new();
+    }
+    header
+        .split(';')
+        .filter_map(|pair| {
+            let pair = pair.trim();
+            let (name, value) = pair.split_once('=')?;
+            let name = name.trim();
+            if name.is_empty() {
+                return None;
+            }
+            Some(SessionCookie {
+                name: name.to_string(),
+                value: value.trim().to_string(),
+                domain: domain.clone(),
+                path: "/".to_string(),
+            })
+        })
+        .collect()
 }
 
 /// 异步宿主（HTTP / WS / LIVE）。实现方在结果就绪后把 [`AsyncCompletion`] 放进队列。
@@ -403,6 +591,8 @@ pub struct CtxDispatcher {
     notify_times: Mutex<Vec<u64>>,
     notify_seq: Mutex<i32>,
     token_seq: Mutex<u64>,
+    /// manifest `httpAllowlist`：`ctx.surface.json` / `ctx.auth.ensureSession` 的域校验
+    allowlist: Vec<String>,
 }
 
 impl CtxDispatcher {
@@ -417,7 +607,14 @@ impl CtxDispatcher {
             notify_times: Mutex::new(Vec::new()),
             notify_seq: Mutex::new(0),
             token_seq: Mutex::new(0),
+            allowlist: Vec::new(),
         }
+    }
+
+    /// 注入 manifest 的 `httpAllowlist`：页面取数与登录态同步都按它校验域。
+    pub fn with_allowlist(mut self, allowlist: Vec<String>) -> Self {
+        self.allowlist = allowlist;
+        self
     }
 
     /// 注入 manifest 的数据集声明：发布按 `datasets` 校验，读取按 `consumes` 校验。
@@ -462,12 +659,54 @@ impl CtxDispatcher {
 
     /// 启动一次异步调用，返回交给 JS 的 `<pending:token>` 文本。
     pub fn start_async(&self, name: &str, args_json: &str) -> Result<String, String> {
+        // 页面取数是阻塞网络 I/O，且只有核心知道白名单：这里直接开线程，
+        // 完成后把结果投进同一个异步队列，插件侧看到的就是普通 Promise。
+        if name == "ctx.surface.json" {
+            return self.start_surface_json(args_json);
+        }
         let host = self
             .async_host
             .as_ref()
             .ok_or_else(|| format!("{} 未装配异步宿主", group_of(name)))?;
         let token = self.next_token();
         host.start(name, args_json, token.clone(), self.async_queue.clone())?;
+        Ok(format!("<pending:{token}>"))
+    }
+
+    fn start_surface_json(&self, args_json: &str) -> Result<String, String> {
+        let args = parse_args(args_json);
+        // 插件按声明传 `{ url }` 规格对象，这里同时兼容裸字符串
+        let url = spec_field(&args, "url")
+            .ok_or("surface.json 需要 url")?
+            .to_string();
+        // 越权校验放在核心：两端共用同一份规则，不依赖各端 UI 层自觉
+        validate_surface_url(&url, &self.allowlist)?;
+        let token = self.next_token();
+        let plugin_id = self.plugin_id.clone();
+        let allowlist = self.allowlist.clone();
+        let queue = self.async_queue.clone();
+        let channel = self.backend.surface_channel();
+        let token_for_thread = token.clone();
+        std::thread::spawn(move || {
+            let result = match channel {
+                Some(channel) => channel
+                    .fetch_json(&plugin_id, &url, &allowlist)
+                    .and_then(|text| decode_json_envelope(&text)),
+                None => Err("当前端不支持页面取数".to_string()),
+            };
+            match result {
+                Ok(text) => queue.push(AsyncCompletion {
+                    token: token_for_thread,
+                    result_json: text,
+                    error: None,
+                }),
+                Err(error) => queue.push(AsyncCompletion {
+                    token: token_for_thread,
+                    result_json: "null".to_string(),
+                    error: Some(error),
+                }),
+            }
+        });
         Ok(format!("<pending:{token}>"))
     }
 
@@ -492,6 +731,9 @@ impl CtxDispatcher {
             _ if name.starts_with("ctx.ws.") => self.backend.ws_call(name, args),
             _ if name.starts_with("ctx.live.") => self.backend.live_call(name, args),
             _ if name.starts_with("ctx.dataset.") => self.dataset(name, args),
+            _ if name.starts_with("ctx.storage.") => self.storage(name, args),
+            // 登录态同步：调用形状与 Kotlin 一致，传规格对象 `{ origin? }`
+            _ if name.starts_with("ctx.auth.") => self.auth(name, args),
             _ if name.starts_with("ctx.crypto.") || name.starts_with("ctx.codec.") => {
                 self.crypto(name, args)
             }
@@ -663,6 +905,84 @@ impl CtxDispatcher {
                     .map_err(|_| "files.writeBase64 的 base64 内容非法".to_string())?;
                 write_with_parents(&file, &bytes)?;
                 Ok("null".to_string())
+            }
+            other => Err(format!("unknown host function: {other}")),
+        }
+    }
+
+    /// `ctx.storage.*`：插件实例私有的小数据（草稿、阅读位置、私钥等）。
+    ///
+    /// 落盘位置与格式由平台后端决定（`files_root()/storage.json`），这里只负责
+    /// key 规则与配额，保证 Rust / Kotlin 两端的判定逐条一致。
+    fn storage(&self, name: &str, args: &[Value]) -> Result<String, String> {
+        match name {
+            "ctx.storage.get" => {
+                let key = storage_key(args.first().and_then(Value::as_str))?;
+                Ok(match self.backend.storage_get(key)? {
+                    Some(value) => quote(&value),
+                    None => "null".to_string(),
+                })
+            }
+            "ctx.storage.set" => {
+                let key = storage_key(args.first().and_then(Value::as_str))?;
+                // value 必须是字符串：数字/对象/undefined 都拒绝，避免插件把
+                // 「本地能跑、装到另一端口径不同」的隐式转换当契约
+                let value = args
+                    .get(1)
+                    .and_then(Value::as_str)
+                    .ok_or("storage.set 的 value 必须是字符串")?;
+                let value_bytes = value.len();
+                if value_bytes > STORAGE_VALUE_LIMIT_BYTES {
+                    return Err(format!(
+                        "storage.set 的单条数据超过 {} KiB 上限（当前 {value_bytes} 字节）",
+                        STORAGE_VALUE_LIMIT_BYTES / 1024
+                    ));
+                }
+                // 覆盖同名 key 时先扣掉旧值占用，避免"改小一点也报超限"
+                let used = self.backend.storage_used()?;
+                let previous = self
+                    .backend
+                    .storage_get(key)?
+                    .map(|old| old.len() as u64)
+                    .unwrap_or(0);
+                let next = used.saturating_sub(previous) + value_bytes as u64;
+                if next > STORAGE_LIMIT_BYTES {
+                    return Err(format!(
+                        "插件私有存储超过 1 MiB 上限（写入后 {next} 字节），请先 remove 或 clear"
+                    ));
+                }
+                self.backend.storage_set(key, value)?;
+                Ok("null".to_string())
+            }
+            "ctx.storage.remove" => {
+                let key = storage_key(args.first().and_then(Value::as_str))?;
+                self.backend.storage_remove(key)?;
+                Ok("null".to_string())
+            }
+            "ctx.storage.clear" => {
+                self.backend.storage_clear()?;
+                Ok("null".to_string())
+            }
+            "ctx.storage.quota" => {
+                let used = self.backend.storage_used()?;
+                Ok(json!({ "used": used, "limit": STORAGE_LIMIT_BYTES }).to_string())
+            }
+            // 页面读取（阶段 4.4）：Android 由 Kotlin 宿主注入通道；
+            // 桌面独立窗口暂未接入读取链路，如实报错让插件回落到站点 API。
+            "ctx.surface.read" => Err("当前平台不支持页面读取".to_string()),
+            other => Err(format!("unknown host function: {other}")),
+        }
+    }
+
+    /// `ctx.auth.*`：与沉浸页共用登录态。
+    ///
+    /// 入参按 Kotlin 契约是规格对象（`{ origin? }`），这里同时兼容裸字符串，
+    /// 免得两端调用形状稍有不一致就整条链路失效。
+    fn auth(&self, name: &str, args: &[Value]) -> Result<String, String> {
+        match name {
+            "ctx.auth.ensureSession" => {
+                let origin = spec_field(args, "origin");
+                self.backend.auth_ensure_session(origin, &self.allowlist)
             }
             other => Err(format!("unknown host function: {other}")),
         }
@@ -1239,6 +1559,54 @@ fn string_arg<'a>(args: &'a [Value], index: usize) -> Option<&'a str> {
         .filter(|value| !value.trim().is_empty())
 }
 
+/// 取「规格对象」里的字符串字段，兼容直接传字符串。
+///
+/// 插件按 TypeScript 声明写的是 `ctx.surface.json({ url })`、`ctx.auth.ensureSession({ origin })`；
+/// 若宿主只认裸字符串，参数就会静默变成空值，表现为「明明传了 url 却说需要 url」。
+fn spec_field<'a>(args: &'a [Value], key: &str) -> Option<&'a str> {
+    match args.first() {
+        Some(Value::Object(map)) => map
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty()),
+        Some(Value::String(text)) if !text.trim().is_empty() => Some(text),
+        _ => None,
+    }
+}
+
+/// 页面取数的越权校验，规则与 Kotlin `SurfaceJsonChannel` 逐条一致：
+/// 只允许 http(s)、禁用户信息、主机必须落在 manifest `httpAllowlist`（`*.` 白名单同样
+/// 匹配自身与子域），白名单为空一律拒绝。放在核心是为了两端共用同一份判定。
+fn validate_surface_url(url: &str, allowlist: &[String]) -> Result<(), String> {
+    let parsed = url::Url::parse(url.trim()).map_err(|_| "页面取数 url 不合法".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("页面取数只支持 http(s) 地址".to_string());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("页面取数 url 不能带用户信息".to_string());
+    }
+    let host = parsed
+        .host_str()
+        .map(|value| value.trim_end_matches('.').to_ascii_lowercase())
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "页面取数 url 缺少主机".to_string())?;
+    if allowlist.is_empty() {
+        return Err("插件未声明请求白名单，不能取站点数据".to_string());
+    }
+    let allowed = allowlist.iter().any(|raw| {
+        let item = raw
+            .to_ascii_lowercase()
+            .trim()
+            .trim_start_matches("*.")
+            .trim_end_matches('.')
+            .to_string();
+        !item.is_empty() && (host == item || host.ends_with(&format!(".{item}")))
+    });
+    if !allowed {
+        return Err(format!("目标站点 {host} 不在插件声明的白名单内"));
+    }
+    Ok(())
+}
 fn int_arg(args: &[Value], index: usize, default: i64) -> i64 {
     args.get(index).and_then(Value::as_i64).unwrap_or(default)
 }
@@ -1252,6 +1620,29 @@ const DEFAULT_QUERY_LIMIT: i64 = 200;
 
 /// `ctx.task.run` 的单批时间预算缺省值（毫秒）。
 const DEFAULT_TASK_BUDGET_MS: u64 = 5_000;
+
+/// `ctx.storage` 单条 value 的字节上限（64 KiB）。
+const STORAGE_VALUE_LIMIT_BYTES: usize = 64 * 1024;
+
+/// `ctx.storage` 单插件实例的总量上限（1 MiB）。
+const STORAGE_LIMIT_BYTES: u64 = 1024 * 1024;
+
+/// 校验 `ctx.storage` 的 key：`^[A-Za-z0-9._-]{1,128}$`。
+///
+/// 不引正则：规则很简单，手写判定更直观，也避免为一个固定字符集拉依赖。
+fn storage_key(raw: Option<&str>) -> Result<&str, String> {
+    let key = raw.unwrap_or("");
+    let valid = !key.is_empty()
+        && key.len() <= 128
+        && key
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'));
+    if valid {
+        Ok(key)
+    } else {
+        Err("storage 的 key 只允许字母、数字、点、下划线、连字符，长度 1~128".to_string())
+    }
+}
 
 /// 数据集错误统一前缀：`DATASET_XXX: 可读原因`，插件按前缀分支。
 fn dataset_fail(code: &str, message: &str) -> String {
@@ -1342,9 +1733,108 @@ fn lock<T>(value: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 mod tests {
     use super::*;
 
+    /// 函数清单漂移防护：core 的 `CTX_FUNCTIONS` 必须全部被 Kotlin
+    /// `JsHostFunctions.ALL` 覆盖；Android 独有函数必须显式登记。
+    ///
+    /// 直接读两份源码而不是运行期对账：改完一边、还没构建另一边时就该红。
+    #[test]
+    fn kotlin_js_host_functions_cover_core() {
+        const SOURCE: &str = include_str!(
+            "../../../../shared/src/jvmMain/kotlin/com/lifeboard/shared/plugin/js/JsHostFunctions.kt"
+        );
+
+        // 抓所有 `"ctx.xxx"` 字面量，跳过 groupOf 里的前缀（以 . 结尾）
+        let mut names: Vec<String> = Vec::new();
+        for (index, _) in SOURCE.match_indices("\"ctx.") {
+            let rest = &SOURCE[index + 1..];
+            let Some(end) = rest.find('"') else {
+                continue;
+            };
+            let name = &rest[..end];
+            if !name.ends_with('.') {
+                names.push(name.to_string());
+            }
+        }
+        names.sort();
+        names.dedup();
+        assert!(!names.is_empty(), "没能从 Kotlin 源码解析出 ctx.* 函数");
+
+        for function in CTX_FUNCTIONS {
+            assert!(
+                names.iter().any(|item| item == function),
+                "core 函数 {function} 在 Kotlin JsHostFunctions 中缺失"
+            );
+        }
+
+        // Android 端才有的函数：必须在这里显式列出，新增时测试会提醒更新
+        let android_only: Vec<&String> = names
+            .iter()
+            .filter(|name| !CTX_FUNCTIONS.contains(&name.as_str()))
+            .collect();
+        assert_eq!(
+            android_only,
+            vec![&"ctx.barcode.scan".to_string()],
+            "Android 独有函数清单变化，请同步 core 或更新此处登记"
+        );
+    }
+
+    #[test]
+    fn decode_json_envelope_unwraps_data_and_errors() {
+        // 成功：只把 data 交给插件，与 Android 桥层一致
+        let ok = decode_json_envelope(r#"{"ok":true,"data":{"user":{"trust_level":2}}}"#).unwrap();
+        assert_eq!(ok, r#"{"user":{"trust_level":2}}"#);
+        // 失败：错误原因原样透出
+        let err = decode_json_envelope(r#"{"ok":false,"error":"需要登录"}"#).unwrap_err();
+        assert_eq!(err, "需要登录");
+        // 缺 ok 视为失败，不能把畸形响应当数据
+        assert!(decode_json_envelope(r#"{"data":{}}"#).is_err());
+    }
+
+    #[test]
+    fn parse_cookie_header_splits_pairs() {
+        let cookies = parse_cookie_header("https://linux.do", "_t=abc; _forum_session=xyz");
+        assert_eq!(cookies.len(), 2);
+        assert_eq!(cookies[0].name, "_t");
+        assert_eq!(cookies[1].value, "xyz");
+        assert_eq!(cookies[0].domain, "linux.do");
+        assert_eq!(cookies[0].path, "/");
+    }
+
+    /// 插件按声明传规格对象：宿主必须从对象里取字段，否则会出现
+    /// 「明明传了 url 却说需要 url」的静默失败。
+    #[test]
+    fn spec_field_reads_object_and_bare_string() {
+        let args = parse_args(r#"[{"url":"https://linux.do/session/current.json"}]"#);
+        assert_eq!(
+            spec_field(&args, "url"),
+            Some("https://linux.do/session/current.json")
+        );
+        let bare = parse_args(r#"["https://linux.do/about.json"]"#);
+        assert_eq!(spec_field(&bare, "url"), Some("https://linux.do/about.json"));
+        // 空值与非字符串一律视为缺省，避免发出无意义的请求
+        assert_eq!(spec_field(&parse_args(r#"[{"url":""}]"#), "url"), None);
+        assert_eq!(spec_field(&parse_args("[1]"), "url"), None);
+    }
+
+    /// `ctx.auth.ensureSession` 必须被路由到 auth 分支：
+    /// 未装配通道时报的是能力错误，而不是「unknown host function」。
+    #[test]
+    fn ensure_session_routes_to_auth_branch() {
+        let dispatcher = dispatcher();
+        let result = dispatcher
+            .invoke("ctx.auth.ensureSession", r#"[{"origin":"https://linux.do"}]"#)
+            .expect("同步函数不应返回 None");
+        let message = result.unwrap_err();
+        assert!(
+            !message.contains("unknown host function"),
+            "ensureSession 未被路由：{message}"
+        );
+    }
+
     struct FakeBackend {
         root: PathBuf,
         credentials: Mutex<Vec<(String, String)>>,
+        storage: Mutex<Vec<(String, String)>>,
         notified: Mutex<Vec<NotifyRequest>>,
         logs: Mutex<Vec<String>>,
     }
@@ -1373,6 +1863,37 @@ mod tests {
 
         fn files_root(&self) -> Option<PathBuf> {
             Some(self.root.clone())
+        }
+
+        fn storage_get(&self, key: &str) -> Result<Option<String>, String> {
+            Ok(lock(&self.storage)
+                .iter()
+                .find(|(slot, _)| slot == key)
+                .map(|(_, value)| value.clone()))
+        }
+
+        fn storage_set(&self, key: &str, value: &str) -> Result<(), String> {
+            let mut store = lock(&self.storage);
+            store.retain(|(slot, _)| slot != key);
+            store.push((key.to_string(), value.to_string()));
+            Ok(())
+        }
+
+        fn storage_remove(&self, key: &str) -> Result<(), String> {
+            lock(&self.storage).retain(|(slot, _)| slot != key);
+            Ok(())
+        }
+
+        fn storage_clear(&self) -> Result<(), String> {
+            lock(&self.storage).clear();
+            Ok(())
+        }
+
+        fn storage_used(&self) -> Result<u64, String> {
+            Ok(lock(&self.storage)
+                .iter()
+                .map(|(_, value)| value.len() as u64)
+                .sum())
         }
 
         fn recent_metrics(&self, _key: &str, _days: u32) -> Result<Vec<MetricSample>, String> {
@@ -1421,6 +1942,7 @@ mod tests {
         let backend = FakeBackend {
             root,
             credentials: Mutex::new(Vec::new()),
+            storage: Mutex::new(Vec::new()),
             notified: Mutex::new(Vec::new()),
             logs: Mutex::new(Vec::new()),
         };
@@ -1436,16 +1958,20 @@ mod tests {
 
     #[test]
     fn 函数清单与分组覆盖一致() {
-        assert_eq!(CTX_FUNCTIONS.len(), 70);
+        assert_eq!(CTX_FUNCTIONS.len(), 78);
         for name in CTX_FUNCTIONS {
             assert!(!group_of(name).is_empty(), "{name} 缺少分组");
         }
         assert_eq!(group_of("ctx.dataset.publish"), "DATASET");
         assert_eq!(group_of("ctx.task.run"), "TASK");
+        assert_eq!(group_of("ctx.storage.get"), "STORAGE");
         assert!(is_async("ctx.http.get"));
         assert!(is_async("ctx.live.next"));
+        assert!(is_async("ctx.surface.json"));
+        assert!(!is_async("ctx.auth.ensureSession"));
         assert!(!is_async("ctx.log.i"));
         assert!(!is_async("ctx.dataset.query"));
+        assert!(!is_async("ctx.storage.set"));
     }
 
     #[test]
@@ -1618,6 +2144,52 @@ mod tests {
             .invoke("ctx.metricSeries", &json!([{ "metricKey": "STEP", "bucket": "hour" }]).to_string())
             .unwrap();
         assert!(error.is_err());
+    }
+
+    #[test]
+    fn 存储读写删清与配额走注入后端() {
+        let dispatcher = dispatcher();
+        sync_ok(&dispatcher, "ctx.storage.set", json!(["draft", "你好"]));
+        assert_eq!(sync_ok(&dispatcher, "ctx.storage.get", json!(["draft"])), "\"你好\"");
+        assert_eq!(sync_ok(&dispatcher, "ctx.storage.get", json!(["missing"])), "null");
+
+        // 覆盖同名 key 不叠加占用
+        sync_ok(&dispatcher, "ctx.storage.set", json!(["draft", "hi"]));
+        let quota = sync_ok(&dispatcher, "ctx.storage.quota", json!([]));
+        assert!(quota.contains("\"used\":2"), "实际：{quota}");
+        assert!(quota.contains("\"limit\":1048576"), "实际：{quota}");
+
+        sync_ok(&dispatcher, "ctx.storage.remove", json!(["draft"]));
+        assert_eq!(sync_ok(&dispatcher, "ctx.storage.get", json!(["draft"])), "null");
+
+        sync_ok(&dispatcher, "ctx.storage.set", json!(["a", "1"]));
+        sync_ok(&dispatcher, "ctx.storage.clear", json!([]));
+        let cleared = sync_ok(&dispatcher, "ctx.storage.quota", json!([]));
+        assert!(cleared.contains("\"used\":0"), "实际：{cleared}");
+
+        // key 不合规
+        for bad in [json!(["中文"]), json!([""]), json!(["a b"]), json!([null])] {
+            let error = dispatcher
+                .invoke("ctx.storage.get", &bad.to_string())
+                .unwrap()
+                .unwrap_err();
+            assert!(error.contains("key 只允许"), "实际：{error}");
+        }
+
+        // value 必须是字符串
+        let error = dispatcher
+            .invoke("ctx.storage.set", &json!(["k", 1]).to_string())
+            .unwrap()
+            .unwrap_err();
+        assert!(error.contains("必须是字符串"), "实际：{error}");
+
+        // 单条超 64 KiB
+        let huge = "x".repeat(64 * 1024 + 1);
+        let error = dispatcher
+            .invoke("ctx.storage.set", &json!(["k", huge]).to_string())
+            .unwrap()
+            .unwrap_err();
+        assert!(error.contains("64 KiB"), "实际：{error}");
     }
 
     #[test]

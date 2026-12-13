@@ -19,8 +19,15 @@ interface PluginWebStore {
   errors: Record<string, string | null>
   /** 读取 view 页面；同一实例只问一次 */
   load: (pluginId: string, instanceId?: string) => Promise<void>
-  /** 重新解析 surface 页面；不读 checked 缓存 */
-  resolveSurface: (pluginId: string, instanceId?: string) => Promise<PluginWebPageDto | null>
+  /**
+   * 重新解析 surface 页面；不读 checked 缓存。
+   * `route` 是站内位置（卡片的 `launchRoute`），由插件自己拼进地址；空串等同首页。
+   */
+  resolveSurface: (
+    pluginId: string,
+    instanceId?: string,
+    route?: string,
+  ) => Promise<PluginWebPageDto | null>
   /** 让某个插件（不传则全部）的缓存失效 */
   invalidate: (pluginId?: string) => void
   reset: () => void
@@ -103,7 +110,7 @@ export const usePluginWeb = create<PluginWebStore>((set, get) => ({
     return task
   },
 
-  async resolveSurface(pluginId, instanceId = '') {
+  async resolveSurface(pluginId, instanceId = '', route = '') {
     if (!pluginId) return null
     ensureChangeSubscription()
     const key = pluginWebKey(pluginId, instanceId, 'surface')
@@ -125,6 +132,8 @@ export const usePluginWeb = create<PluginWebStore>((set, get) => ({
           pluginId,
           instanceId,
           purpose: 'surface',
+          // 空 route 不传，保持旧请求形状（老宿主不认识这个字段）
+          ...(route ? { route } : {}),
         })
         if (!isCurrent()) return null
         set((state) => ({

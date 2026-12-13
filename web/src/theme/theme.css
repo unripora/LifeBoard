@@ -127,6 +127,75 @@ body {
   padding-left: var(--lb-safe-left, env(safe-area-inset-left, 0px));
   padding-right: var(--lb-safe-right, env(safe-area-inset-right, 0px));
   box-sizing: border-box;
+  /* 下拉手势实时平移与回弹过渡：手势期间不加类，保持跟手 */
+  will-change: transform;
+}
+
+/* 松手后的回弹/落位过渡 */
+.lb-shell-anim {
+  transition: transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/* ---------- Android 顶部卡片抽屉 ---------- */
+/* 收起时高度为 0 且裁掉溢出，展开时由内联高度撑开，下方的页签条与内容区整体下移 */
+.lb-topdeck {
+  flex: 0 0 auto;
+  overflow: hidden;
+  transition: height 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.lb-topdeck-head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  flex: 0 0 28px;
+}
+
+/* 把手条：视觉上提示这上方是被拉下来的卡片区 */
+.lb-topdeck-grip {
+  width: 36px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--lb-border, rgba(128, 128, 128, 0.35));
+}
+
+.lb-topdeck-close {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 2px 10px;
+  border: none;
+  border-radius: 999px;
+  background: var(--lb-surface-2, rgba(128, 128, 128, 0.12));
+  color: var(--lb-text-muted, inherit);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.lb-topdeck-body {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 12px 8px;
+  box-sizing: border-box;
+}
+
+/* 点抽屉外区域收起 */
+.lb-topdeck-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  border: none;
+  padding: 0;
+  background: transparent;
+  cursor: default;
+}
+
+/* 抽屉展开时内容区不再滚动，避免与回弹手势冲突 */
+.lb-topdeck-open .lb-content {
+  overflow: hidden;
 }
 
 /* 顶栏下方的页面主体：宽屏横向（侧栏 + 内容），窄屏纵向 */
@@ -4301,6 +4370,17 @@ body {
   opacity: 1;
 }
 
+/* 桌面端：网页在独立窗口里，会压在宿主之上，按钮拿不到鼠标悬停。
+   常显并加底色，保证「折叠 / 关闭」始终可点、可辨认。 */
+.lb-surface-actions--pinned {
+  opacity: 1;
+  padding: 4px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  box-shadow: 0 2px 10px rgb(0 0 0 / 18%);
+  backdrop-filter: blur(6px);
+}
+
 .lb-surface-action {
   padding: 5px 12px;
   /* M8：主题色影响控件描边；未声明时退回原来的 outline-variant */
@@ -4538,99 +4618,13 @@ body {
   gap: 8px;
 }
 
-/* ---------- Android 顶栏卡片半屏 ---------- */
+/* ---------- Android 顶栏卡片抽屉内卡片排布 ---------- */
 
-/* 半屏打开时锁住背景列表滚动 */
-.lb-sheet-lock .lb-content {
-  overflow: hidden;
-}
-
-.lb-sheet-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 60;
-  display: flex;
-  justify-content: center;
-  background: color-mix(in srgb, #000 34%, transparent);
-  animation: lb-sheet-fade 0.16s ease-out;
-}
-
-.lb-sheet {
-  display: flex;
-  flex-direction: column;
-  width: 100%;
-  max-width: 560px;
-  height: 52vh;
-  max-height: 480px;
-  /* 与 lb-shell 同一套状态栏安全区，避免半屏头部被系统状态栏压住 */
-  margin-top: var(--lb-safe-top, env(safe-area-inset-top, 0px));
-  padding: 4px 14px calc(12px + env(safe-area-inset-bottom, 0));
-  border-radius: 0 0 16px 16px;
-  background: var(--surface);
-  box-shadow: 0 18px 48px color-mix(in srgb, #000 34%, transparent);
-  animation: lb-sheet-in 0.22s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.lb-sheet-head {
-  position: relative;
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  justify-content: center;
-  height: 34px;
-}
-
-.lb-sheet-grip {
-  width: 36px;
-  height: 4px;
-  border-radius: 2px;
-  background: var(--outline-variant);
-}
-
-.lb-sheet-title {
-  margin-left: 8px;
-  font-size: 12px;
-  color: var(--on-surface-variant);
-}
-
-.lb-sheet-close {
-  position: absolute;
-  right: 0;
-  padding: 4px 8px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--on-surface-variant);
-  font-size: 12px;
-}
-
-.lb-sheet-body {
-  flex: 1;
-  min-height: 0;
-  padding: 8px 0;
-  overflow-y: auto;
-}
-
-/* 半屏里卡片换行排列，不横向滚动 */
-.lb-sheet-body .lb-topbar-cards {
+/* 抽屉里卡片换行排列，不横向滚动 */
+.lb-topdeck-body .lb-topbar-cards {
   flex-wrap: wrap;
   overflow-x: visible;
   row-gap: 8px;
-}
-
-/* 编辑抽屉是 fixed 定位，必须压在半屏遮罩之上才能操作 */
-.lb-sheet-lock .lb-topbar-drawer {
-  z-index: 62;
-}
-
-@keyframes lb-sheet-fade {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-
-@keyframes lb-sheet-in {
-  from { transform: translateY(-14px); opacity: 0.6; }
-  to { transform: translateY(0); opacity: 1; }
 }
 
 /* ---------- 设置页分块与问号提示 ---------- */

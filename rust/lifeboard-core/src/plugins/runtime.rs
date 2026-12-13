@@ -45,6 +45,8 @@ impl PluginRuntime {
         policy: PluginRuntimePolicy,
     ) -> Result<Self, String> {
         let mut dispatcher = CtxDispatcher::new(package.manifest.id.clone(), backend)
+            // 白名单同时服务于页面取数与「从网页同步登录态」：插件只能碰自己声明的域
+            .with_allowlist(package.manifest.http_allowlist.clone())
             .with_datasets(
                 package.manifest.datasets.clone(),
                 package.manifest.consumes.clone(),

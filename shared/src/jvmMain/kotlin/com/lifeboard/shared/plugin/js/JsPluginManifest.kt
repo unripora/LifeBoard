@@ -94,7 +94,8 @@ data class JsPluginManifest(
      * manifest 声明的外部网页（`web.external`）。
      *
      * 用于 `purpose:'view'` 的旧行为：普通卡片/详情页直接加载该地址。
-     * 地址必须是本机/私网 http(s)，且不能是宿主自身 origin。
+     * 地址必须是本机/私网 http(s)，或命中本 manifest 的 [httpAllowlist]；
+     * 且不能是宿主自身 origin。
      */
     val webExternal: String? = null,
     /**
@@ -390,14 +391,16 @@ data class JsPluginManifest(
             }
 
             // web.external：旧行为的外部页面入口；非法值必须让包加载失败，
-            // 不能静默退化成「没有网页」，否则用户会以为插件坏了
+            // 不能静默退化成「没有网页」，否则用户会以为插件坏了。
+            // 公网主机只放行本 manifest 已在 httpAllowlist 声明的域名。
             val webRaw = o.optJSONObject("web")?.optString("external")?.trim().orEmpty()
             val webExternal = if (webRaw.isEmpty()) {
                 null
             } else {
-                com.lifeboard.shared.plugin.web.PluginWebUrl.validate(webRaw)
+                com.lifeboard.shared.plugin.web.PluginWebUrl.validate(webRaw, allowlist)
                     ?: return ParseResult.Failure(
-                        "web.external 只接受本机/私网 http(s) 且不能是宿主 origin，当前为 \"$webRaw\""
+                        "web.external 只接受本机/私网 http(s) 或 httpAllowlist 声明的域名，" +
+                            "且不能是宿主 origin，当前为 \"$webRaw\""
                     )
             }
 

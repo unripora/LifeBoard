@@ -61,4 +61,24 @@ class JsPluginManifestSurfaceTest {
             assertNull(JsPluginManifest.parse(json), json)
         }
     }
+
+    @Test
+    fun `外部网页地址可命中 manifest 白名单`() {
+        // 公网地址命中 httpAllowlist：放行并规范化
+        val declared = JsPluginManifest.parse(
+            """{"id":"linuxdo","httpAllowlist":["linux.do"],"web":{"external":"https://linux.do"}}""",
+        )
+        assertNotNull(declared)
+        assertEquals("https://linux.do/", declared.webExternal)
+
+        // 未声明白名单的公网地址仍然拒载
+        assertNull(JsPluginManifest.parse("""{"id":"linuxdo","web":{"external":"https://linux.do"}}"""))
+
+        // 私网地址不受白名单影响
+        val local = JsPluginManifest.parse(
+            """{"id":"demo","web":{"external":"http://127.0.0.1:3000"}}""",
+        )
+        assertNotNull(local)
+        assertEquals("http://127.0.0.1:3000/", local.webExternal)
+    }
 }

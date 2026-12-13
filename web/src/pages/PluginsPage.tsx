@@ -6,7 +6,7 @@ import { Icon } from '../components/Icon'
 import { PageTitle } from '../components/Card'
 import { PluginLoginDialog } from '../components/PluginLoginDialog'
 import { usePlugins } from '../store/plugins'
-import { useSurface } from '../store/surface'
+import { surfaceContainer } from '../surface'
 
 /**
  * 插件列表页（M5c-1）。
@@ -48,7 +48,8 @@ export function PluginsPage() {
     } catch {
       // 老宿主没有这个方法也允许本地进入：真正的落点由 surface store 负责
     }
-    await useSurface.getState().enter(row.pluginId, {
+    await surfaceContainer.open({
+      pluginId: row.pluginId,
       label: row.displayName,
       icon: row.logo ?? undefined,
     })

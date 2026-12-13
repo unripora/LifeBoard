@@ -93,6 +93,25 @@
             android:screenOrientation="portrait"
             android:theme="@style/Theme.LifeBoard" />
 
+        <!-- 内置 WebView 过盾（Cloudflare）：插件 HTTP 桥命中挑战时内部拉起，
+             用户完成验证后自动回传 clearance。只由宿主内部拉起，不对外导出；
+             旋转等配置变化不重建，避免整页重载丢验证进度 -->
+        <activity
+            android:name="com.lifeboard.app.web.WebChallengeActivity"
+            android:exported="false"
+            android:theme="@style/Theme.LifeBoard"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+
+        <!-- 独立站点沉浸页（阶段 1）：第三方站点带 X-Frame-Options，主 WebView 的 iframe
+             加载不了，只能在独立 Activity 里顶层加载。只由宿主内部拉起，不对外导出；
+             配置变化不重建，避免整页重载丢登录与过盾状态。 -->
+        <activity
+            android:name="com.lifeboard.app.web.SiteSurfaceActivity"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:theme="@style/Theme.LifeBoard"
+            android:configChanges="orientation|screenSize|keyboardHidden|uiMode" />
+
         <!-- 日志导出：把 cache/logs 下的 .log 以 content:// 交给分享目标。
              只暴露这一个子目录，避免整个缓存目录被任意读取 -->
         <provider

@@ -171,6 +171,13 @@ object JsPluginApi {
             // 只增函数、不改语义，按规则不递增 CURRENT（见类注释）
             "ctx.barcode.scan",
             "说明：ctx.barcode.scan 仅 Android 有实现；桌面与后台调用会报错，插件应隐藏扫码入口",
+            // 插件实例私有小数据：草稿、阅读位置、私钥等；不参与多设备同步
+            "ctx.storage.get/set/remove/clear/quota",
+            "说明：ctx.storage 落在插件私有目录 storage.json，单条 64 KiB、总量 1 MiB，超限抛错",
+            // 声明式读取沉浸页：只读、限流、结果限 64 KB；需 manifest.requires 声明
+            "ctx.surface.read",
+            "说明：ctx.surface.read 仅 Android 独立沉浸容器可用，需在 manifest.requires 声明 ctx.surface.read；" +
+                "只读且只接受声明式规格（选择器 + 字段映射），每分钟 30 次、结果 ≤64KB",
         ),
     )
 

@@ -489,6 +489,8 @@ object JsTypeConverter {
                 actionId = headerClean(o.optString("actionId"), 64),
                 actionValue = headerClean(o.optString("actionValue"), 128),
                 launch = o.optString("launch").takeIf { it == "surface" },
+                // 站内位置只做长度与可见字符清洗，不校验形态：站点路由由插件自己定义
+                launchRoute = headerClean(o.optString("launchRoute"), 256),
             )
         }.take(4)
     }

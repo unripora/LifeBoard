@@ -1,6 +1,18 @@
 package com.lifeboard.shared.service
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
+
+/**
+ * `plugin.web.config` 的返回。
+ *
+ * [config] 是插件 `webConfig(instanceId)` 给出的任意 JSON 值，宿主原样转给
+ * iframe 的 `init` 消息；未实现、未信任、超时、超 64 KiB 或执行失败一律为 `null`。
+ */
+@Serializable
+data class PluginWebConfigDto(
+    val config: JsonElement? = null,
+)
 
 /**
  * `plugin.web.page` 的返回（M7）。

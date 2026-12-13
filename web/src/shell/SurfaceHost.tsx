@@ -1,7 +1,16 @@
-import { useEffect, useState } from 'react'
-import { PluginFrame } from '../plugin-iframe/PluginFrame'
+import { useEffect, useRef, useState } from 'react'
+import { PLUGIN_ORIGIN } from '../plugin-iframe/PluginFrame'
 import { pluginWebKey, usePluginWeb } from '../store/pluginWeb'
 import { useSurface } from '../store/surface'
+import { hasDesktopShell } from '../surface/desktopSite'
+import {
+  closeNativeSite,
+  foldNativeSite,
+  onNativeSiteClosed,
+  onNativeSiteMinimized,
+  openNativeSite as openSiteWindow,
+} from '../surface/nativeSite'
+import { hasAndroidShell } from '../surface/platform'
 import { SurfaceBadge } from './SurfaceBadge'
 import { surfaceChromeOf } from './surfaceChrome'
 
@@ -22,6 +31,8 @@ export function SurfaceHost() {
   const pluginId = useSurface((s) => s.pluginId)
   const pluginLabel = useSurface((s) => s.pluginLabel)
   const instanceId = useSurface((s) => s.instanceId)
+  // 本次进入的站内位置；只在解析地址时用，切换位置由 `enter` 触发重解析
+  const route = useSurface((s) => s.route)
   const needsAuth = useSurface((s) => s.needsAuth)
   const collapse = useSurface((s) => s.collapse)
   const stop = useSurface((s) => s.stop)
@@ -40,13 +51,157 @@ export function SurfaceHost() {
   const prepareSkin = useSurface((s) => s.prepareSkin)
   const [resolving, setResolving] = useState(false)
 
+  // 只认本次 surface 解析的结果：旧实例/旧用途的页面不能闪一下再换。
+  const current =
+    page && page.purpose === 'surface' && (page.instanceId ?? '') === instanceId ? page : null
+
+  /**
+   * 独立容器可用性：Android 壳 / 桌面壳。浏览器调试没有容器，只显示提示。
+   */
+  const shellAvailable = hasAndroidShell() || hasDesktopShell()
+
+  /**
+   * 外部站点与包内页都走独立容器（阶段 8 起不再有 iframe 承载）。
+   *
+   * 条件与渲染门槛一致：已授权、皮肤门已放行、没有待确认的皮肤弹层。
+   */
+  const nativeSiteUrl =
+    shellAvailable &&
+    phase === 'foreground' &&
+    !needsAuth &&
+    !skinPrompt &&
+    (skinGate === 'active' || skinGate === 'inactive') &&
+    current?.available
+      ? (current.external ??
+        (current.entry ? `${PLUGIN_ORIGIN}/${pluginId}/${current.entry}` : null))
+      : null
+  const nativeOpenedRef = useRef('')
+  /** 当前是否真的有原生容器在跑；用于折叠/关闭时通知宿主收窗 */
+  const nativeActiveRef = useRef(false)
+  /** 窗口已最小化（桌面窗口只是隐藏、仍存在）；真正关闭时要销毁它 */
+  const nativeHiddenRef = useRef(false)
+  const [nativeError, setNativeError] = useState<string | null>(null)
+  /**
+   * 原生容器会话标志（渲染用）。
+   *
+   * 从开窗成功起、到收到 closed/minimized 为止，宿主一律不挂覆盖层。
+   * 只按 `nativeSiteUrl` 判断不够：解析被重新触发时它会短暂变成 null，
+   * 那一瞬间插进来的占位层就是关窗后「多出来一页」的来源。
+   */
+  const [nativeSession, setNativeSession] = useState(false)
+
+  function openNative(url: string) {
+    void openSiteWindow({
+      pluginId: pluginId ?? '',
+      instanceId,
+      url,
+      resolutionId: current?.resolutionId ?? undefined,
+    })
+      .then(() => {
+        nativeActiveRef.current = true
+        nativeHiddenRef.current = false
+        setNativeSession(true)
+        setNativeError(null)
+      })
+      .catch((error: unknown) => {
+        nativeActiveRef.current = false
+        setNativeSession(false)
+        setNativeError(error instanceof Error ? error.message : String(error))
+      })
+  }
+
+  // 同一 (插件, 实例, 地址) 只自动开一次窗：解析完成、门放行后触发；
+  // 失败不自动重试，留给占位里的「重新打开」，避免无限拉起 Activity。
+  useEffect(() => {
+    if (!nativeSiteUrl) {
+      // 离开前台（关闭/折叠）后清标记并收掉原生窗口：
+      // 否则第二次点入口只会看到占位文案，旧窗口也可能留在后台。
+      nativeOpenedRef.current = ''
+      // 前台内重新解析时地址可能短暂为空，此时不能把还开着的容器关掉；
+      // 只有真的离开前台（折叠/关闭）才收窗并清会话标志。
+      if (phase !== 'foreground') {
+        setNativeSession(false)
+        if (nativeActiveRef.current) {
+          nativeActiveRef.current = false
+          // 折叠：桌面只隐藏窗口（恢复时可复用，不丢浏览状态），Android 关 Activity 保持原语义
+          if (phase === 'collapsed') {
+            nativeHiddenRef.current = true
+            void foldNativeSite()
+          } else {
+            nativeHiddenRef.current = false
+            void closeNativeSite()
+          }
+        }
+      }
+      return
+    }
+    const key = `${pluginId}\u0000${instanceId}\u0000${nativeSiteUrl}`
+    if (nativeOpenedRef.current === key) return
+    nativeOpenedRef.current = key
+    openNative(nativeSiteUrl)
+    // openNative 每次渲染都是新函数，只按身份键触发，不放进依赖
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nativeSiteUrl, pluginId, instanceId, phase])
+
+  // 用户点原生窗口的关闭/返回键：容器已销毁，前台覆盖层一并收口。
+  // 折叠态忽略——那种情况下窗口是我们自己收的，浮标要保留。
+  useEffect(
+    () =>
+      onNativeSiteClosed((closedPluginId) => {
+        setNativeSession(false)
+        if (closedPluginId !== useSurface.getState().pluginId) return
+        if (useSurface.getState().phase !== 'foreground') return
+        void useSurface.getState().close()
+      }),
+    [],
+  )
+
+  // 用户点原生窗口的最小化：容器已退出，但页面要留在折叠态（浮标），不是关闭
+  useEffect(
+    () =>
+      onNativeSiteMinimized((minimizedPluginId) => {
+        setNativeSession(false)
+        nativeActiveRef.current = false
+        // 桌面窗口只是隐藏、仍在后台：记下来，真正关闭时要销毁
+        nativeHiddenRef.current = true
+        if (minimizedPluginId !== useSurface.getState().pluginId) return
+        if (useSurface.getState().phase !== 'foreground') return
+        void useSurface.getState().collapse()
+      }),
+    [],
+  )
+
+  // 折叠后用户点浮标「停止」或长按关闭：窗口已隐藏但未销毁，这里补一次关闭，
+  // 否则隐藏的 WebviewWindow 会一直留在后台。
+  useEffect(() => {
+    if (phase !== 'closed' || !nativeHiddenRef.current) return
+    nativeHiddenRef.current = false
+    void closeNativeSite()
+  }, [phase])
+
+  // 兜底：从原生窗口回到 Web 后，若 closed 事件因进程/回调丢失没到达，
+  // 1.5s 后仍未离开前台就按关闭收口，避免留下一层看不见的覆盖层。
+  useEffect(() => {
+    function onVisible() {
+      if (document.visibilityState !== 'visible') return
+      if (!nativeActiveRef.current) return
+      window.setTimeout(() => {
+        if (useSurface.getState().phase !== 'foreground') return
+        setNativeSession(false)
+        void useSurface.getState().close()
+      }, 1500)
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => document.removeEventListener('visibilitychange', onVisible)
+  }, [])
+
   // 每次进入前台（含折叠后恢复）都重新解析，并走一次原生皮肤门（M3）。
   // 即使插件没有皮肤，也要 set 一次确认旧注册已清理（safeToNavigate）。
   useEffect(() => {
     if (phase !== 'foreground' || needsAuth || !pluginId) return
     let cancelled = false
     setResolving(true)
-    void resolveSurface(pluginId, instanceId)
+    void resolveSurface(pluginId, instanceId, route)
       .then((resolved) => {
         if (cancelled) return
         return prepareSkin(resolved)
@@ -57,7 +212,7 @@ export function SurfaceHost() {
     return () => {
       cancelled = true
     }
-  }, [phase, needsAuth, pluginId, instanceId, resolveSurface, prepareSkin])
+  }, [phase, needsAuth, pluginId, instanceId, route, resolveSurface, prepareSkin])
 
   // Esc：确认面板上等同取消，前台时折叠；折叠态的监听随 phase 解绑
   useEffect(() => {
@@ -78,9 +233,14 @@ export function SurfaceHost() {
   // 折叠态不盖壳：只留浮标，壳的顶栏、侧栏、面板都可正常使用
   if (phase === 'collapsed') return <SurfaceBadge />
 
-  // 只认本次 surface 解析的结果：旧实例/旧用途的页面不能闪一下再换。
-  const current =
-    page && page.purpose === 'surface' && (page.instanceId ?? '') === instanceId ? page : null
+  // 原生窗口在前台时，宿主**不挂任何覆盖层**：
+  // 页面的容器是独立 Activity，这里再渲染一层全屏遮罩，关掉窗口后
+  // 就会被看成"后面还有一个遗留页面"。挂载关系只保留状态与事件。
+  //
+  // `nativeSession` 覆盖「已开窗，但解析结果/皮肤门短暂变化让地址变空」的空窗：
+  // 那一瞬间若插进占位层，关窗后就会残留一页。
+  if ((nativeSiteUrl || nativeSession) && !nativeError) return null
+
   const loading = resolving || !current
   const { styleVars, actionGroups } = surfaceChromeOf(current?.surface)
 
@@ -95,17 +255,22 @@ export function SurfaceHost() {
     >
       {phase === 'foreground' && !needsAuth && (
         <div className="lb-surface-stage">
-          {current?.available && (skinGate === 'active' || skinGate === 'inactive') ? (
-            <PluginFrame
-              pluginId={pluginId}
-              instanceId={instanceId}
-              external={current.external ?? undefined}
-              title={current.external ? undefined : (current.entry ?? undefined)}
-              fill
-            />
+          {nativeSiteUrl ? (
+            // 真正的页面在独立窗口里，这里不渲染任何占位：
+            // 否则关掉窗口的一瞬间会看到「后面还有一个页面」。
+            nativeError ? (
+              <div className="lb-surface-placeholder">
+                {`独立窗口打开失败：${nativeError}`}
+                <button type="button" className="lb-btn" onClick={() => openNative(nativeSiteUrl)}>
+                  重新打开
+                </button>
+              </div>
+            ) : null
           ) : (
             <div className="lb-surface-placeholder">
-              {skinGate === 'blocked'
+              {!shellAvailable
+                ? '当前平台不支持沉浸页（请使用 LifeBoard 桌面或 Android 应用）'
+                : skinGate === 'blocked'
                 ? (skinReason ?? '皮肤初始化失败，已停止打开该页面')
                 : skinGate === 'cleanup-pending'
                   ? '正在清理上一次会话…'
@@ -122,7 +287,11 @@ export function SurfaceHost() {
           {actionGroups.map((group) => (
             <div
               key={group.placement}
-              className={`lb-surface-actions lb-surface-actions--${group.placement}`}
+              // 桌面端页面在独立窗口里、会盖住宿主：按钮改常显（必要时浮在页面之上），
+              // 否则无边框窗口没有系统关闭按钮，用户就没有退出路径。
+              className={`lb-surface-actions lb-surface-actions--${group.placement}${
+                hasDesktopShell() ? ' lb-surface-actions--pinned' : ''
+              }`}
             >
               {group.kinds.map((kind) =>
                 kind === 'collapse' ? (

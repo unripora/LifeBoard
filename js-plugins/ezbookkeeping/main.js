@@ -1438,48 +1438,78 @@ function buildDetail(status) {
       card: false
     });
   }
-  if (status.datasetSeq > 0) {
-    const remaining = Math.max(0, status.datasetSeq - status.consumedSeq);
-    const fraction = Math.min(1, status.consumedSeq / status.datasetSeq);
-    children.push({
-      type: "chart",
-      chart: {
-        kind: "progressRing",
-        fraction,
-        centerText: `${Math.round(fraction * 100)}%`,
-        subtitle: `\u5DF2\u540C\u6B65 ${status.consumedSeq} / ${status.datasetSeq} \u6761\uFF0C\u5269\u4F59 ${remaining}`
+  const remaining = Math.max(0, status.datasetSeq - status.consumedSeq);
+  const syncChildren = [
+    {
+      type: "keyValue",
+      entries: [
+        {
+          key: "\u8FDE\u63A5",
+          value: status.configured ? status.baseUrl : "\u672A\u914D\u7F6E",
+          tone: status.configured ? "ok" : "warn"
+        },
+        {
+          key: "\u540C\u6B65\u8FDB\u5EA6",
+          value: status.datasetSeq > 0 ? `\u5DF2\u540C\u6B65 ${status.consumedSeq} / ${status.datasetSeq} \u6761\uFF0C\u5269\u4F59 ${remaining}` : "\u5C1A\u672A\u8BFB\u53D6\u6570\u636E\u96C6"
+        },
+        { key: "\u4E0A\u6B21\u540C\u6B65", value: run ? formatTime(run.at) : "\u5C1A\u672A\u540C\u6B65" },
+        { key: "\u63A8\u9001 / \u8DF3\u8FC7 / \u53D8\u66F4", value: run ? `${run.pushed} / ${run.skipped} / ${run.changed}` : "\u2014" },
+        {
+          key: "\u5931\u8D25",
+          value: run ? String(run.failed) : "0",
+          tone: run && run.failed > 0 ? "warn" : "neutral"
+        },
+        { key: "\u5F85\u4FEE\u590D", value: `${status.pending} \u7B14`, tone: status.pending > 0 ? "warn" : "neutral" },
+        { key: "\u5DF2\u8DF3\u8FC7", value: `${status.skipped} \u7B14` },
+        { key: "\u4E0A\u6E38\u5DF2\u53D8", value: `${status.changed} \u7B14`, tone: status.changed > 0 ? "warn" : "neutral" },
+        {
+          key: "\u8D26\u6237\u540C\u6B65",
+          value: status.accountSync ? `\u5DF2\u626B\u63CF ${status.accountSync.accounts} \u4E2A\u8D26\u6237 \xB7 ${formatTime(status.accountSync.scannedAt)}` : "\u5C1A\u672A\u6267\u884C"
+        }
+      ]
+    },
+    // 进度环：一眼看出「已推多少 / 还剩多少」，避免误以为一直卡在同一批
+    ...status.datasetSeq > 0 ? [
+      {
+        type: "chart",
+        chart: {
+          kind: "progressRing",
+          fraction: Math.min(1, status.consumedSeq / status.datasetSeq),
+          centerText: `${Math.round(
+            Math.min(1, status.consumedSeq / status.datasetSeq) * 100
+          )}%`,
+          subtitle: `\u5DF2\u540C\u6B65 ${status.consumedSeq} / ${status.datasetSeq} \u6761\uFF0C\u5269\u4F59 ${remaining}`
+        }
       }
+    ] : [],
+    {
+      type: "row",
+      children: [
+        { type: "button", label: "\u7ACB\u5373\u540C\u6B65", actionId: "sync-now", primary: true },
+        { type: "button", label: "\u6253\u5F00 ezBookkeeping", launch: "surface" }
+      ]
+    }
+  ];
+  if (!status.configured) {
+    syncChildren.unshift({
+      type: "text",
+      card: false,
+      tone: "warn",
+      body: "\u5C1A\u672A\u914D\u7F6E\u5730\u5740\u4E0E\u8D26\u53F7\u5BC6\u7801\uFF1A\u8BF7\u56DE\u63D2\u4EF6\u8BE6\u60C5\u9875\u70B9\u300C\u767B\u5F55\u300D\uFF0C\u914D\u7F6E\u5B8C\u6210\u540E\u8FD9\u91CC\u4F1A\u81EA\u52A8\u6709\u6570\u636E\u3002"
     });
   }
   children.push({
-    type: "keyValue",
-    entries: [
-      {
-        key: "\u540C\u6B65\u8FDB\u5EA6",
-        value: status.datasetSeq > 0 ? `${status.consumedSeq} / ${status.datasetSeq} \u6761\uFF08\u5269\u4F59 ${Math.max(
-          0,
-          status.datasetSeq - status.consumedSeq
-        )}\uFF09` : "\u5C1A\u672A\u8BFB\u53D6\u6570\u636E\u96C6"
-      },
-      { key: "\u4E0A\u6B21\u540C\u6B65", value: run ? formatTime(run.at) : "\u5C1A\u672A\u540C\u6B65" },
-      { key: "\u63A8\u9001 / \u8DF3\u8FC7 / \u53D8\u66F4", value: run ? `${run.pushed} / ${run.skipped} / ${run.changed}` : "\u2014" },
-      { key: "\u5931\u8D25", value: run ? String(run.failed) : "0", tone: run && run.failed > 0 ? "warn" : "neutral" },
-      { key: "\u5F85\u4FEE\u590D", value: String(status.pending), tone: status.pending > 0 ? "warn" : "neutral" },
-      { key: "\u5DF2\u8DF3\u8FC7", value: String(status.skipped) },
-      { key: "\u4E0A\u6E38\u5DF2\u53D8", value: String(status.changed), tone: status.changed > 0 ? "warn" : "neutral" },
-      {
-        key: "\u8D26\u6237\u540C\u6B65",
-        value: status.accountSync ? `\u5DF2\u626B\u63CF ${status.accountSync.accounts} \u4E2A\u8D26\u6237 \xB7 ${formatTime(status.accountSync.scannedAt)}` : "\u5C1A\u672A\u6267\u884C"
-      }
-    ]
+    type: "column",
+    card: true,
+    title: "\u540C\u6B65\u72B6\u6001",
+    widget: { id: "eb-sync-status", title: "\u540C\u6B65\u72B6\u6001", size: "large" },
+    children: syncChildren
   });
   children.push({
     type: "row",
     children: [
-      { type: "button", label: "\u7ACB\u5373\u540C\u6B65", actionId: "sync-now", primary: true },
       { type: "button", label: "\u9884\u89C8", actionId: "sync-dry-run" },
-      { type: "button", label: "\u540C\u6B65\u8D26\u6237", actionId: "sync-accounts" },
-      { type: "button", label: "\u6253\u5F00 ezBookkeeping", launch: "surface" }
+      { type: "button", label: "\u540C\u6B65\u8D26\u6237", actionId: "sync-accounts" }
     ]
   });
   const unresolved = [...status.unresolved.accounts, ...status.unresolved.categories];

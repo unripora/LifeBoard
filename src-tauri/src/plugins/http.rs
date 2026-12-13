@@ -95,6 +95,35 @@ impl ReqwestHost {
         }
     }
 
+    /// 把沉浸页 WebView 的 Cookie 写进默认会话。
+    ///
+    /// 这是桌面端 `ctx.auth.ensureSession` 的落点：Cookie 来自 WebView2，
+    /// 插件用它自己的 `ctx.http` 走站点接口，不再需要跨窗口页面取数。
+    pub fn adopt_cookies(&self, cookies: &[lifeboard_core::plugins::ctx::SessionCookie]) -> Result<(), String> {
+        if cookies.is_empty() {
+            return Ok(());
+        }
+        let key = self
+            .default_session
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        let mut guard = self.sessions.lock().unwrap_or_else(|error| error.into_inner());
+        let session = guard.entry(key).or_insert_with(Session::new);
+        for cookie in cookies {
+            session.cookies.retain(|item| {
+                !(item.name == cookie.name && item.domain == cookie.domain && item.path == cookie.path)
+            });
+            session.cookies.push(StoredCookie {
+                name: cookie.name.clone(),
+                value: cookie.value.clone(),
+                domain: cookie.domain.clone(),
+                path: cookie.path.clone(),
+            });
+        }
+        Ok(())
+    }
+
     /// 取（必要时创建）共享 HTTP 客户端。
     fn client_for(&self, timeout: u64, follow: bool) -> Result<reqwest::blocking::Client, String> {
         let ca = self

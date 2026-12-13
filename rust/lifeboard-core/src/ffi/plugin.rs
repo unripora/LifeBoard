@@ -99,12 +99,15 @@ pub trait HostPluginWeb: Send + Sync {
     ///
     /// `purpose` 为 `surface` 时才允许调用插件运行时钩子，
     /// `budget_ms` 是该次运行时解析的剩余预算（毫秒）。
+    /// `route` 是入口带来的站内位置（对应节点 `launchRoute`），为空表示进首页；
+    /// 宿主只透传，由插件拼进它返回的地址。
     fn page_json(
         &self,
         plugin_id: String,
         instance_id: String,
         purpose: String,
         budget_ms: u32,
+        route: String,
     ) -> Option<String>;
     /// `request_json` 字段与 `PluginWebRequest` 一致。
     fn fetch_json(&self, plugin_id: String, instance_id: String, request_json: String) -> String;
@@ -313,6 +316,7 @@ impl PluginWeb for PluginWebAdapter {
             String::new(),
             PagePurpose::View.as_str().to_string(),
             0,
+            String::new(),
         ))
     }
 
@@ -323,11 +327,23 @@ impl PluginWeb for PluginWebAdapter {
         purpose: PagePurpose,
         budget_ms: u32,
     ) -> Option<PluginWebPage> {
+        self.page_for_route(plugin_id, instance_id, purpose, budget_ms, "")
+    }
+
+    fn page_for_route(
+        &self,
+        plugin_id: &str,
+        instance_id: &str,
+        purpose: PagePurpose,
+        budget_ms: u32,
+        route: &str,
+    ) -> Option<PluginWebPage> {
         json::parse_web_page(self.0.page_json(
             plugin_id.to_string(),
             instance_id.to_string(),
             purpose.as_str().to_string(),
             budget_ms,
+            route.to_string(),
         ))
     }
 

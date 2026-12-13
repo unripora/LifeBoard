@@ -1,0 +1,22 @@
+{
+  "id": "linuxdo",
+  "name": "LINUX DO",
+  "version": "0.1.4",
+  "versionCode": 5,
+  "apiVersion": 5,
+  "entry": "main.js",
+  "lifecycle": "onDemand",
+  "description": "LINUX DO 客户端：话题卡片速览 + 我的浏览统计 + 沉浸式站点承载。",
+  "author": "LifeBoard",
+  "defaultTabName": "社区",
+  "httpAllowlist": ["linux.do"],
+  "requires": ["contract.surfacePage.v1", "ctx.auth.ensureSession", "ctx.surface.json"],
+  "web": { "external": "https://linux.do" },
+  "actions": [
+    { "id": "open", "name": "查看话题" },
+    { "id": "tab", "name": "切换列表" },
+    { "id": "refresh", "name": "刷新" },
+    { "id": "profile-load", "name": "刷新我的资料" },
+    { "id": "profile-sync", "name": "同步我的资料" }
+  ]
+}

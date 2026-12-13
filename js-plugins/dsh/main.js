@@ -1005,6 +1005,9 @@ function buildDetailUi(bridge) {
           type: "column",
           card: true,
           title: "\u8FD8\u6CA1\u6709\u8FDE\u63A5\u7535\u8111",
+          // 未配对也声明 widget：页签卡若因未配对就不出现，
+          // 用户在「添加卡片」里会以为这个插件根本没有卡片
+          widget: { id: "conversation", title: "\u5BF9\u8BDD", size: "large" },
           children: [
             {
               type: "text",

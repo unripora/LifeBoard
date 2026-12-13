@@ -476,15 +476,44 @@ object PluginManager {
         pluginId: String,
         instanceId: String = "",
         budgetMs: Long = 0,
+        route: String = "",
     ): String? {
         val appContext = context.applicationContext
         val plugin = findPlugin(appContext, pluginId) ?: return null
         if (!plugin.trusted) return null
         return withContext(Dispatchers.IO) {
             runCatching {
-                plugin.plugin.webPage(
+                val hostContext = HostPluginContext(pluginId, appContext, instanceId)
+                // 传了站内位置就走带路由的入口；空串保持旧调用形状
+                if (route.isEmpty()) {
+                    plugin.plugin.webPage(hostContext, budgetMs)
+                } else {
+                    plugin.plugin.webPageRoute(hostContext, budgetMs, route)
+                }
+            }.getOrNull()
+        }
+    }
+
+    /**
+     * 运行期下发给插件网页的配置（`webConfig(instanceId)`）。
+     *
+     * 与 [webPage] 相同的信任与异常边界：未加载 / 未信任 / 抛异常返回 null，
+     * 详情页照常加载，网页里读到的 `window.lifeboard.config` 为 null。
+     * 64 KiB 限长与超时由宿主服务层统一处理，这里只做参数绑定。
+     */
+    suspend fun webConfig(
+        context: Context,
+        pluginId: String,
+        instanceId: String = "",
+    ): String? {
+        val appContext = context.applicationContext
+        val plugin = findPlugin(appContext, pluginId) ?: return null
+        if (!plugin.trusted) return null
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                plugin.plugin.webConfig(
                     HostPluginContext(pluginId, appContext, instanceId),
-                    budgetMs,
+                    instanceId,
                 )
             }.getOrNull()
         }
@@ -662,9 +691,10 @@ object PluginManager {
     /**
      * 从用户选中的文件安装插件。
      *
-     * **只接受 `.jsplugin`**，非该后缀在入口处直接给明确提示——用户手里可能还留着
-     * 别的格式的包，让它走到解包再报「不是合法的插件包」，他分不清是文件坏了
-     * 还是格式不支持。
+     * **只接受 `.jsplugin`**，但入口只拦明确是旧格式的 `.apk`：用户手里可能还留着
+     * 这种包，提前给「格式不支持」比走到解包再报错更清楚。
+     * 其他后缀不在这里拦——系统文件选择器有时不给 DISPLAY_NAME，
+     * 名称里没有后缀会被误判，交给解包校验按真实内容判断。
      *
      * 安装**不等于**信任：装完只是进了待处理列表，脚本一行都不会执行。
      */
@@ -673,7 +703,10 @@ object PluginManager {
         val name = (JsPluginInstallService.displayName(appContext, uri) ?: uri.lastPathSegment.orEmpty())
             .lowercase()
 
-        if (!name.endsWith(JsPluginLoader.SUFFIX)) {
+        // 只拦「明确知道是旧格式」的 APK。系统文件选择器的 Recent 列表可能拿不到
+        // DISPLAY_NAME（只剩 `document:123` 这类路径段），据此判断后缀会把合法
+        // `.jsplugin` 也拒掉；没有后缀时交给解包校验，报错同样清楚。
+        if (name.endsWith(".apk")) {
             return InstallOutcome.Failed(
                 "只支持 ${JsPluginLoader.SUFFIX} 插件包，" +
                     "APK 格式的插件已不再支持"

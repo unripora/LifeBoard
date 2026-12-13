@@ -29,4 +29,6 @@ data class HeaderCard(
      * 不回传插件；两者同时存在时宿主优先处理 `launch`。
      */
     val launch: String? = null,
+    /** 配合 [launch] 的站内位置，语义同 `ButtonNode.launchRoute` */
+    val launchRoute: String? = null,
 )

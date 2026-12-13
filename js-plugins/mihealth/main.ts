@@ -2077,6 +2077,16 @@ export async function detailUi(): Promise<UiNode[]> {
         blocks.push({ type: 'statusCard', label: '登录状态', value: label, tone, detail: detail });
 
         const recentSteps = recentValues(STEPS_KEY);
+        // 登录卡单独声明成页签卡片：上面这张 statusCard 只是详情页信息行，
+        // 没有 widget 就进不了主界面，用户加到页签后会找不到任何状态
+        blocks.push({
+            type: 'column',
+            card: true,
+            title: '健康账号',
+            widget: { id: 'account-status', title: '账号状态', size: 'small' },
+            children: [{ type: 'statusCard', label: '登录状态', value: label, tone, detail: detail }],
+        });
+
         const recentSleep = recentValues(SLEEP_KEY);
         const recentHeart = recentValues(OBS_HEART_RATE);
 
@@ -2211,6 +2221,17 @@ export async function detailUi(): Promise<UiNode[]> {
                 });
             }
             detailCards.forEach((b) => blocks.push(b));
+            // 睡眠细节合一张卡：「深睡占比 / 效率 / 入睡规律」分开都太瘦，
+            // 拼到一格里刚好是页签里最想扫一眼的那几个数
+            if (detailCards.length > 0) {
+                blocks.push({
+                    type: 'column',
+                    card: true,
+                    title: '睡眠细节',
+                    widget: { id: 'sleep-detail', title: '睡眠细节', size: 'large' },
+                    children: detailCards,
+                });
+            }
         } else {
             blocks.push({
                 type: 'text',

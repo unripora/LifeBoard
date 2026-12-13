@@ -5,6 +5,10 @@ import com.lifeboard.jsengine.JsRuntime
 import com.lifeboard.shared.plugin.json.PluginJson
 import com.lifeboard.shared.plugin.json.PluginJsonArray
 import com.lifeboard.shared.plugin.json.PluginJsonObject
+import com.lifeboard.shared.plugin.session.OriginSession
+import com.lifeboard.shared.plugin.session.OriginSessionStore
+import com.lifeboard.shared.plugin.session.WebChallengeProvider
+import com.lifeboard.shared.plugin.web.CloudflareChallenge
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType
@@ -70,6 +74,26 @@ class JsHttpBridge(
     private val onCaTrusted: ((ByteArray) -> Unit)? = null,
     /** 当前插件调用所属账号；默认空串表示升级前的默认账号。 */
     private val instanceIdProvider: () -> String = { "" },
+    /**
+     * 按 origin 保存的 Cloudflare clearance 会话。
+     *
+     * 默认每个桥接实例一份（进程内按 origin 存，不落盘）。显式注入主要是为了
+     * 测试与「同一插件多实例共享同一份过盾结果」这类场景。
+     */
+    private val originSessions: OriginSessionStore = OriginSessionStore("default"),
+    /**
+     * 平台侧过盾实现。为 null 表示当前平台不支持主动过盾：命中挑战时
+     * 原样返回 403，不做重试。
+     */
+    private val challengeProvider: WebChallengeProvider? = null,
+    /**
+     * 沉浸页 WebView 当前 Cookie 的读取通道（`ctx.auth.ensureSession`）。
+     *
+     * 为 null 表示这一端没有 WebView Cookie 通道（桌面），调用会如实报错。
+     * 拿到 Cookie 后由本桥写进**插件自己的** CookieJar，插件随后的
+     * `ctx.http` 请求就带上了与沉浸页一致的登录态。
+     */
+    private val webCookieProvider: com.lifeboard.shared.plugin.session.WebCookieProvider? = null,
 ) : HostFunctionDispatcher {
 
     /** token → 已发出的请求，用于插件卸载时统一取消。 */
@@ -418,6 +442,108 @@ class JsHttpBridge(
     private fun cookieAll(args: PluginJsonArray): String =
         sessionOf(args.stringOrNull(0)).jar.snapshot().toString()
 
+    // ---------- 登录态迁移 ----------
+
+    /**
+     * 把沉浸页 WebView 里该站点的 Cookie 搬进本插件当前会话的 CookieJar。
+     *
+     * ## 为什么由插件发起而不是宿主自动同步
+     *
+     * Cookie 是站点给**那个插件自己**的登录凭据，宿主不该在任何请求上
+     * 无差别搬运：那样会让「只要装了插件就自动被读取全部站点登录态」变成默认行为。
+     * 由插件在自己的流程里显式调用，语义清晰，也便于用户审计。
+     *
+     * ## 返回
+     *
+     * 宿主原始信封：
+     * - `{"ok":true,"loggedIn":true,"cookieNames":["_t","_forum_session"]}`
+     * - `{"ok":true,"loggedIn":false,"reason":"..."}` 需要用户先在沉浸页登录
+     *
+     * 只回 cookie 名，**不回值**：插件不需要、也不应该拿到凭据原文。
+     *
+     * @param allowedHosts 该插件 manifest 的 `httpAllowlist`（域名，可含 `*.` 通配），
+     *   用于限定「只能同步插件自己声明过的站点」；传 `origin` 的必须是其中一员
+     * @param defaultOrigin 插件没传 `origin` 时使用的地址（由加载器按白名单首项拼出）
+     */
+    suspend fun ensureSessionFromWeb(
+        origin: String?,
+        sessionName: String?,
+        allowedHosts: Collection<String>,
+        defaultOrigin: String?,
+    ): String {
+        val provider = webCookieProvider
+            ?: return """{"ok":false,"loggedIn":false,"reason":"当前平台不支持读取沉浸页登录态"}"""
+        val target = origin?.takeIf { it.isNotBlank() } ?: defaultOrigin
+        ?: return """{"ok":false,"loggedIn":false,"reason":"插件未声明可同步登录态的站点"}"""
+        val host = runCatching { java.net.URI(target).host }.getOrNull()
+        if (host == null || !hostMatchesAllowlist(host, allowedHosts)) {
+            return """{"ok":false,"loggedIn":false,"reason":"站点不在插件白名单内：${escapeJson(target)}"}"""
+        }
+
+        val raw = runCatching { provider.cookieOf(target) }.getOrNull().orEmpty().trim()
+        if (raw.isEmpty()) {
+            return """{"ok":true,"loggedIn":false,"reason":"沉浸页尚无该站点的登录 Cookie"}"""
+        }
+
+        val cookies = parseCookieHeader(target, raw)
+        val session = sessionOf(sessionName)
+        session.jar.saveAll(cookies)
+        // 同时把整段 Cookie 落进 origin 会话：若请求命中 Cloudflare 挑战，
+        // 重试时能沿用这份登录态而不是重新弹一次过盾界面。
+        // UA 沿用已有缓存（clearance 与 UA 绑定），没有就留空由 OkHttp 默认值兜底。
+        val cacheOrigin = originSessions.originOf(target) ?: target
+        val cachedUa = originSessions.get(cacheOrigin)?.userAgent.orEmpty()
+        originSessions.put(cacheOrigin, raw, cachedUa)
+        val names = cookies.map { it.name }.distinct()
+        val nameJson = names.joinToString(",") { PluginJson.quote(it) }
+        return """{"ok":true,"loggedIn":${names.isNotEmpty()},"cookieNames":[$nameJson]}"""
+    }
+
+    /**
+     * 把 `a=1; b=2` 解析成 OkHttp Cookie，域取 origin 的主机名，path 用 `/`。
+     *
+     * 解析失败的名值对直接跳过：WebView 里的 Cookie 头可能含第三方脚本写入的
+     * 非法字符，一颗坏 cookie 不该让整次迁移失败。
+     */
+    private fun parseCookieHeader(origin: String, raw: String): List<okhttp3.Cookie> {
+        val host = runCatching { java.net.URI(origin).host }.getOrNull() ?: return emptyList()
+        return raw.split(';').mapNotNull { part ->
+            val idx = part.indexOf('=')
+            if (idx <= 0) return@mapNotNull null
+            val name = part.substring(0, idx).trim()
+            val value = part.substring(idx + 1).trim()
+            if (name.isEmpty()) return@mapNotNull null
+            runCatching {
+                okhttp3.Cookie.Builder()
+                    .name(name)
+                    .value(value)
+                    .path("/")
+                    .domain(host)
+                    .build()
+            }.getOrNull()
+        }
+    }
+
+    /** 最小 JSON 字符串转义，错误信息可能含引号 */
+    private fun escapeJson(text: String): String =
+        text.replace("\\", "\\\\").replace("\"", "\\\"")
+
+    /** 域名白名单匹配：精确匹配，或 `*.example.com` 匹配其子域 */
+    private fun hostMatchesAllowlist(host: String, allowlist: Collection<String>): Boolean {
+        val target = host.lowercase()
+        return allowlist.any { entry ->
+            val rule = entry.trim().lowercase()
+            when {
+                rule.startsWith("*.") -> {
+                    val suffix = rule.removePrefix("*")
+                    target.endsWith(suffix) && target.length > suffix.length
+                }
+                rule.isEmpty() -> false
+                else -> target == rule
+            }
+        }
+    }
+
     // ---------- 表单与错误分类 ----------
 
     /**
@@ -503,10 +629,33 @@ class JsHttpBridge(
         val ref = refOf(sessionName)
         val session = ref.session
 
-        val request = try {
+        var request = try {
             buildRequest(method, url, body, options, session)
         } catch (e: IllegalArgumentException) {
             return HostFunctionDispatcher.error(e.message ?: "非法请求")
+        }
+
+        // 注入该 origin 上已拿到的 clearance。
+        //
+        // 只在调用方**没有显式设置**对应头时注入：插件显式给出的 Cookie/UA
+        // 是它的意图，宿主不能覆盖。注入放在构建请求之后，是为了复用
+        // buildHttpRequest 里「会话默认头 + 单次 headers」的既有优先级，
+        // 这里只作为「缺省补齐」最后一层。
+        val origin = originSessions.originOf(url)
+        if (origin != null) {
+            originSessions.get(origin)?.let { cached ->
+                val builder = request.newBuilder()
+                var changed = false
+                if (request.header("Cookie") == null && cached.cookie.isNotBlank()) {
+                    builder.header("Cookie", cached.cookie)
+                    changed = true
+                }
+                if (request.header("User-Agent") == null && cached.userAgent.isNotBlank()) {
+                    builder.header("User-Agent", cached.userAgent)
+                    changed = true
+                }
+                if (changed) request = builder.build()
+            }
         }
 
         // 会话级 client 挂了 CookieJar：重定向的每一跳都会自动带上最新 cookie。
@@ -546,7 +695,15 @@ class JsHttpBridge(
         val maxAttempts = if (retryable) MAX_ATTEMPTS else 1
 
         val token = tokenProvider()
-        sendAttempt(effective, request, token, attempt = 1, maxAttempts = maxAttempts, deadlineNanos = deadlineNanos)
+        sendAttempt(
+            effective,
+            request,
+            token,
+            attempt = 1,
+            maxAttempts = maxAttempts,
+            deadlineNanos = deadlineNanos,
+            origin = origin,
+        )
         return HostFunctionDispatcher.pending(token)
     }
 
@@ -587,6 +744,10 @@ class JsHttpBridge(
         attempt: Int,
         maxAttempts: Int,
         deadlineNanos: Long?,
+        /** 本次请求的目标 origin；为 null 表示不做 clearance 挑战处理 */
+        origin: String? = null,
+        /** 是否已经做过一次「过盾后重试」。用于保证挑战重试只发生一次 */
+        challengeRetried: Boolean = false,
     ) {
         // 显式预算：每次尝试只用剩余时间；剩余耗尽直接以 timeout 收尾，
         // 不再发起新请求，也不把剩余时间重新钳到 1000ms 下限。
@@ -640,7 +801,10 @@ class JsHttpBridge(
                             return@scheduleRetry
                         }
                         inflight.remove(token, placeholder)
-                        sendAttempt(client, request, token, attempt + 1, maxAttempts, deadlineNanos)
+                        sendAttempt(
+                            client, request, token, attempt + 1, maxAttempts, deadlineNanos,
+                            origin = origin, challengeRetried = challengeRetried,
+                        )
                     }
                     if (!scheduled) {
                         inflight.remove(token, placeholder)
@@ -660,6 +824,30 @@ class JsHttpBridge(
                     return
                 }
                 response.use {
+                    // 挑战页既可能返回 403，也可能返回 200 + HTML，不能按状态码过滤；
+                    // 只在平台支持过盾、且本次还没重试过时处理。
+                    // `challengeRetried` 是「挑战重试只发生一次」的唯一闸门。
+                    if (origin != null &&
+                        challengeProvider != null && !challengeRetried
+                    ) {
+                        // peekBody 只预览不消费，避免为了判定特征把整个响应读进内存
+                        val prefix = runCatching {
+                            it.peekBody(CHALLENGE_PEEK_BYTES).string()
+                        }.getOrDefault("")
+                        if (CloudflareChallenge.isChallenge(it.code, it.header("cf-mitigated"), prefix)) {
+                            handleChallenge(
+                                client = client,
+                                request = it.request,
+                                token = token,
+                                attempt = attempt,
+                                maxAttempts = maxAttempts,
+                                deadlineNanos = deadlineNanos,
+                                origin = origin,
+                                response = it,
+                            )
+                            return
+                        }
+                    }
                     val result = try {
                         responseToJson(it)
                     } catch (e: Exception) {
@@ -671,6 +859,64 @@ class JsHttpBridge(
                 }
             }
         })
+    }
+
+    /**
+     * 命中 Cloudflare 挑战后触发一次过盾，并用拿到的新会话重试一次。
+     *
+     * ## 为什么把读响应体和异步分开
+     *
+     * 过盾要等用户在内置 WebView 里操作，不能阻塞 OkHttp 回调线程，所以先把
+     * 403 响应体读出来（连接随即释放），再交给插件线程跑挂起的 [WebChallengeProvider]。
+     * 过盾失败时用已读出的字节原样构造 403 结果，并附明确错误标记，不抛异常吞掉。
+     *
+     * 重试通过 `challengeRetried = true` 传入 [sendAttempt]，保证只挑战重试一次。
+     */
+    private fun handleChallenge(
+        client: OkHttpClient,
+        request: Request,
+        token: String,
+        attempt: Int,
+        maxAttempts: Int,
+        deadlineNanos: Long?,
+        origin: String,
+        response: Response,
+    ) {
+        val provider = challengeProvider ?: return
+        val currentUa = request.header("User-Agent")
+        val status = response.code
+        val isText = isTextual(response.body?.contentType())
+        val headers = response.headers
+        // 先把挑战页读出来：之后要关闭响应，不能等异步结束再读
+        val bodyBytes = runCatching { readBounded(response.body) }.getOrNull()
+        if (bodyBytes == null) {
+            lastErrorKind = "other"
+            runtime.resolveAndDrain(token, error = "响应读取失败")
+            return
+        }
+        // 过盾是挂起操作，投到插件线程的协程里跑，回调线程不被占住
+        runtime.launch {
+            val session: OriginSession? = runCatching {
+                provider.ensureSession(origin, currentUa)
+            }.getOrNull()
+            if (session == null) {
+                // 用户取消/过盾失败：交出原始 403，附错误标记供插件识别
+                val json = buildResponseJson(status, isText, bodyBytes, headers, CHALLENGE_FAILED_MARKER)
+                runtime.resolveAndDrain(token, json)
+                return@launch
+            }
+            // 落库，供后续同 origin 请求自动复用
+            originSessions.put(origin, session.cookie, session.userAgent)
+            // 用新 Cookie/UA 覆盖后重试一次；challengeRetried=true 阻止再次挑战
+            val retried = request.newBuilder()
+                .header("Cookie", session.cookie)
+                .header("User-Agent", session.userAgent)
+                .build()
+            sendAttempt(
+                client, retried, token, attempt, maxAttempts, deadlineNanos,
+                origin = origin, challengeRetried = true,
+            )
+        }
     }
 
     /**
@@ -762,6 +1008,24 @@ class JsHttpBridge(
         // 再拒绝，限额就失去意义了。超过上限直接抛错，由调用方翻译成 JS 异常。
         val bodyBytes = readBounded(response.body)
         val isText = isTextual(response.body?.contentType())
+        return buildResponseJson(response.code, isText, bodyBytes, response.headers)
+    }
+
+    /**
+     * 由状态码 + 已读出的响应体构造 JS 结构。
+     *
+     * 单独抽出来，是为了让「过盾失败后原样交出 403」复用同一份构造逻辑，
+     * 而不是在异步回调里再拼一遍（那会与正常路径慢慢漂移）。
+     *
+     * @param errorMarker 非 null 时在结果里附加 `error` 字段，标记明确的失败原因
+     */
+    private fun buildResponseJson(
+        status: Int,
+        isText: Boolean,
+        bodyBytes: ByteArray,
+        headers: okhttp3.Headers,
+        errorMarker: String? = null,
+    ): String {
         val bodyText = if (isText) String(bodyBytes, Charsets.UTF_8) else ""
         val obj = PluginJsonObject()
         // status / ok 必须以**原生类型**下发，不能是字符串。
@@ -771,8 +1035,8 @@ class JsHttpBridge(
         // `!res.ok` 恒为假——401 被当成成功，插件继续去解密那段明文错误响应，
         // 最后在 JSON.parse 处报「Unexpected end of JSON input」。
         // 用户看到的是「数据格式错误」，真实原因却是「凭据已失效」。
-        obj.put("status", response.code)
-        obj.put("ok", response.isSuccessful)
+        obj.put("status", status)
+        obj.put("ok", status in 200..299)
         obj.put("body", bodyText)
         if (isText) {
             obj.putNull("bodyBase64")
@@ -786,17 +1050,18 @@ class JsHttpBridge(
             val parsedJsonArray = runCatching { PluginJsonArray(bodyText) }.getOrNull()
             if (parsedJsonArray != null) obj.put("json", parsedJsonArray) else obj.putNull("json")
         }
-        val headers = PluginJsonObject()
-        response.headers.names().forEach { name ->
-            headers.put(name.lowercase(), response.headers.get(name).orEmpty())
+        val headersObj = PluginJsonObject()
+        headers.names().forEach { name ->
+            headersObj.put(name.lowercase(), headers.get(name).orEmpty())
         }
-        obj.put("headers", headers)
+        obj.put("headers", headersObj)
         // Set-Cookie 是最常出现同名多值（一个响应下发多条 cookie）的头，
         // 只给 join 后的字符串会让插件无法可靠解析——值里可能含逗号。
         // 额外给出数组形式，插件按需取用。
         val setCookie = PluginJsonArray()
-        response.headers.values("Set-Cookie").forEach { setCookie.put(it) }
+        headers.values("Set-Cookie").forEach { setCookie.put(it) }
         obj.put("setCookie", setCookie)
+        if (errorMarker != null) obj.put("error", errorMarker)
         return obj.toString()
     }
 
@@ -892,6 +1157,12 @@ class JsHttpBridge(
 
         /** 响应体上限：4 MiB。超过即中止读取，避免大响应把宿主内存打爆 */
         private const val MAX_RESPONSE_BYTES = 4L * 1024 * 1024
+
+        /** 挑战判定只看响应体前缀，避免为判定特征读取整个大响应 */
+        private const val CHALLENGE_PEEK_BYTES = 2048L
+
+        /** 过盾失败/取消时，附加在 403 结果里的错误标记，供插件识别 */
+        private const val CHALLENGE_FAILED_MARKER = "cf_challenge_unresolved"
 
         /** 有界读取的块大小 */
         private const val CHUNK_BYTES = 8L * 1024

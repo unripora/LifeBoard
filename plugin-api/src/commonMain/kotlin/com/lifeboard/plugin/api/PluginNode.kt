@@ -407,6 +407,13 @@ data class ButtonNode(
      * 不回调 onAction。适合「详情页放概览、完整功能去自己的网页」的插件。
      */
     val launch: String? = null,
+    /**
+     * 配合 [launch] 的站内位置（如 `#/t/123`）。
+     *
+     * 宿主只做透传：原样交给 `webPage(route)`，由插件拼进自己返回的地址——
+     * 站点路由形态只有插件知道，宿主不猜。
+     */
+    val launchRoute: String? = null,
     override val id: String? = null,
     override val locked: Boolean = true,
 ) : NodeInteractive

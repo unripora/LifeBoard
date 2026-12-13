@@ -7,7 +7,8 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
  * Surface 页面地址的统一校验（Kotlin 回滚路径）。
  *
  * 规则与 Rust `services::plugin_page::validate_surface_url` 保持一致：
- * 只接受本机/私网 http(s)、拒绝用户名密码、拒绝宿主自身 origin。
+ * 接受本机/私网 http(s)，也接受插件 manifest `httpAllowlist` 显式声明的公网域名；
+ * 拒绝用户名密码、拒绝宿主自身 origin。
  * 两端规则不一致会出现「同一个地址在默认 Rust Core 能打开、切回 Kotlin 桥就被拒」。
  */
 object PluginWebUrl {
@@ -30,15 +31,21 @@ object PluginWebUrl {
     /**
      * 校验并返回规范化后的地址；非法返回 null。
      *
+     * @param allowlist 插件 manifest 声明的 `httpAllowlist`；公网主机只有命中它才放行，
+     *   私网主机不受它影响。条目支持精确域名与 `*.example.com` 子域通配，
+     *   语义与 [SharedPluginWebBackend.isHostAllowed] 完全一致。
+     *
      * 规范化由 OkHttp `HttpUrl` 完成（主机小写、默认端口省略、IPv6 方括号）。
      */
-    fun validate(raw: String): String? {
+    fun validate(raw: String, allowlist: List<String> = emptyList()): String? {
         val value = raw.trim()
         if (value.isEmpty() || value.length > MAX_URL_CHARS) return null
         val url = value.toHttpUrlOrNull() ?: return null
         if (url.scheme != "http" && url.scheme != "https") return null
         if (url.username.isNotEmpty() || url.password.isNotEmpty()) return null
-        if (!isPrivateHost(url.host)) return null
+        val hostAllowed = isPrivateHost(url.host) ||
+            (allowlist.isNotEmpty() && SharedPluginWebBackend.isHostAllowed(url.host, allowlist))
+        if (!hostAllowed) return null
         if (isHostOrigin(url)) return null
         return url.toString()
     }

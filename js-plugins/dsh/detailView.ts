@@ -81,6 +81,9 @@ export function buildDetailUi(bridge: DetailBridge): UiNode {
                     type: 'column',
                     card: true,
                     title: '还没有连接电脑',
+                    // 未配对也声明 widget：页签卡若因未配对就不出现，
+                    // 用户在「添加卡片」里会以为这个插件根本没有卡片
+                    widget: { id: 'conversation', title: '对话', size: 'large' },
                     children: [
                         {
                             type: 'text',

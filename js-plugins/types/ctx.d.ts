@@ -571,6 +571,177 @@ export interface FilesApi {
 }
 
 /**
+ * 插件实例私有的小数据存储（草稿、阅读位置、私钥等）。
+ *
+ * ## 定位
+ *
+ * 作用域天然是 `pluginId + instanceId`：同一插件的两个账号互不可见，
+ * 也不会同步到别的设备（需要跨设备共享请用 `ctx.credentials` 的非敏感槽位）。
+ * 落盘为插件私有目录下的 `storage.json`，卸载插件时随之清空。
+ *
+ * ## 约束
+ *
+ * - key 必须匹配 `^[A-Za-z0-9._-]{1,128}$`，否则抛错；
+ * - value 必须是**字符串**（按 UTF-8 计字节），单条上限 64 KiB；
+ * - 单个插件实例的总量上限 1 MiB，超出抛错，需先用 `remove` / `clear` 腾出空间。
+ *
+ * ## 适合存什么
+ *
+ * 一次几 KB 以内、丢了可以重建的东西：表单草稿、列表阅读位置、上次同步游标。
+ * 不要拿它当数据库：条目多、体积大、需要查询时，应该用 `ctx.dataset`。
+ */
+export interface StorageApi {
+    /** 读一条；没设置过返回 null。 */
+    get(key: string): string | null;
+
+    /** 写一条（同名覆盖）；key 或配额不合规时抛错。 */
+    set(key: string, value: string): void;
+
+    /** 删一条；本来就不存在时静默成功。 */
+    remove(key: string): void;
+
+    /** 清空本插件实例的全部小数据。 */
+    clear(): void;
+
+    /** 当前占用与上限（字节）。 */
+    quota(): StorageQuota;
+}
+
+/** `ctx.storage.quota()` 的返回值。 */
+export interface StorageQuota {
+    /** 已用字节数：所有 value 的 UTF-8 字节数之和 */
+    used: number;
+    /** 总量上限（字节），当前为 1 MiB */
+    limit: number;
+}
+
+/**
+ * 声明式页面读取规格（`ctx.surface.read`）。
+ *
+ * 宿主只认选择器与字段映射，**不接受任意 JS**：脚本由宿主生成并执行，
+ * 插件无法借读取通道点击、输入、滚动或导航。
+ *
+ * 属性读取有白名单：`href / src / title / alt / datetime / data-*`；
+ * `value` 等可能泄露密码框内容的属性一律返回 null。
+ */
+export interface SurfaceReadSpec {
+    /** 结果根节点选择器；缺省为 `body` */
+    selector?: string;
+    /** 最多返回多少条，1~100，缺省 20 */
+    limit?: number;
+    /** 先等这个选择器出现（最多 3 秒）再读取；超时按空结果返回 */
+    waitFor?: string;
+    /** 字段名 → 取法；`selector` 缺省表示根节点自身 */
+    fields: Record<string, { selector?: string; attr?: string }>;
+}
+
+/**
+ * 登录态同步（`ctx.auth.ensureSession`）。
+ *
+ * ## 解决什么问题
+ *
+ * 用户在插件自己的沉浸页里登录后，那份 Cookie 存在 WebView 里；而 `ctx.http`
+ * 走的是宿主为本插件单独派生的 CookieJar，两套存储互不相通。于是「用户明明
+ * 已登录，取『我的』数据仍返回匿名」。
+ *
+ * `ensureSession` 把**本插件白名单内站点自己那份** Cookie 搬进本插件的 HTTP
+ * 会话，之后 `ctx.http.get('/session/current.json')` 就带上了登录态。
+ * 它不会让用户重新登录，也不会把宿主凭据透给插件。
+ *
+ * ## 使用前提
+ *
+ * 1. manifest `requires` 必须声明 `ctx.auth.ensureSession`，否则调用直接抛错；
+ * 2. 当前端必须支持 WebView（桌面端不成立，声明该能力的包会被拒载）。
+ *
+ * ## 安全边界
+ *
+ * - 只能同步 manifest `httpAllowlist` 里的站点；传其它站点会被拒绝；
+ * - 返回值只含 Cookie 名，**不含值**：插件拿不到凭据原文；
+ * - 同步的是「插件自己打开的沉浸页」那份登录态，不是宿主账号凭据。
+ */
+export interface AuthApi {
+    /**
+     * 把沉浸页已有的登录态同步到本插件的 HTTP 会话。
+     *
+     * @param spec.origin 要同步的站点；缺省取 `httpAllowlist` 的第一个域名
+     * @returns `loggedIn` 为 true 表示 Cookie 已就绪，可以取「我的」数据；
+     *   为 false 时 `reason` 说明原因（通常是「沉浸页尚未登录」），
+     *   插件应引导用户打开沉浸页登录
+     */
+    ensureSession(spec?: { origin?: string }): Promise<EnsureSessionResult>;
+}
+
+/** `ctx.auth.ensureSession` 的结果。 */
+export interface EnsureSessionResult {
+    /** 本插件 HTTP 会话里是否已有该站点的登录 Cookie */
+    loggedIn: boolean;
+    /** 已同步的 Cookie 名（不含值），便于插件判断关键凭据是否存在 */
+    cookieNames: string[];
+    /** `loggedIn` 为 false 时的原因说明 */
+    reason?: string;
+}
+
+/**
+ * 声明式读取当前沉浸页（只读）。
+ *
+ * ## 使用前提
+ *
+ * 1. manifest `requires` 必须声明 `ctx.surface.read`，否则调用直接抛错；
+ * 2. 本插件的沉浸页容器正在前台（折叠/关闭后没有可读取的页面）；
+ * 3. 未触发限流：全局每分钟最多 30 次。
+ *
+ * ## 只读与边界
+ *
+ * - 只有外站页面可读；包内页（`lbplugin.localhost`）不支持；
+ * - 结果总大小上限 64 KB，单字段文本截断到 4096 字符；
+ * - 站点改版会让选择器失效：读取只作补充，结构化数据仍应优先走站点 API。
+ *
+ * ## 失败语义
+ *
+ * 失败时 Promise **reject**（与 `ctx.http.*` 一致），插件应在 catch 里回落到
+ * API 或提示用户；不要把它当成「页面没有内容」。
+ */
+export interface SurfaceApi {
+    /**
+     * 读取当前沉浸页的结构化信息。
+     *
+     * @returns 每条结果的字段名与取到的文本/属性值；没有命中节点时返回空数组
+     */
+    read(spec: SurfaceReadSpec): Promise<Array<Record<string, string | null>>>;
+
+    /**
+     * 在插件自己的沉浸页里发起**同源 GET**，取回站点返回的 JSON（`ctx.surface.json`）。
+     *
+     * ## 什么时候用它
+     *
+     * 站点（linux.do 等）用 Cloudflare 挡「机器客户端」时，`ctx.http` 从宿主进程
+     * 直连会被 403；而沉浸页发出的同源请求带着真实浏览器指纹与站点自己的
+     * `cf_clearance`，能正常返回。
+     *
+     * ## 宿主强制的边界
+     *
+     * 1. 只允许 manifest `httpAllowlist` 内的站点，别的一律拒绝；
+     * 2. 只允许 GET，没有 method 参数；
+     * 3. 每分钟最多 30 次，响应上限 512 KB，15 秒超时。
+     *
+     * ## 容器
+     *
+     * 优先复用当前打开的、属于本插件的沉浸页；没有打开时宿主会静默拉起一个，
+     * 取完即关。因此首次调用可能比 `ctx.http` 慢（要等页面就绪）。
+     *
+     * @param spec.url 完整地址（必须同源白名单内）
+     * @returns 站点返回的 JSON（已解析为对象/数组）
+     */
+    json<T = unknown>(spec: SurfaceJsonSpec): Promise<T>;
+}
+
+/** `ctx.surface.json` 的入参 */
+export interface SurfaceJsonSpec {
+    /** 完整地址；不在 manifest `httpAllowlist` 内会被拒绝 */
+    url: string;
+}
+
+/**
  * 插件数据集总线。
  *
  * provider 通过 `publish` 把自己的数据交给宿主保存，consumer 在 manifest
@@ -805,6 +976,9 @@ export interface TaskApi {
 export interface PluginCtx {
     credentials: CredentialsApi;
     files: FilesApi;
+    storage: StorageApi;
+    surface: SurfaceApi;
+    auth: AuthApi;
     session: SessionApi;
     http: HttpApi;
     crypto: CryptoApi;

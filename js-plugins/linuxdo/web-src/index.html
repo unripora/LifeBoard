@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>LINUX DO</title>
+  <link rel="stylesheet" href="app.css" />
+</head>
+<body>
+  <!-- 路由与页面渲染全在 app.js 里：宿主会用 /__lb/runtime.js 注入桥脚本，这里不做任何内联脚本 -->
+  <div id="app">
+    <div class="state">
+      <span class="spinner"></span>
+      <span class="state-detail">加载中…</span>
+    </div>
+  </div>
+  <!-- app.js 在构建时由 esbuild 打成单文件经典脚本：宿主内联资源后模块 import 会失效 -->
+  <script src="app.js"></script>
+</body>
+</html>

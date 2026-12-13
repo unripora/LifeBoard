@@ -63,6 +63,8 @@ class JsHostFunctionContractTest {
             "BarcodeApi" to "ctx.barcode",
             "DatasetApi" to "ctx.dataset",
             "TaskApi" to "ctx.task",
+            "StorageApi" to "ctx.storage",
+            "SurfaceApi" to "ctx.surface",
         )
 
         val found = mutableSetOf<String>()
@@ -165,7 +167,8 @@ class JsHostFunctionContractTest {
     fun `四个桥接注册的函数合起来就是全集`() {
         val grouped = JsHostFunctions.CONTEXT + JsHostFunctions.HTTP +
             JsHostFunctions.CRYPTO + JsHostFunctions.WS + JsHostFunctions.STREAM +
-            JsHostFunctions.SESSION + JsHostFunctions.LIVE + JsHostFunctions.DATASET
+            JsHostFunctions.SESSION + JsHostFunctions.LIVE + JsHostFunctions.DATASET +
+            JsHostFunctions.STORAGE
 
         assertEquals(
             "分组清单与 ALL 不一致",

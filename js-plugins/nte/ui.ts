@@ -165,6 +165,7 @@ function actionCard(view: NteView): UiNode {
         card: true,
         title: '签到',
         spacing: 'compact',
+        widget: { id: 'nte-sign', title: '签到', size: 'large' },
         children,
     };
 }
@@ -174,6 +175,7 @@ function guestCard(view: NteView): UiNode {
         type: 'column',
         card: true,
         title: '还没有登录',
+        widget: { id: 'nte-sign', title: '签到', size: 'large' },
         children: [
             {
                 type: 'text',

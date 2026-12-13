@@ -12,7 +12,7 @@ use lifeboard_core::platform::plugin::{
 };
 use lifeboard_core::platform::SecretCodec;
 use lifeboard_core::plugins::ctx::{
-    CtxBackend, DeliveryLevel, NotifyRequest, RawRecord,
+    CtxBackend, DeliveryLevel, NotifyRequest, RawRecord, SessionCookie, SurfaceChannel,
 };
 use lifeboard_core::plugins::dataset::{
     declaration_digest, DatasetGrantRequest, DatasetInfo, DatasetPublishRequest,
@@ -21,7 +21,8 @@ use lifeboard_core::plugins::dataset::{
 use lifeboard_core::plugins::dataset_store;
 use lifeboard_core::plugins::metric::MetricSample;
 use lifeboard_core::services::backfill as backfill_service;
-use std::path::PathBuf;
+use serde_json::{json, Map, Value};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 /// 某个插件实例的上下文后端。
@@ -41,9 +42,14 @@ pub struct HostContext {
     invoker: Option<Arc<dyn PluginInvoker>>,
     /// 插件盘面：数据集授权要按 provider 的**当前** manifest 重算声明摘要
     registry: std::sync::Weak<crate::plugins::PluginRegistry>,
+    /// 沉浸页通道（页面取数 / 取 Cookie）；桌面无沉浸窗口时也可能存在，调用时报错
+    surface: Arc<dyn SurfaceChannel>,
+    /// 插件的 HTTP 宿主：`ctx.auth.ensureSession` 要把 Cookie 写进它的会话
+    http_host: Arc<crate::plugins::http::ReqwestHost>,
 }
 
 impl HostContext {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         db: Arc<Db>,
         secret: Arc<dyn SecretCodec>,
@@ -53,6 +59,8 @@ impl HostContext {
         sessions: Arc<crate::plugins::session::SessionHub>,
         invoker: Option<Arc<dyn PluginInvoker>>,
         registry: std::sync::Weak<crate::plugins::PluginRegistry>,
+        surface: Arc<dyn SurfaceChannel>,
+        http_host: Arc<crate::plugins::http::ReqwestHost>,
     ) -> Self {
         let root = crate::platform::files::plugin_instance_dir(&scope.plugin_id, &scope.instance_id)
             .unwrap_or_else(|_| crate::platform::files::lifeboard_dir().join("plugins"));
@@ -66,6 +74,8 @@ impl HostContext {
             sessions,
             invoker,
             registry,
+            surface,
+            http_host,
         }
     }
 
@@ -121,9 +131,47 @@ impl HostContext {
             })
             .unwrap_or(true)
     }
+
+    // ---------- 插件私有小数据（ctx.storage） ----------
+
+    /// `ctx.storage` 的落盘文件：插件私有目录下的 `storage.json`。
+    fn storage_path(&self) -> PathBuf {
+        self.root.join(STORAGE_FILE_NAME)
+    }
+
+    /// 读取 `storage.json` 的 `entries`；文件缺失或内容损坏一律按空表处理。
+    ///
+    /// 损坏不抛给插件：磁盘写满、旧版本残留都可能让它读不出来，
+    /// 「当作没有这条数据」比「整个插件调用失败」更容易自愈。
+    fn read_storage_entries(&self) -> Map<String, Value> {
+        let Ok(text) = std::fs::read_to_string(self.storage_path()) else {
+            return Map::new();
+        };
+        serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|doc| doc.get("entries").and_then(Value::as_object).cloned())
+            .unwrap_or_default()
+    }
+
+    /// 整表重写：条目量小（配额 1 MiB），全量写比增量维护简单且不会出现半表。
+    fn write_storage_entries(&self, entries: &Map<String, Value>) -> Result<(), String> {
+        let body = json!({
+            "version": STORAGE_FILE_VERSION,
+            "entries": Value::Object(entries.clone()),
+        });
+        write_storage_file(&self.storage_path(), body.to_string().as_bytes())
+    }
 }
 
 impl CtxBackend for HostContext {
+    fn surface_channel(&self) -> Option<Arc<dyn SurfaceChannel>> {
+        Some(self.surface.clone())
+    }
+
+    fn adopt_session_cookies(&self, cookies: &[SessionCookie]) -> Result<(), String> {
+        self.http_host.adopt_cookies(cookies)
+    }
+
     fn credentials_get(&self, slot: &str) -> Result<Option<String>, String> {
         let plugin_id = self.plugin_id().to_string();
         let instance_id = self.instance_id().to_string();
@@ -220,6 +268,43 @@ impl CtxBackend for HostContext {
     fn files_root(&self) -> Option<PathBuf> {
         let _ = std::fs::create_dir_all(&self.root);
         Some(self.root.clone())
+    }
+
+    fn storage_get(&self, key: &str) -> Result<Option<String>, String> {
+        Ok(self
+            .read_storage_entries()
+            .get(key)
+            .and_then(|entry| entry.get("v"))
+            .and_then(Value::as_str)
+            .map(str::to_string))
+    }
+
+    fn storage_set(&self, key: &str, value: &str) -> Result<(), String> {
+        let mut entries = self.read_storage_entries();
+        entries.insert(
+            key.to_string(),
+            json!({ "v": value, "u": Self::now_millis() }),
+        );
+        self.write_storage_entries(&entries)
+    }
+
+    fn storage_remove(&self, key: &str) -> Result<(), String> {
+        let mut entries = self.read_storage_entries();
+        entries.remove(key);
+        self.write_storage_entries(&entries)
+    }
+
+    fn storage_clear(&self) -> Result<(), String> {
+        self.write_storage_entries(&Map::new())
+    }
+
+    fn storage_used(&self) -> Result<u64, String> {
+        Ok(self
+            .read_storage_entries()
+            .values()
+            .filter_map(|entry| entry.get("v").and_then(Value::as_str))
+            .map(|value| value.len() as u64)
+            .sum())
     }
 
     fn recent_metrics(&self, key: &str, days: u32) -> Result<Vec<MetricSample>, String> {
@@ -553,4 +638,29 @@ impl CtxBackend for HostContext {
         );
         dataset_store::grant_is_valid(&self.db, request, &digest)
     }
+}
+
+/// 插件小数据存储文件名（与 Android 端逐字一致）。
+const STORAGE_FILE_NAME: &str = "storage.json";
+
+/// `storage.json` 的结构版本。
+const STORAGE_FILE_VERSION: u32 = 1;
+
+/// 原子写：先写同目录临时文件，再改名覆盖（与核心 `files.write` 同一思路）。
+///
+/// 半截 JSON 会被读成空表，等于把插件已存的草稿/阅读位置一次性丢光，
+/// 所以宁可比直接 `fs::write` 多一次 rename。
+fn write_storage_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| format!("创建目录失败：{error}"))?;
+    }
+    let temp = path.with_file_name(format!(".{STORAGE_FILE_NAME}.{}.tmp", std::process::id()));
+    std::fs::write(&temp, bytes).map_err(|error| {
+        let _ = std::fs::remove_file(&temp);
+        format!("写入临时文件失败：{error}")
+    })?;
+    std::fs::rename(&temp, path).map_err(|error| {
+        let _ = std::fs::remove_file(&temp);
+        format!("替换文件失败：{error}")
+    })
 }

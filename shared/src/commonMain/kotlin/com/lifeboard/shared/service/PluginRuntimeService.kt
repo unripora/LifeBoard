@@ -2,15 +2,25 @@ package com.lifeboard.shared.service
 
 import com.lifeboard.plugin.api.ActionResult
 import com.lifeboard.plugin.api.PluginNode
+import com.lifeboard.shared.log.AppLogger
 import com.lifeboard.shared.platform.PluginHost
 import com.lifeboard.shared.platform.PluginInvoker
 import com.lifeboard.shared.platform.PluginWebBackend
 import com.lifeboard.shared.platform.PluginWebFetchRequest
 import com.lifeboard.shared.platform.PluginWidgetsBackend
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 
 /** surface 运行时解析预算：与 Rust Core 保持同一口径 */
 private const val SURFACE_BUDGET_MS = 2_500L
+
+/** 运行期配置下发预算：超时按「没有配置」处理，不阻塞详情页 */
+private const val WEB_CONFIG_BUDGET_MS = 1_500L
+
+/** 运行期配置上限：序列化后 64 KiB，超过按「没有配置」处理 */
+private const val WEB_CONFIG_MAX_BYTES = 64 * 1024
 
 /**
  * 插件运行时能力（从 `ApplicationServices` 拆出，M-pre 技术债偿还）。
@@ -87,6 +97,7 @@ class PluginRuntimeService(
                     actionId = card.actionId,
                     actionValue = card.actionValue,
                     launch = card.launch,
+                    launchRoute = card.launchRoute,
                 )
             }
         }
@@ -103,6 +114,7 @@ class PluginRuntimeService(
         pluginId: String,
         instanceId: String = "",
         purpose: String = "view",
+        route: String = "",
     ): PluginWebPageDto {
         val backend = web ?: return PluginWebPageDto(false, message = "插件网页能力未装配")
         val isSurface = purpose == "surface"
@@ -112,6 +124,7 @@ class PluginRuntimeService(
                 instanceId = instanceId,
                 purpose = purpose,
                 budgetMs = if (isSurface) SURFACE_BUDGET_MS else 0,
+                route = route,
             )
         }.getOrElse {
             return PluginWebPageDto(
@@ -141,6 +154,38 @@ class PluginRuntimeService(
             origin = null,
             skin = null,
         )
+    }
+
+    /**
+     * 对应桥方法 `plugin.web.config`。
+     *
+     * 宿主前端在构造 iframe 的 `init` 消息时调用：带 1500ms 超时问插件要一次
+     * 运行期配置，解析后原样交给页面（`window.lifeboard.config`）。
+     *
+     * 失败一律给 `config = null`，绝不让详情页加载失败：未实现、未信任、
+     * 执行抛错、超时、超过 64 KiB 与非法 JSON 都走这一条。
+     * 信任校验由 [PluginInvoker] 的实现负责（与 `webPage` 同一条边界）。
+     */
+    suspend fun pluginWebConfig(
+        pluginId: String,
+        instanceId: String = "",
+    ): PluginWebConfigDto {
+        val invoker = invoker ?: return PluginWebConfigDto()
+        val raw = withTimeoutOrNull(WEB_CONFIG_BUDGET_MS) {
+            runCatchingCancellable { invoker.webConfig(pluginId, instanceId) }.getOrNull()
+        } ?: return PluginWebConfigDto()
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed == "null" || trimmed == "undefined") {
+            return PluginWebConfigDto()
+        }
+        if (trimmed.toByteArray(Charsets.UTF_8).size > WEB_CONFIG_MAX_BYTES) {
+            AppLogger.warn("插件 $pluginId 的 webConfig 超过 64 KiB，已忽略")
+            return PluginWebConfigDto()
+        }
+        val element: JsonElement = runCatchingCancellable {
+            Json.parseToJsonElement(trimmed)
+        }.getOrNull() ?: return PluginWebConfigDto()
+        return PluginWebConfigDto(element)
     }
 
     /**

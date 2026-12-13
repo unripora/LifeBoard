@@ -1,9 +1,11 @@
 package com.lifeboard.app.rust
 
 import android.content.Context
+import com.lifeboard.app.web.AndroidWebChallengeProvider
 import com.lifeboard.shared.platform.PluginHost
 import com.lifeboard.shared.platform.PluginInvoker
 import com.lifeboard.shared.plugin.fs.AndroidPluginFileSystem
+import com.lifeboard.shared.plugin.session.OriginSessionStore
 import com.lifeboard.shared.plugin.web.SharedPluginWebBackend
 import com.lifeboard.shared.proxy.PluginProxyStore
 import java.io.File
@@ -27,6 +29,14 @@ object PluginWebRuntime {
     @Volatile
     private var proxyStore: PluginProxyStore? = null
 
+    /**
+     * 进程级 clearance 会话：与 JS 侧 `ctx.http` 同源语义。
+     *
+     * 后端的 `http.fetch`、本地代理端口与插件 JS 的 `ctx.http` 共用这一份，
+     * 避免「一边过盾、另一边又重新过一遍」。`object` 属性本身按需初始化且线程安全。
+     */
+    val originSessionStore = OriginSessionStore("shared")
+
     /** 取（或首次创建）共享的网页后端；`plugins`/`invoker` 只在首次创建时使用。 */
     fun backend(
         context: Context,
@@ -38,9 +48,11 @@ object PluginWebRuntime {
                 plugins = plugins,
                 fileSystem = AndroidPluginFileSystem(context.applicationContext.filesDir),
                 allowlistOverride = proxyStore(context)::allowlistOverride,
-                webPageHook = { pluginId, instanceId, budgetMs ->
-                    invoker.webPage(pluginId, instanceId, budgetMs)
+                webPageHook = { pluginId, instanceId, budgetMs, route ->
+                    invoker.webPage(pluginId, instanceId, budgetMs, route)
                 },
+                originSessions = originSessionStore,
+                challengeProvider = AndroidWebChallengeProvider(context.applicationContext),
             ).also { backend = it }
         }
 

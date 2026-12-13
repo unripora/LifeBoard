@@ -7,6 +7,7 @@ mod media;
 mod platform;
 mod plugins;
 mod proxy_host;
+mod surface_window;
 mod sync;
 
 use std::io::Write;
@@ -138,7 +139,8 @@ fn main() {
             let handle = app.handle().clone();
             // 同进程 Rust 核心：不启动任何子进程，直接本进程装配全部业务
             tauri::async_runtime::spawn(async move {
-                match tauri::async_runtime::spawn_blocking(core_host::open).await {
+                let core_app = handle.clone();
+                match tauri::async_runtime::spawn_blocking(move || core_host::open(&core_app)).await {
                     Ok(Ok(host)) => {
                         handle.state::<core_host::HostState>().replace(host);
                         log_line("core: rust 核心就绪（同进程）");
@@ -161,7 +163,12 @@ fn main() {
         })
         .on_window_event(|window, event| {
             // 有托盘才隐藏到托盘；没有托盘必须真正退出，否则窗口藏了就再也叫不回来。
+            // 只处理主窗口：沉浸窗口等附属窗口的关闭要真正销毁（用户关掉它就该消失），
+            // 否则会被当成「最小化到托盘」藏起来，surface.open 复用到的是一扇永远不可见的窗口。
             if let WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() != "main" {
+                    return;
+                }
                 log_line("window: CloseRequested");
                 if TRAY_AVAILABLE.load(std::sync::atomic::Ordering::SeqCst) {
                     api.prevent_close();
@@ -169,6 +176,19 @@ fn main() {
                     // 隐藏到托盘后让 WebView2 主动降到低内存档（官方 MemoryUsageTargetLevel）
                     set_webview_memory_low(window.app_handle(), true);
                 }
+                return;
+            }
+            // 沉浸窗口是独立顶层窗口，不会自动跟随宿主：由主窗口的移动/缩放推过去。
+            // 覆盖窗口位置移动、尺寸变化、跨屏 DPI 变化与最小化/还原（最小化时同步函数自行跳过）。
+            if window.label() == "main"
+                && matches!(
+                    event,
+                    WindowEvent::Resized(_)
+                        | WindowEvent::Moved(_)
+                        | WindowEvent::ScaleFactorChanged { .. }
+                )
+            {
+                surface_window::sync_to_main(window.app_handle());
             }
         })
         .build(tauri::generate_context!());

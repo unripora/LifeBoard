@@ -1,4 +1,4 @@
-//! 皮肤注册的纯状态机：原生注册在途、持有句柄和移除确认分别记账。
+﻿//! 皮肤注册的纯状态机：原生注册在途、持有句柄和移除确认分别记账。
 //!
 //! 只有「原生注册已结束且不再持有句柄」才算清理完成。逻辑会话退休不能改变
 //! 原生状态，移除失败也不能丢句柄；这样重试与晚到回调都不能绕过导航门。
@@ -24,15 +24,18 @@ struct Session {
     handler_id: Option<String>,
     retired: bool,
     removal_failed: bool,
+    /// 注册落在哪个窗口；移除必须回到同一个窗口（主窗口 / surface 独立窗口）。
+    window: String,
 }
 
 impl Session {
-    fn new() -> Self {
+    fn new(window: &str) -> Self {
         Self {
             registration_pending: true,
             handler_id: None,
             retired: false,
             removal_failed: false,
+            window: window.to_string(),
         }
     }
 
@@ -78,7 +81,7 @@ impl Sessions {
         self.state.lock().unwrap_or_else(|error| error.into_inner())
     }
 
-    pub(super) fn insert(&self, id: &str) -> bool {
+    pub(super) fn insert(&self, id: &str, window: &str) -> bool {
         let mut state = self.lock();
         if state.sessions.contains_key(id) {
             return false;
@@ -91,9 +94,51 @@ impl Sessions {
             state.sessions.remove(&key);
             state.order.retain(|item| item != &key);
         }
-        state.sessions.insert(id.to_string(), Session::new());
+        state.sessions.insert(id.to_string(), Session::new(window));
         state.order.push(id.to_string());
         true
+    }
+
+    /// 会话注册所在的窗口；到场清理时用它判断该回到哪个窗口移除脚本。
+    pub(super) fn window(&self, id: &str) -> Option<String> {
+        self.lock().sessions.get(id).map(|session| session.window.clone())
+    }
+
+    /// 某窗口下的全部会话 id（关闭该窗口时按窗口清理，不影响另一个窗口）。
+    pub(super) fn ids_in_window(&self, window: &str) -> Vec<String> {
+        let state = self.lock();
+        state
+            .order
+            .iter()
+            .filter(|id| {
+                state
+                    .sessions
+                    .get(*id)
+                    .map(|session| session.window == window)
+                    .unwrap_or(false)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// 窗口已销毁时直接丢弃该窗口的会话记录：注册脚本随 WebView2 一起没了，
+    /// 不用再回窗口移除（那时窗口已不存在）。
+    pub(super) fn drop_window(&self, window: &str) {
+        let mut state = self.lock();
+        let keep: Vec<String> = state
+            .order
+            .iter()
+            .filter(|id| {
+                state
+                    .sessions
+                    .get(*id)
+                    .map(|session| session.window != window)
+                    .unwrap_or(true)
+            })
+            .cloned()
+            .collect();
+        state.order = keep;
+        state.sessions.retain(|_, session| session.window != window);
     }
 
     pub(super) fn status(&self, id: &str) -> Option<Status> {
@@ -138,7 +183,7 @@ impl Sessions {
     }
 
     /// 完成回调先保存句柄，再决定是否异步移除；返回 true 表示不能激活。
-    pub(super) fn registered(&self, id: &str, handler: &str) -> bool {
+    pub(super) fn registered(&self, id: &str, handler: &str, window: &str) -> bool {
         let retired = {
             let mut state = self.lock();
             match state.sessions.get_mut(id) {
@@ -154,6 +199,7 @@ impl Sessions {
                         handler_id: Some(handler.to_string()),
                         retired: true,
                         removal_failed: false,
+                        window: window.to_string(),
                     });
                     state.order.push(id.to_string());
                     true
@@ -216,13 +262,13 @@ mod tests {
     #[test]
     fn 激活预算超时后clear仍等待原生结果() {
         let sessions = Sessions::default();
-        assert!(sessions.insert("page"));
+        assert!(sessions.insert("page", "main"));
         sessions.retire("page");
         assert_eq!(sessions.clear_targets("page"), ["page"]);
         assert_eq!(sessions.wait_for_handler("page", Duration::ZERO), None);
         assert_eq!(sessions.status("page"), Some(Status::CleanupPending));
         assert!(!sessions.clean("page"));
-        assert!(sessions.registered("page", "late-handler"));
+        assert!(sessions.registered("page", "late-handler", "main"));
         assert!(!sessions.clean("page"));
         sessions.removed("page", "late-handler", true);
         assert!(sessions.clean("page"));
@@ -231,7 +277,7 @@ mod tests {
     #[test]
     fn 真正注册失败可以结束清理而不会永久阻塞() {
         let sessions = Sessions::default();
-        sessions.insert("page");
+        sessions.insert("page", "main");
         sessions.retire("page");
         sessions.registration_failed("page");
         assert_eq!(sessions.wait_for_handler("page", Duration::ZERO), None);
@@ -242,8 +288,8 @@ mod tests {
     #[test]
     fn 原生移除失败保留句柄且重试成功后才清理() {
         let sessions = Sessions::default();
-        sessions.insert("page");
-        assert!(!sessions.registered("page", "handler"));
+        sessions.insert("page", "main");
+        assert!(!sessions.registered("page", "handler", "main"));
         assert_eq!(sessions.status("page"), Some(Status::Active));
         sessions.retire("page");
         sessions.removed("page", "handler", false);
@@ -257,11 +303,11 @@ mod tests {
     #[test]
     fn 新页面清理未知id也不能忽略其他待清理注册() {
         let sessions = Sessions::default();
-        sessions.insert("old");
+        sessions.insert("old", "main");
         assert_eq!(sessions.retire_except("new"), ["old"]);
         assert_eq!(sessions.clear_targets("new"), ["old"]);
         assert!(!sessions.clean("old"));
-        sessions.registered("old", "late");
+        sessions.registered("old", "late", "main");
         sessions.removed("old", "late", true);
         assert!(sessions.clean("old"));
     }
@@ -269,10 +315,10 @@ mod tests {
     #[test]
     fn 旧clear不能退休新的有效会话() {
         let sessions = Sessions::default();
-        sessions.insert("old");
+        sessions.insert("old", "main");
         sessions.registration_failed("old");
-        sessions.insert("new");
-        sessions.registered("new", "new-handler");
+        sessions.insert("new", "main");
+        sessions.registered("new", "new-handler", "main");
         sessions.clear_targets("old");
         assert_eq!(sessions.status("new"), Some(Status::Active));
     }
@@ -280,8 +326,8 @@ mod tests {
     #[test]
     fn 注册刚完成时发生超时也必须先移除才能导航() {
         let sessions = Sessions::default();
-        sessions.insert("page");
-        assert!(!sessions.registered("page", "handler"));
+        sessions.insert("page", "main");
+        assert!(!sessions.registered("page", "handler", "main"));
         sessions.retire("page");
         assert_eq!(sessions.status("page"), Some(Status::CleanupPending));
         assert_eq!(sessions.wait_for_handler("page", Duration::ZERO).as_deref(), Some("handler"));
@@ -293,14 +339,14 @@ mod tests {
         let sessions = Sessions::default();
         for index in 0..MAX_SESSIONS {
             let id = index.to_string();
-            sessions.insert(&id);
+            sessions.insert(&id, "main");
             sessions.retire(&id);
         }
-        sessions.registered("0", "handler");
+        sessions.registered("0", "handler", "main");
         sessions.removed("0", "handler", false);
-        assert!(!sessions.insert("overflow"));
+        assert!(!sessions.insert("overflow", "main"));
         sessions.removed("0", "handler", true);
-        assert!(sessions.insert("next"));
+        assert!(sessions.insert("next", "main"));
         assert_eq!(sessions.status("0"), None);
         assert_eq!(sessions.status("1"), Some(Status::CleanupPending));
     }
@@ -308,7 +354,7 @@ mod tests {
     #[test]
     fn 退休后等待句柄必须由原生完成回调唤醒() {
         let sessions = std::sync::Arc::new(Sessions::default());
-        sessions.insert("page");
+        sessions.insert("page", "main");
         sessions.retire("page");
         let waiting = sessions.clone();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -316,7 +362,7 @@ mod tests {
             tx.send(waiting.wait_for_handler("page", Duration::from_secs(1))).unwrap();
         });
         assert_eq!(rx.recv_timeout(Duration::from_millis(20)), Err(std::sync::mpsc::RecvTimeoutError::Timeout));
-        assert!(sessions.registered("page", "handler"));
+        assert!(sessions.registered("page", "handler", "main"));
         assert_eq!(rx.recv_timeout(Duration::from_secs(1)).unwrap().as_deref(), Some("handler"));
         thread.join().unwrap();
         assert!(!sessions.clean("page"));
@@ -325,10 +371,10 @@ mod tests {
     #[test]
     fn 无主或退休注册的回调都不能复活会话() {
         let sessions = Sessions::default();
-        assert!(sessions.registered("unknown", "orphan"));
-        sessions.insert("page");
+        assert!(sessions.registered("unknown", "orphan", "main"));
+        sessions.insert("page", "main");
         sessions.retire("page");
-        assert!(sessions.registered("page", "handler"));
+        assert!(sessions.registered("page", "handler", "main"));
         assert_eq!(sessions.status("page"), Some(Status::CleanupPending));
     }
 }

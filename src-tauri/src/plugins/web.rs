@@ -12,7 +12,6 @@ use lifeboard_core::platform::plugin::{
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-
 const MAX_RESPONSE_BYTES: usize = 10 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS: u64 = 15_000;
 /// 内联后的页面上限（与 Kotlin `MAX_PAGE_BYTES` 一致）。
@@ -312,15 +311,17 @@ impl DesktopWeb {
 }
 
 impl DesktopWeb {
-    /// 调插件运行时 `webPage({ budgetMs })`，返回它给出的 external。
+    /// 调插件运行时 `webPage({ budgetMs, route })`，返回它给出的 external。
     ///
     /// 运行时只允许在 `surface` 用途下调用；失败、超时与未实现都返回 `None`，
     /// 由调用方回退到 manifest/包内页面。超时会由 worker 隔离该实例本代运行时。
+    /// `route` 只透传：怎么拼进地址由插件决定，宿主不猜站点路由。
     fn runtime_external(
         &self,
         plugin_id: &str,
         instance_id: &str,
         budget_ms: u32,
+        route: &str,
     ) -> Option<String> {
         let started = Instant::now();
         let scope = PluginScope::new(plugin_id, instance_id);
@@ -339,7 +340,12 @@ impl DesktopWeb {
             return None;
         }
         let remaining = budget_ms - elapsed;
-        let args = serde_json::json!([{ "budgetMs": remaining }]).to_string();
+        // 空 route 不输出该字段：保持旧调用形状，老插件看到的就是原本的入参
+        let args = if route.is_empty() {
+            serde_json::json!([{ "budgetMs": remaining }]).to_string()
+        } else {
+            serde_json::json!([{ "budgetMs": remaining, "route": route }]).to_string()
+        };
         match worker.call_with_deadline("webPage", &args, u64::from(remaining)) {
             Ok(output) => {
                 let trimmed = output.trim();
@@ -356,6 +362,50 @@ impl DesktopWeb {
             }
             Err(error) => {
                 crate::log_line(&format!("plugin webPage {plugin_id}: {error}"));
+                None
+            }
+        }
+    }
+
+    /// 调插件运行时 `webConfig(instanceId)`，返回它给出的配置对象。
+    ///
+    /// 与 [Self::runtime_external] 同一条截止逻辑：未加载、未实现、抛错、
+    /// 超时与返回 `null` 都返回 `None`，由调用方把 `config` 填成 null。
+    fn runtime_config(
+        &self,
+        plugin_id: &str,
+        instance_id: &str,
+        budget_ms: u32,
+    ) -> Option<serde_json::Value> {
+        let started = Instant::now();
+        let scope = PluginScope::new(plugin_id, instance_id);
+        let worker = match self.registry.worker_for(&scope) {
+            Ok(worker) => worker,
+            Err(error) => {
+                crate::log_line(&format!("plugin webConfig {plugin_id}: {error}"));
+                return None;
+            }
+        };
+        if worker.is_poisoned() {
+            return None;
+        }
+        let elapsed = started.elapsed().as_millis() as u32;
+        if elapsed >= budget_ms {
+            return None;
+        }
+        let remaining = budget_ms - elapsed;
+        // 插件签名是 `webConfig(ctx, instanceId)`：ctx 由运行时注入，实参只有 instanceId
+        let args = serde_json::json!([instance_id]).to_string();
+        match worker.call_with_deadline("webConfig", &args, u64::from(remaining)) {
+            Ok(output) => {
+                let trimmed = output.trim();
+                if trimmed.is_empty() || trimmed == "null" || trimmed == "undefined" {
+                    return None;
+                }
+                serde_json::from_str(trimmed).ok()
+            }
+            Err(error) => {
+                crate::log_line(&format!("plugin webConfig {plugin_id}: {error}"));
                 None
             }
         }
@@ -379,6 +429,7 @@ impl PluginWeb for DesktopWeb {
                 skin_declaration_digest: skin_digest,
                 surface_effects,
                 surface_chrome,
+                http_allowlist: entry.package.manifest.http_allowlist.clone(),
             });
         }
         let archive = files::read_archive(&entry.archive_name).ok()?;
@@ -408,6 +459,7 @@ impl PluginWeb for DesktopWeb {
                 skin_declaration_digest: skin_digest,
                 surface_effects,
                 surface_chrome,
+                http_allowlist: entry.package.manifest.http_allowlist.clone(),
             });
         }
         None
@@ -420,6 +472,17 @@ impl PluginWeb for DesktopWeb {
         purpose: PagePurpose,
         budget_ms: u32,
     ) -> Option<PluginWebPage> {
+        self.page_for_route(plugin_id, instance_id, purpose, budget_ms, "")
+    }
+
+    fn page_for_route(
+        &self,
+        plugin_id: &str,
+        instance_id: &str,
+        purpose: PagePurpose,
+        budget_ms: u32,
+        route: &str,
+    ) -> Option<PluginWebPage> {
         if purpose == PagePurpose::Surface {
             // `surface` 才调用运行时钩子；结果不在这里做信任判断之外的处理，
             // 地址合法性由核心统一校验并按 view 优先级回退。
@@ -428,7 +491,9 @@ impl PluginWeb for DesktopWeb {
                     entry.package.manifest.skin.as_ref().map(|skin| skin.digest.clone());
                 let surface_effects = entry.package.manifest.surface_effects.to_json();
                 let surface_chrome = entry.package.manifest.surface_chrome.to_json();
-                if let Some(external) = self.runtime_external(plugin_id, instance_id, budget_ms) {
+                if let Some(external) =
+                    self.runtime_external(plugin_id, instance_id, budget_ms, route)
+                {
                     return Some(PluginWebPage {
                         entry: String::new(),
                         html: String::new(),
@@ -437,11 +502,18 @@ impl PluginWeb for DesktopWeb {
                         skin_declaration_digest: skin_digest,
                         surface_effects,
                         surface_chrome,
+                        http_allowlist: entry.package.manifest.http_allowlist.clone(),
                     });
                 }
             }
         }
         self.page(plugin_id)
+    }
+
+    fn config(&self, scope: &PluginScope, budget_ms: u32) -> Option<serde_json::Value> {
+        // 未信任的插件不调用：与 `page` / `page_for` 的 `find_trusted` 同一道闸
+        self.registry.find_trusted(&scope.plugin_id)?;
+        self.runtime_config(&scope.plugin_id, &scope.instance_id, budget_ms)
     }
 
     fn fetch(&self, scope: &PluginScope, request: &PluginWebRequest) -> PluginWebResult {

@@ -121,6 +121,17 @@
 **旧宿主会怎样**：不读这两个字段，外框保持默认（两个按钮都在右上），页面照常打开。
 不需要 `requires` 新能力。
 
+### v5 同代增补 — 从卡片直达站内某处（`launchRoute`）
+| 变化 | 性质 | 说明 |
+|---|---|---|
+| `ButtonNode.launchRoute` | 新增 | 点按钮直接打开沉浸页的某个位置。宿主把它透传给 `webPage({ route })`，**地址由插件自己拼**，宿主不拼路径 |
+| `HeaderCard.launchRoute` | 新增 | 同上，用于顶栏入口卡 |
+| `FeedItem.launchRoute` | 新增 | 列表行本身就是入口（如社区帖子、RSS 条目）。声明后宿主不再回传该行的 `actionId`/`payload` |
+| `WebPageOptions.route` | 新增 | 只在带了 `launchRoute` 时出现。插件用它拼出 `external`；不处理就返回首页 |
+
+**旧插件会怎样**：不声明 `launchRoute` 行为完全不变；老宿主不认识新字段，
+`launchRoute` 被忽略，行照旧按 `actionId` 回调。
+
 ### v5 同代增补 — 信息流、音视频与后台采集周期
 
 纯增量，**不递增 `apiVersion`**：未声明/未使用这些节点与字段的插件行为完全不变。
@@ -165,6 +176,59 @@
 
 **旧宿主会怎样**：`ctx.backfill` 不存在，调用以 `is not a function` 失败；插件按上面的
 「失败语义」回退即可，老宿主上的行为与升级前一致。
+
+### v5 同代增补 — 沉浸页声明式读取（`ctx.surface.read`）
+
+纯增量，**不递增 `apiVersion`**；需要 manifest `requires` 声明 `ctx.surface.read`。
+
+| 变化 | 说明 |
+|---|---|
+| `ctx.surface.read(spec)` | 读取**本插件**打开的沉浸页 DOM，返回 `Array<Record<string, string \| null>>` |
+| 规格 | `{ selector, limit?≤100, waitFor?, fields: { name: { selector?, attr? } } }`，不接受任意 JS |
+| 作用域 | 字段选择器只在根节点范围内查找（不是全文档兜底），`<title>` 需以 `head`/`title` 为根 |
+| 属性白名单 | `href` `src` `title` `alt` `datetime` `data-*`；其它属性（含 `value`）返回 `null` |
+| 限制 | 每分钟 30 次；结果 ≤ 64 KB；字段文本单条 ≤ 4096 字符 |
+| 失败语义 | 容器未打开/折叠 → `READ_UNAVAILABLE`；未声明能力 → 抛错；**桌面端暂未接入通道**，如实报错不回退伪造 |
+| 使用边界 | 只在「容器在前台」时有意义，适合后台回调与宿主任务；页面刚打开可能是空文档，插件需重试或先 `waitFor` |
+
+**旧宿主会怎样**：`ctx.surface.read` 不存在，能力协商会把声明了该能力的插件判为不满足；
+插件要么去掉声明，要么在调用处 `try/catch` 并回退到站点 API。
+
+### v5 同代增补 — 借用沉浸页登录态（`ctx.auth.ensureSession`）
+
+纯增量，**不递增 `apiVersion`**；需要 manifest `requires` 声明 `ctx.auth.ensureSession`。
+
+| 变化 | 说明 |
+|---|---|
+| `ctx.auth.ensureSession({ origin? })` | 把**本插件沉浸页**里该 origin 的登录 Cookie 同步到插件自己的 HTTP 会话，返回 `{ loggedIn, cookieNames, reason? }` |
+| `origin` | 省略取 `manifest.httpAllowlist` 第一项；只接受 `httpAllowlist` 内的主机（精确或 `*.` 通配），否则返回 `ok:false` 并由宿主抛错 |
+| 为什么需要 | 沉浸页登录态在 WebView 的 `CookieManager`，`ctx.http` 用的是按插件/实例派生的独立 `CookieJar`，两套存储天然不互通 |
+| 搬运内容 | 仅该站点 Cookie；**不动** localStorage / IndexedDB / 页面变量；同步的是「插件自己打开沉浸页」那一刻的登录态，不是宿主账号 |
+| 附带效果 | 同步成功后同时刷新该 origin 的 `originSessions`（沿用已缓存的 UA），随后的 `ctx.http` 请求直接带登录态 |
+| 未登录 | `{ loggedIn: false, cookieNames: [], reason: '沉浸页尚无该站点的登录 Cookie' }`，不是异常；卡片据此引导用户去登录 |
+| 平台支持 | Android 沉浸式窗口已接入；**桌面端无 WebView**，`provider` 为空时声明该能力的插件在加载期被拒载 |
+
+**旧宿主会怎样**：`ctx.auth.ensureSession` 不存在，能力协商把声明的插件判为不满足；
+插件应在 `try/catch` 中继续尝试请求，不要把「同步失败」等同于「未登录」。
+
+### v5 同代增补 — 沉浸页同源 GET 取 JSON（`ctx.surface.json`）
+
+纯增量，**不递增 `apiVersion`**；需要 manifest `requires` 声明 `ctx.surface.json`。
+
+| 变化 | 说明 |
+|---|---|
+| `ctx.surface.json({ url })` | 在**本插件自己的沉浸页**里发同源 GET，返回站点 JSON（已解析，可为对象或数组）；失败 reject |
+| 为什么需要 | Cloudflare 这类防线挡的是「机器客户端指纹」，`ctx.http` 从宿主进程直连固定 403，与 Cookie 是否有效无关；同源 fetch 带真实指纹与 `cf_clearance` |
+| origin 约束 | 只允许 `manifest.httpAllowlist` 内主机（含子域），越权直接拒绝 |
+| 方法约束 | 只允许 GET；接口无 method 参数，写操作仍走 `ctx.http` |
+| 限流 | 30 次/分钟，与 `ctx.surface.read` 共用配额 |
+| 大小/超时 | 响应 ≤512 KB、15 秒超时；超限回 `ok:false` 而不是截断 |
+| 容器复用 | 优先复用当前打开且属于本插件的沉浸页；没有时静默拉起一次性页面，取完即关 |
+| 结果通道 | 页面经 `__lbJsonFetchHost.report(token, payload)` 回传（`evaluateJavascript` 拿不到异步结果） |
+| 平台支持 | Android 已接入；桌面无沉浸页容器，`provider` 为空时声明该能力的插件在加载期被拒载 |
+
+**与 `ctx.surface.read` 的区别**：`read` 是「把 DOM 解析成结构化数据」，`json` 是
+「拿页面登录态直接请求站点 JSON 接口」。两者共用容器与限流配额，互不替代。
 
 ### v5 同代增补 — 宿主驱动任务（`ctx.task` + 插件导出 `taskStep`）
 

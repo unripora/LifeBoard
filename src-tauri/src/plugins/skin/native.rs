@@ -14,18 +14,20 @@ pub(super) enum RegistrationOutcome {
 
 pub(super) fn register(
     app: &AppHandle,
+    window_label: &str,
     id: &str,
     script: String,
     budget: Duration,
 ) -> RegistrationOutcome {
-    let Some(window) = app.get_webview_window("main") else {
+    let Some(window) = app.get_webview_window(window_label) else {
         sessions().registration_failed(id);
-        return RegistrationOutcome::Failed("主窗口不存在".to_string());
+        return RegistrationOutcome::Failed(format!("窗口不存在：{window_label}"));
     };
     let (tx, rx) = mpsc::channel::<Result<(), String>>();
     let tx_call = tx.clone();
     let app_cb = app.clone();
     let id_cb = id.to_string();
+    let window_cb = window_label.to_string();
     let scheduled = window.with_webview(move |webview| {
         let result = (|| -> Result<(), String> {
             let core = unsafe { webview.controller().CoreWebView2() }
@@ -33,10 +35,11 @@ pub(super) fn register(
             let tx_cb = tx.clone();
             let app_for_cb = app_cb.clone();
             let id_for_cb = id_cb.clone();
+            let window_for_cb = window_cb.clone();
             let handler = webview2_com::AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(
                 Box::new(move |error, script_id| {
                     if error.is_ok() {
-                        if sessions().registered(&id_for_cb, &script_id) {
+                        if sessions().registered(&id_for_cb, &script_id, &window_for_cb) {
                             spawn_cleanup(&app_for_cb, &id_for_cb);
                         }
                         let _ = tx_cb.send(Ok(()));
@@ -70,10 +73,14 @@ pub(super) fn register(
 }
 
 /// 成功仅代表未来文档的注册已移除，不撤销当前文档已执行的 JS/CSS。
-pub(super) fn remove_script(app: &AppHandle, handler_id: &str) -> Result<(), String> {
+pub(super) fn remove_script(
+    app: &AppHandle,
+    window_label: &str,
+    handler_id: &str,
+) -> Result<(), String> {
     let window = app
-        .get_webview_window("main")
-        .ok_or_else(|| "主窗口不存在".to_string())?;
+        .get_webview_window(window_label)
+        .ok_or_else(|| format!("窗口不存在：{window_label}"))?;
     let handler_id = handler_id.to_string();
     let (tx, rx) = mpsc::channel::<Result<(), String>>();
     window

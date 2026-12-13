@@ -10,6 +10,8 @@ import com.lifeboard.shared.plugin.fs.PluginFileSystem
 import com.lifeboard.shared.plugin.js.JsPluginManifest
 import com.lifeboard.shared.plugin.js.JsSurfaceChrome
 import com.lifeboard.shared.plugin.js.JsSurfaceEffects
+import com.lifeboard.shared.plugin.session.OriginSessionStore
+import com.lifeboard.shared.plugin.session.WebChallengeProvider
 import com.lifeboard.shared.proxy.ProxyFetchBackend
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -65,7 +67,19 @@ class SharedPluginWebBackend(
      * 做成 provider 而不是直接依赖 PluginInvoker：网页后端只关心「拿到一个地址」，
      * 不应该把运行时加载细节渗进来。null 表示当前端没有接入运行时钩子。
      */
-    private val webPageHook: (suspend (pluginId: String, instanceId: String, budgetMs: Long) -> String?)? = null,
+    private val webPageHook: (suspend (pluginId: String, instanceId: String, budgetMs: Long, route: String) -> String?)? = null,
+    /**
+     * 按 origin 保存的 Cloudflare clearance 会话。
+     *
+     * 与 JS 侧 `ctx.http` 共用同一份语义：命中的 origin 直接补齐 Cookie/UA，
+     * 过盾成功后落库并重试一次。装配方应传进程级单例，避免每个插件各过一遍盾。
+     */
+    private val originSessions: OriginSessionStore = OriginSessionStore("web"),
+    /**
+     * 平台侧过盾实现。为 null 表示当前端不支持主动过盾：命中挑战时原样返回 403，
+     * 不重试，与 [com.lifeboard.shared.plugin.js.JsHttpBridge] 的降级行为一致。
+     */
+    private val challengeProvider: WebChallengeProvider? = null,
 ) : PluginWebBackend, ProxyFetchBackend {
 
     /** 每个插件一份派生 client 与独立 CookieJar，复用基 client 的连接池与线程池 */
@@ -76,6 +90,7 @@ class SharedPluginWebBackend(
         instanceId: String,
         purpose: String,
         budgetMs: Long,
+        route: String,
     ): PluginWebPage? {
         val summary = summaryOf(pluginId) ?: return null
         val fingerprint = summary.signatureHashes.firstOrNull()
@@ -92,9 +107,9 @@ class SharedPluginWebBackend(
             // 不承诺能立刻终止 JS 续体——这一点在计划里已列为已知缺口。
             val deadline = if (budgetMs > 0) budgetMs else SURFACE_BUDGET_MS
             val raw = withTimeoutOrNull(deadline) {
-                runCatching { webPageHook(pluginId, instanceId, deadline) }.getOrNull()
+                runCatching { webPageHook(pluginId, instanceId, deadline, route) }.getOrNull()
             }
-            val external = raw?.let(PluginWebUrl::validate)
+            val external = raw?.let { PluginWebUrl.validate(it, manifest?.httpAllowlist.orEmpty()) }
             if (external != null) {
                 return PluginWebPage(
                     entry = "",
@@ -104,6 +119,7 @@ class SharedPluginWebBackend(
                     skinDeclarationDigest = skinDigest,
                     surfaceEffects = effectsJson,
                     surfaceChrome = chromeJson,
+                    httpAllowlist = manifest?.httpAllowlist.orEmpty(),
                 )
             }
         }
@@ -118,6 +134,7 @@ class SharedPluginWebBackend(
                 skinDeclarationDigest = skinDigest,
                 surfaceEffects = effectsJson,
                 surfaceChrome = chromeJson,
+                httpAllowlist = manifest.httpAllowlist,
             )
         }
 
@@ -139,6 +156,7 @@ class SharedPluginWebBackend(
             packageFingerprint = fingerprint,
             surfaceEffects = effectsJson,
             surfaceChrome = chromeJson,
+            httpAllowlist = manifest?.httpAllowlist.orEmpty(),
         )
     }
 
@@ -333,7 +351,7 @@ class SharedPluginWebBackend(
     override suspend fun effectiveAllowlist(pluginId: String): List<String>? =
         allowlistOverride(pluginId) ?: manifestAllowlist(pluginId)
 
-    private fun execute(
+    private suspend fun execute(
         scopeKey: String,
         url: HttpUrl,
         request: PluginWebFetchRequest,
@@ -353,10 +371,29 @@ class SharedPluginWebBackend(
         }
 
         val builder = Request.Builder().url(url)
+        var hasCookie = false
+        var hasUserAgent = false
         request.headers.forEach { (key, value) ->
+            val lower = key.lowercase()
+            if (lower == "cookie") hasCookie = true
+            if (lower == "user-agent") hasUserAgent = true
             // 身份与连接级头由宿主掌握，插件不能覆盖
-            if (key.lowercase() in FORBIDDEN_HEADERS) return@forEach
+            if (lower in FORBIDDEN_HEADERS) return@forEach
             runCatching { builder.addHeader(key, value) }
+        }
+        // 补齐该 origin 上已拿到的 clearance，与 JS 侧 `ctx.http` 行为一致：
+        // Cookie 属于 FORBIDDEN_HEADERS，插件本就不能显式设置，这里基本总是宿主注入；
+        // UA 只在插件未显式设置时补，显式值优先。挑战重试也复用这两项。
+        val origin = originSessions.originOf(url.toString())
+        if (origin != null) {
+            originSessions.get(origin)?.let { cached ->
+                if (!hasCookie && cached.cookie.isNotBlank()) {
+                    builder.header("Cookie", cached.cookie)
+                }
+                if (!hasUserAgent && cached.userAgent.isNotBlank()) {
+                    builder.header("User-Agent", cached.userAgent)
+                }
+            }
         }
         runCatching { builder.method(method, body) }
             .getOrElse { return failure("请求方法不合法：$method") }
@@ -373,7 +410,54 @@ class SharedPluginWebBackend(
             .addNetworkInterceptor(redirectGuard(allowlist))
             .build()
 
-        return runCatching { effective.newCall(builder.build()).execute().use(::toResult) }
+        val firstRequest = builder.build()
+        val response = runCatching { effective.newCall(firstRequest).execute() }
+            .getOrElse { return failure(it.message ?: "网络请求失败") }
+
+        // Cloudflare 挑战：平台支持过盾时，过一次盾并用新会话重试一次
+        if (origin != null && challengeProvider != null) {
+            // peekBody 只预览不消费，避免为了判定特征把大响应整个读进内存
+            val prefix = runCatching { response.peekBody(CHALLENGE_PEEK_BYTES).string() }
+                .getOrDefault("")
+            if (CloudflareChallenge.isChallenge(response.code, response.header("cf-mitigated"), prefix)) {
+                return resolveChallenge(effective, firstRequest, origin, response)
+            }
+        }
+        return response.use(::toResult)
+    }
+
+    /**
+     * 命中 Cloudflare 挑战：读掉并关闭原响应，过一次盾后用新 Cookie/UA 重试一次。
+     *
+     * 「只重试一次」由结构保证：这里直接返回重试结果，不再回到挑战判定。
+     * 过盾失败（用户取消 / 平台失败）时交出原始 403 响应体，并附
+     * [CHALLENGE_FAILED_MARKER] 供调用方识别，不抛异常吞掉。
+     */
+    private suspend fun resolveChallenge(
+        client: OkHttpClient,
+        request: Request,
+        origin: String,
+        response: Response,
+    ): PluginWebFetchResult {
+        val status = response.code
+        val textual = isTextual(response.body?.contentType()?.toString())
+        val headers = response.headers.names()
+            .associate { it.lowercase() to response.headers.get(it).orEmpty() }
+        // 先把挑战页读出来并关闭响应：连接随即释放，不用等过盾结束
+        val bytes = response.use { readBounded(it) }
+            ?: return failure("响应体超过 ${MAX_BODY_BYTES / 1024} KB")
+
+        val currentUa = request.header("User-Agent")
+        val session = runCatching { challengeProvider?.ensureSession(origin, currentUa) }.getOrNull()
+            ?: return resultOf(status, textual, bytes, headers, CHALLENGE_FAILED_MARKER)
+
+        // 落库，后续同 origin 请求（含 iframe 其它调用）自动复用这两项
+        originSessions.put(origin, session.cookie, session.userAgent)
+        val retried = request.newBuilder()
+            .header("Cookie", session.cookie)
+            .header("User-Agent", session.userAgent)
+            .build()
+        return runCatching { client.newCall(retried).execute().use(::toResult) }
             .getOrElse { failure(it.message ?: "网络请求失败") }
     }
 
@@ -409,14 +493,24 @@ class SharedPluginWebBackend(
         val bytes = readBounded(response) ?: return failure("响应体超过 ${MAX_BODY_BYTES / 1024} KB")
         val textual = isTextual(response.body?.contentType()?.toString())
         val headers = response.headers.names().associate { it.lowercase() to response.headers.get(it).orEmpty() }
-        return PluginWebFetchResult(
-            ok = true,
-            status = response.code,
-            headers = headers,
-            body = if (textual) String(bytes, Charsets.UTF_8) else "",
-            bodyBase64 = if (textual) null else Base64.getEncoder().encodeToString(bytes),
-        )
+        return resultOf(response.code, textual, bytes, headers, null)
     }
+
+    /** 由状态码 + 已读出的响应体构造结果；过盾失败时复用同一份构造逻辑附错误标记 */
+    private fun resultOf(
+        status: Int,
+        textual: Boolean,
+        bytes: ByteArray,
+        headers: Map<String, String>,
+        errorMarker: String?,
+    ): PluginWebFetchResult = PluginWebFetchResult(
+        ok = true,
+        status = status,
+        headers = headers,
+        body = if (textual) String(bytes, Charsets.UTF_8) else "",
+        bodyBase64 = if (textual) null else Base64.getEncoder().encodeToString(bytes),
+        error = errorMarker,
+    )
 
     /** 有界读取：先看 Content-Length，再逐块累计，超限返回 null（不截断） */
     private fun readBounded(response: Response): ByteArray? {
@@ -462,6 +556,12 @@ class SharedPluginWebBackend(
         const val DEFAULT_TIMEOUT_MS = 15_000L
         const val MIN_TIMEOUT_MS = 1_000L
         const val MAX_TIMEOUT_MS = 60_000L
+
+        /** 挑战判定只看响应体前 2KB，避免为判定特征读取整个大响应 */
+        const val CHALLENGE_PEEK_BYTES = 2048L
+
+        /** 过盾失败/取消时，附在 403 结果 `error` 字段上的标记，供调用方识别 */
+        const val CHALLENGE_FAILED_MARKER = "cf_challenge_unresolved"
 
         val FORBIDDEN_HEADERS = setOf("host", "cookie", "content-length", "connection")
 

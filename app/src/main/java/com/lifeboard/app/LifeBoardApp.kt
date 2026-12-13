@@ -2,6 +2,7 @@ package com.lifeboard.app
 
 import android.app.Application
 import android.content.Context
+import com.lifeboard.app.platform.AppForegroundGate
 import com.lifeboard.app.rust.RustCoreRuntime
 import com.lifeboard.server.collect.DailyAggregateWorker
 import com.lifeboard.server.log.AndroidAppLogger
@@ -35,6 +36,9 @@ class LifeBoardApp : Application() {
         // 否则用户遇到的只有「打不开」，没有任何可查的线索
         AndroidAppLogger.init(this)
         AppLogger.info("应用启动，版本 ${versionText()}")
+
+        // 全局 JS 定时器只能在整个应用退到后台时暂停（见 AppForegroundGate）
+        registerActivityLifecycleCallbacks(AppForegroundGate)
 
         // Rust 核心（Phase 8.6）：由进程级入口拉起，唯一业务实现。
         // WorkManager 会在没有 Activity 的情况下单独拉起进程，若只在 Activity 启动核心，

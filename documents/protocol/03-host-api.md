@@ -13,6 +13,8 @@
 | `ctx.recentMetrics` / `ctx.report*` | 4 | 历史指标读取与上报 |
 | `ctx.backfill` | 1 | 交给宿主逐日回补（任务环进度、可取消） |
 | `ctx.task.*` | 2 | 宿主驱动通用后台任务（声明任务 + 读取状态，插件导出 `taskStep`） |
+| `ctx.surface.read` | 1 | 声明式读取沉浸页 DOM（仅 Android 独立容器；桌面暂未接入） |
+| `ctx.auth.ensureSession` | 1 | 借用本插件沉浸页的登录 Cookie（仅 Android 有 WebView；桌面声明即拒载） |
 | `ctx.log.*` | 4 | 日志 |
 | `ctx.pluginId` | 1 | 当前插件 id |
 | `ctx.http.*` | 17 | HTTP、cookie、会话、自签 CA |
@@ -37,6 +39,8 @@
 | `ctx.files.write` | 插件私有目录写入 |
 | `ctx.credentials` | 凭据读写 |
 | `ctx.dataset` | 跨插件共享数据集（provider 发布、consumer 授权后按游标读取） |
+| `ctx.surface.read` | 读取本插件打开的沉浸页 DOM（声明式规格，容器在前台时可用） |
+| `ctx.auth.ensureSession` | 把本插件沉浸页里该站点的登录 Cookie 同步到插件自己的 HTTP 会话 |
 
 **不在列表里的能力不要声明**。例如 `runtime.lifecycle` 目前只做到"解析声明"，
 回收默认关闭，因此未列入——声明它会被拒载。
@@ -76,6 +80,45 @@
 - 桌面 Rust 与 Android（Kotlin 驱动 + Rust 任务表）已实现；Rust 核心不可用时
   没有任务表，调用会抛错，插件需 `try/catch` 回退。
   `ctx.task` **暂未列入** `HostCapabilities.ALL`，不要写进 `requires`。
+
+## 沉浸页读取（`ctx.surface.read`）
+
+- 前提：manifest `requires` 声明 `ctx.surface.read`；页面由**本插件**在当前端以独立容器打开；
+  容器处于前台且未被折叠。
+- 只接受**声明式规格**，宿主生成脚本执行：
+
+  ```js
+  const rows = await ctx.surface.read({
+    selector: 'article',            // 根节点，必填
+    limit: 20,                      // ≤ 100
+    waitFor: 'article',             // 可选，先等节点出现（200ms 轮询，最多 3s）
+    fields: {
+      title: { selector: 'h2' },              // 字段自身选择器，可省略
+      link: { selector: 'a', attr: 'href' },  // attr 仅限白名单
+    },
+  })
+  ```
+
+- 只读：不会点击、输入、滚动或触发导航；不允许提交任意 JS。
+- 属性白名单：`href` `src` `title` `alt` `datetime` `data-*`；`value` 等敏感属性一律返回 `null`。
+- 限制：每分钟 30 次；单次结果 ≤ 64 KB（超限 `READ_TOO_LARGE`）；字段文本单条 ≤ 4096 字符。
+- 失败语义：容器未打开/已折叠 → `READ_UNAVAILABLE`；未声明能力 → 直接抛错；
+  桌面端尚未接入读取通道，调用如实报错，**不会**伪造成功。
+- 典型用法是后台回调（会话事件、宿主任务、定时流程）在用户停留沉浸页时补充结构化信息；
+  站点 API 仍是首选，读取只作补充，插件必须自带回退。
+
+## 借用沉浸页登录态（`ctx.auth.ensureSession`）
+
+- 前提：manifest `requires` 声明 `ctx.auth.ensureSession`；当前端有 WebView 通道（Android 已接入，
+  桌面端无 `provider`，声明该能力的包在加载期被拒载）。
+- 调用：`await ctx.auth.ensureSession({ origin? })` → `{ loggedIn, cookieNames, reason? }`。
+  `origin` 省略取 `manifest.httpAllowlist` 第一项。
+- 为什么需要：沉浸页登录态在 WebView `CookieManager`，`ctx.http` 用宿主按插件/实例派生的独立
+  `CookieJar`，两套存储不互通；本能力只做「搬运」，不是让用户重新登录。
+- 边界：只接受 `httpAllowlist` 内的主机；只搬 Cookie（不动 localStorage/IndexedDB/页面变量）；
+  搬的是「插件自己打开的沉浸页」那一刻的登录态，不是宿主账号。
+- 成功后同时刷新该 origin 的 `originSessions`（沿用已缓存 UA），后续 `ctx.http` 请求直接带登录态。
+- 未登录返回 `loggedIn: false`（不抛错），插件据此引导用户进沉浸页登录。
 
 ## 数据集总线（`ctx.dataset`）
 

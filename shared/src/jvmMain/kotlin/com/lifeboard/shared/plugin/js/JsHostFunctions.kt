@@ -58,6 +58,15 @@ object JsHostFunctions {
         // 桌面 Rust 端已实现，Kotlin 端暂未接入驱动，调用会如实报错
         "ctx.task.run",
         "ctx.task.status",
+        // 声明式读取当前沉浸页（需 manifest.requires 声明 ctx.surface.read）；
+        // 仅 Android 独立容器接入，桌面/后台调用如实报错
+        "ctx.surface.read",
+        // 在沉浸页里做同源 GET 取 JSON（需声明 ctx.surface.json）；
+        // 用于被 Cloudflare 挡住的站点接口，只允许白名单 origin + GET
+        "ctx.surface.json",
+        // 把沉浸页已有登录态迁到自己插件的 HTTP 会话（需声明 ctx.auth.ensureSession）；
+        // 只有注入 WebView Cookie 通道的端可成立，其它端如实报错
+        "ctx.auth.ensureSession",
         "ctx.log.d",
         "ctx.log.i",
         "ctx.log.w",
@@ -140,8 +149,23 @@ object JsHostFunctions {
         "ctx.dataset.info",
     )
 
+    /**
+     * 插件实例私有的小数据（草稿、阅读位置、私钥等），见 [JsPluginContextBridge]。
+     *
+     * 作用域是 `pluginId + instanceId`，落在插件私有目录的 `storage.json`，
+     * 不参与多设备同步。
+     */
+    val STORAGE: List<String> = listOf(
+        "ctx.storage.get",
+        "ctx.storage.set",
+        "ctx.storage.remove",
+        "ctx.storage.clear",
+        "ctx.storage.quota",
+    )
+
     /** 全部函数，注册时用。 */
-    val ALL: List<String> = CONTEXT + HTTP + CRYPTO + WS + STREAM + SESSION + LIVE + DATASET
+    val ALL: List<String> =
+        CONTEXT + HTTP + CRYPTO + WS + STREAM + SESSION + LIVE + DATASET + STORAGE
 
     /**
      * 函数名 → 所属能力组。
@@ -156,6 +180,7 @@ object JsHostFunctions {
         name.startsWith("ctx.session.") -> "SESSION"
         name.startsWith("ctx.live.") -> "LIVE"
         name.startsWith("ctx.dataset.") -> "DATASET"
+        name.startsWith("ctx.storage.") -> "STORAGE"
         name.startsWith("ctx.crypto.") || name.startsWith("ctx.codec.") -> "CRYPTO"
         else -> "CONTEXT"
     }

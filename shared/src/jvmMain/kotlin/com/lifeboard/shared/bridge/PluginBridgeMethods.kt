@@ -17,6 +17,7 @@ import com.lifeboard.shared.service.ActionResultDto
 import com.lifeboard.shared.service.ApplicationServices
 import com.lifeboard.shared.service.HttpFetchResultDto
 import com.lifeboard.shared.service.PluginHeaderListDto
+import com.lifeboard.shared.service.PluginWebConfigDto
 import com.lifeboard.shared.service.PluginWebPageDto
 import com.lifeboard.shared.task.TaskCenter
 import kotlinx.coroutines.CancellationException
@@ -84,6 +85,18 @@ internal fun BridgeDispatcher.registerPluginMethods(
                 pluginId = params.requireString("pluginId"),
                 instanceId = params.optionalString("instanceId").orEmpty(),
                 purpose = params.optionalString("purpose") ?: "view",
+                // 站内位置：老前端不传，保持空串即「首页」
+                route = params.optionalString("route").orEmpty(),
+            ),
+        )
+    }
+
+    register(BridgeContract.PLUGIN_WEB_CONFIG) { params ->
+        BridgeJson.encodeToJsonElement(
+            PluginWebConfigDto.serializer(),
+            services.pluginWebConfig(
+                pluginId = params.requireString("pluginId"),
+                instanceId = params.optionalString("instanceId").orEmpty(),
             ),
         )
     }

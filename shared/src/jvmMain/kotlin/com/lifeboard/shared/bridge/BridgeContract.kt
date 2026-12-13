@@ -115,6 +115,15 @@ object BridgeContract {
     const val PLUGIN_WEB_PAGE = "plugin.web.page"
 
     /**
+     * 插件的运行期配置（M7）。
+     *
+     * 宿主带超时调用插件导出的 `webConfig(instanceId)`，把结果注入插件 iframe
+     * 的 `init` 消息，页面通过 `window.lifeboard.config` 读取。未实现、未信任、
+     * 超时或超 64 KiB 时 `config` 为 `null`，详情页照常加载。
+     */
+    const val PLUGIN_WEB_CONFIG = "plugin.web.config"
+
+    /**
      * 代理网络请求（M7，D9 路线 c' 第一阶段）。
      *
      * **没有本地端口**：iframe 里的 `fetch` 由宿主前端转发到这里，再按插件
@@ -305,6 +314,7 @@ object BridgeContract {
         PLUGIN_ACTION,
         PLUGIN_SESSION_SUBMIT,
         PLUGIN_WEB_PAGE,
+        PLUGIN_WEB_CONFIG,
         HTTP_FETCH,
         PLUGIN_PROXY_STATUS,
         PLUGIN_PROXY_CONFIGURE,

@@ -191,9 +191,9 @@ pub(crate) fn lifeboard_dir() -> PathBuf {
 ///
 /// 失败原因直接透传：单写者冲突、迁移失败、目录不可写都要让壳层看见，
 /// 不能静默回退到「空核心」。
-pub fn open() -> Result<Arc<CoreHost>, String> {
+pub fn open(app: &tauri::AppHandle) -> Result<Arc<CoreHost>, String> {
     let settings: Arc<dyn SettingsStore> = Arc::new(PrefsSettingsStore::open()?);
-    let host = Arc::new(open_impl(db_path(), settings.clone(), true)?);
+    let host = Arc::new(open_impl(db_path(), settings.clone(), true, Some(app))?);
     spawn_auto_refresh(Arc::downgrade(&host), settings);
     Ok(host)
 }
@@ -248,7 +248,7 @@ fn interval_minutes(interval: RefreshInterval) -> u64 {
 
 #[cfg(test)]
 fn open_at(db_path: PathBuf, settings: Arc<dyn SettingsStore>) -> Result<CoreHost, String> {
-    open_impl(db_path, settings, false)
+    open_impl(db_path, settings, false, None)
 }
 
 /// `assemble` 为真时接入桌面插件宿主与本地代理（阶段 B）。
@@ -256,6 +256,7 @@ fn open_impl(
     db_path: PathBuf,
     settings: Arc<dyn SettingsStore>,
     assemble: bool,
+    app: Option<&tauri::AppHandle>,
 ) -> Result<CoreHost, String> {
     let db = Arc::new(Db::open(db_path)?);
     let collection = Arc::new(JsonCollectionBackend::new(settings.clone()));
@@ -269,8 +270,9 @@ fn open_impl(
 
     let mut registry = None;
     if assemble {
+        let app = app.ok_or_else(|| "装配插件宿主缺少应用句柄".to_string())?;
         let plugin_registry =
-            PluginRegistry::new(db.clone(), settings.clone(), Arc::new(DpapiCodec));
+            PluginRegistry::new(db.clone(), settings.clone(), Arc::new(DpapiCodec), app);
         // 同一个调用器同时服务桥方法与 `ctx.backfill`：回补任务要逐日调 `fetch`，
         // 用不同实例会各自持有健康度缓存，行为不一致。
         let invoker: Arc<DesktopInvoker> = Arc::new(DesktopInvoker::new(plugin_registry.clone()));

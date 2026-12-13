@@ -1726,6 +1726,13 @@ async function detailUi() {
     }
     blocks.push({ type: "statusCard", label: "\u767B\u5F55\u72B6\u6001", value: label, tone, detail });
     const recentSteps = recentValues(STEPS_KEY);
+    blocks.push({
+      type: "column",
+      card: true,
+      title: "\u5065\u5EB7\u8D26\u53F7",
+      widget: { id: "account-status", title: "\u8D26\u53F7\u72B6\u6001", size: "small" },
+      children: [{ type: "statusCard", label: "\u767B\u5F55\u72B6\u6001", value: label, tone, detail }]
+    });
     const recentSleep = recentValues(SLEEP_KEY);
     const recentHeart = recentValues(OBS_HEART_RATE);
     const stepsTarget = latestValue(GOAL_STEPS_TARGET);
@@ -1847,6 +1854,15 @@ async function detailUi() {
         });
       }
       detailCards.forEach((b) => blocks.push(b));
+      if (detailCards.length > 0) {
+        blocks.push({
+          type: "column",
+          card: true,
+          title: "\u7761\u7720\u7EC6\u8282",
+          widget: { id: "sleep-detail", title: "\u7761\u7720\u7EC6\u8282", size: "large" },
+          children: detailCards
+        });
+      }
     } else {
       blocks.push({
         type: "text",

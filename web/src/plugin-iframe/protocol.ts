@@ -67,6 +67,13 @@ export interface HostToFrameMessage {
   lbf: number
   ch: string
   type: 'hello' | 'init' | 'event' | 'result'
+  /**
+   * `init` 消息的 payload 形如
+   * `{pluginId, instanceId, title, proxy, config}`。
+   *
+   * `proxy` 是本地代理端点，`config` 是插件运行期配置（任意 JSON）；
+   * 两者不可用时都为 null，页面照常启动。
+   */
   payload?: unknown
   event?: string
   requestId?: string

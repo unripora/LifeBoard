@@ -476,6 +476,8 @@ struct WebPageJson {
     surface_effects: Option<Value>,
     #[serde(default, rename = "surfaceChrome")]
     surface_chrome: Option<Value>,
+    #[serde(default, rename = "httpAllowlist")]
+    http_allowlist: Vec<String>,
 }
 
 pub fn parse_web_page(text: Option<String>) -> Option<PluginWebPage> {
@@ -488,6 +490,7 @@ pub fn parse_web_page(text: Option<String>) -> Option<PluginWebPage> {
         skin_declaration_digest: raw.skin_declaration_digest,
         surface_effects: raw.surface_effects,
         surface_chrome: raw.surface_chrome,
+        http_allowlist: raw.http_allowlist,
     })
 }
 

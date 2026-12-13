@@ -262,6 +262,11 @@ export function PluginFrame({
     }
 
     const sendInit = async () => {
+      // 运行期配置与代理状态并行请求：配置失败/超时只是 null，不能拖住 init
+      const configPromise = bridge
+        .call('plugin.web.config', { pluginId, instanceId })
+        .then((dto) => dto.config ?? null)
+        .catch(() => null)
       // M7b：代理端口运行时把端点与令牌一起下发；拿不到就传 null，
       // 插件仍可走 lifeboard.call('http.fetch')
       let proxy: { url: string; token: string } | null = null
@@ -275,7 +280,12 @@ export function PluginFrame({
       } catch {
         // 代理不可用不阻塞页面
       }
-      post({ type: 'init', payload: { pluginId, instanceId, title: title ?? '', proxy } })
+      const config = await configPromise
+      if (disposed) return
+      post({
+        type: 'init',
+        payload: { pluginId, instanceId, title: title ?? '', proxy, config },
+      })
     }
 
     const onMessage = (event: MessageEvent) => {

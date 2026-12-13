@@ -24,6 +24,8 @@ interface PluginWebBackend {
      * @param purpose `view` 保持旧行为（manifest/包内页面），`surface` 才允许
      *   调用插件运行时钩子并按具体地址返回。
      * @param budgetMs 运行时解析预算（毫秒），仅 `surface` 使用。
+     * @param route 入口带来的站内位置（来自节点 `launchRoute`）；空串表示直接进首页。
+     *   非空时由插件 `webPage(route)` 拼进返回地址，宿主不自己拼。
      * @return null 表示没有网页入口（未安装、未信任或包内没有 `web/index.html`），
      *   调用方应回落到节点协议。
      */
@@ -32,6 +34,7 @@ interface PluginWebBackend {
         instanceId: String = "",
         purpose: String = "view",
         budgetMs: Long = 0,
+        route: String = "",
     ): PluginWebPage?
 
     /**
@@ -64,6 +67,13 @@ data class PluginWebPage(
     val surfaceEffects: String? = null,
     /** manifest `surface.chrome` 的 JSON 文本（M8）；未声明为 null */
     val surfaceChrome: String? = null,
+    /**
+     * manifest `httpAllowlist`：核心复验 surface 外部地址时使用的声明。
+     *
+     * 只允许插件打开自己在 manifest 里声明过的公网域名；未声明为空，
+     * 此时公网地址仍按原有规则拒绝。
+     */
+    val httpAllowlist: List<String> = emptyList(),
 )
 
 /** iframe 转上来的请求；字段与 `http.fetch` 参数一一对应 */

@@ -187,6 +187,7 @@ class AndroidPluginCallbacksTest {
             instanceId: String,
             purpose: String,
             budgetMs: Long,
+            route: String,
         ) = null
 
         override suspend fun fetch(

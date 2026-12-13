@@ -9,6 +9,7 @@ use crate::platform::files;
 use lifeboard_core::platform::plugin::{
     PendingPlugin, PluginHost, PluginInstallResult, PluginInstanceInfo, PluginSummary,
 };
+use lifeboard_core::plugins::capabilities;
 use lifeboard_core::plugins::package;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -53,6 +54,23 @@ impl PluginRegistry {
                     continue;
                 }
             };
+            // 能力协商：插件声明了本机没有的宿主能力，直接拒载并给出原因，
+            // 而不是放行后在运行期以 undefined 报错。名单单一源在 core。
+            let unmet = capabilities::unmet(
+                &package.manifest.requires,
+                &capabilities::DESKTOP_SUPPORTED,
+            );
+            if !unmet.is_empty() {
+                broken.push(PendingPlugin {
+                    archive_name: archive_name.clone(),
+                    package_name: package.manifest.id.clone(),
+                    version_name: package.manifest.version.clone(),
+                    unsigned: false,
+                    reason: capabilities::reject_reason(&package.manifest.requires, &unmet),
+                    signature_hashes: Vec::new(),
+                });
+                continue;
+            }
             let info = package_info_of(&package, archive_name.clone());
             let verdict = trust::evaluate(&info, &trust_state);
             let metrics = package.manifest.metrics.clone();

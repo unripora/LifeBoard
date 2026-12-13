@@ -173,7 +173,8 @@ pub struct PluginManifest {
     pub credential_spec: Vec<CredentialSpec>,
     pub pinned_ca_sha256: Option<String>,
     pub http_allowlist: Vec<String>,
-    /// `web.external`：外部网页入口（本机/私网），存在时沉浸页按它加载且**不挂沙箱**。
+    /// `web.external`：外部网页入口（本机/私网，或命中 `httpAllowlist` 的公网域名），
+    /// 存在时沉浸页按它加载且**不挂沙箱**。
     pub web_external: Option<String>,
     /// `surface.skin`：沉浸页皮肤声明；未声明时为 `None`。
     pub skin: Option<SkinDeclaration>,
@@ -316,7 +317,7 @@ impl PluginManifest {
             }
         }
 
-        let web_external = parse_web_external(object.get("web"))?;
+        let web_external = parse_web_external(object.get("web"), &allowlist)?;
         let skin = parse_surface_skin(object.get("surface"))?;
         let surface_effects = parse_surface_effects(object.get("surface"))?;
         let surface_chrome = parse_surface_chrome(object.get("surface"))?;
@@ -415,10 +416,13 @@ fn parse_logo(object: &serde_json::Map<String, Value>) -> Result<Option<String>,
 ///
 /// 这条地址进的是**不挂 sandbox** 的 iframe（见 `SurfaceHost`），页面因此拥有
 /// 自己的 origin：Cookie、localStorage、登录态全归那个站点，宿主也注入不进引导
-/// 脚本、接不上桥。所以只接受 http/https，且主机必须是本机或私网——
-/// 一旦放开公网，插件就能把任意站点塞进沉浸页，用户以为在用自己的插件，
-/// 实际看的是别人家的网站。
-pub fn parse_web_external(web: Option<&Value>) -> Result<Option<String>, String> {
+/// 脚本、接不上桥。所以只接受 http/https，且主机必须是本机/私网，或命中
+/// 本 manifest 的 `httpAllowlist`——插件只能打开自己声明过的站点，
+/// 不能把任意公网页面塞进沉浸页。
+pub fn parse_web_external(
+    web: Option<&Value>,
+    allowlist: &[String],
+) -> Result<Option<String>, String> {
     let Some(web) = web else {
         return Ok(None);
     };
@@ -442,9 +446,11 @@ pub fn parse_web_external(web: Option<&Value>) -> Result<Option<String>, String>
         return Err("web.external 不能带用户名或密码".to_string());
     }
     let host = url.host_str().unwrap_or("");
-    if !is_private_host(host) {
+    let host_allowed = is_private_host(host)
+        || crate::proxy::policy::is_host_allowed(host, allowlist);
+    if !host_allowed {
         return Err(format!(
-            "web.external 只接受本机或私网主机（localhost / 127.0.0.1 / 10.* / 172.16-31.* / 192.168.*），当前为 \"{host}\""
+            "web.external 只接受本机/私网主机或 httpAllowlist 声明的域名，当前为 \"{host}\""
         ));
     }
     Ok(Some(raw.to_string()))
@@ -1363,6 +1369,15 @@ mod tests {
         assert!(parsed(r#"{"id":"a","web":{"external":"http://u:p@127.0.0.1:1/"}}"#).is_err());
         assert!(parsed(r#"{"id":"a","web":{"external":"http://169.254.169.254/"}}"#).is_err());
         assert!(parsed(r#"{"id":"a","web":[]}"#).is_err());
+
+        // 公网域名命中 httpAllowlist 时放行；未声明仍然拒载
+        assert_eq!(
+            parsed(r#"{"id":"a","httpAllowlist":["linux.do"],"web":{"external":"https://linux.do"}}"#)
+                .unwrap()
+                .as_deref(),
+            Some("https://linux.do")
+        );
+        assert!(parsed(r#"{"id":"a","web":{"external":"https://linux.do"}}"#).is_err());
     }
 
     #[test]

@@ -6,14 +6,17 @@ import { feedItemsOf } from './feed'
  *
  * 只做展示与动作回传；条目清理（空标题、100 条上限、缩略图 scheme）在
  * [feedItemsOf] 里完成，便于单测。
+ * 行带 `launchRoute` 时交给 `onLaunch`（宿主打开沉浸页），不再回调 `onAction`。
  */
 export function NodeFeed({
   node,
   onAction,
+  onLaunch,
   busy,
 }: {
   node: PluginNodeDto
   onAction: (actionId: string, value?: string) => void
+  onLaunch: (route: string) => void
   busy: boolean
 }) {
   const items = feedItemsOf(node.feedItems)
@@ -24,12 +27,20 @@ export function NodeFeed({
     <div className="lb-node-feed">
       {items.map((item) => {
         const actionId = item.actionId ?? node.actionId ?? null
-        const clickable = actionId != null && !busy
+        const launch = item.launchRoute
+        const clickable = (launch.length > 0 || actionId != null) && !busy
         return (
           <div
             key={item.key}
             className={`lb-node-feed-row${clickable ? ' lb-node-clickable' : ''}`}
-            onClick={clickable ? () => onAction(actionId as string, item.payload) : undefined}
+            onClick={
+              clickable
+                ? () => {
+                    if (launch.length > 0) onLaunch(launch)
+                    else onAction(actionId as string, item.payload)
+                  }
+                : undefined
+            }
           >
             {item.thumbnail && (
               <img className="lb-node-feed-thumb" src={item.thumbnail} alt="" loading="lazy" />

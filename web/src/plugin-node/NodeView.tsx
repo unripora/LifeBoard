@@ -4,7 +4,7 @@ import type { PluginNodeDto } from '../bridge/types'
 import { Card } from '../components/Card'
 import { PluginFrame } from '../plugin-iframe/PluginFrame'
 import { pluginWebKey, usePluginWeb } from '../store/pluginWeb'
-import { useSurface } from '../store/surface'
+import { surfaceContainer } from '../surface'
 import { useWidgets, widgetCacheKey } from '../store/widgets'
 import { InputNodeView, SelectNodeView, SliderNodeView } from './NodeControls'
 import { NodeChat } from './NodeChat'
@@ -47,15 +47,22 @@ export function PluginNodeScope({
   )
 }
 
-/** 打开插件沉浸页；地址由宿主按实例向运行时解析，节点不再携带 URL */
-async function openImmersive(pluginId: string | null, instanceId: string) {
+/**
+ * 打开插件沉浸页；地址由宿主按实例向运行时解析，节点不再携带 URL。
+ * `route` 只是站内位置标识（如某条记录），由插件自己拼成完整地址。
+ */
+async function openImmersive(pluginId: string | null, instanceId: string, route?: string) {
   if (!pluginId) return
   try {
-    await bridge.call('surface.enter', { pluginId, instanceId })
+    await bridge.call('surface.enter', {
+      pluginId,
+      instanceId,
+      ...(route ? { route } : {}),
+    })
   } catch {
     return
   }
-  await useSurface.getState().enter(pluginId, { instanceId })
+  await surfaceContainer.open({ pluginId, instanceId, route })
 }
 
 /**
@@ -315,7 +322,7 @@ export function NodeView({
           disabled={disabled}
           onClick={(event) => {
             event.stopPropagation()
-            if (launch) void openImmersive(pluginId, instanceId)
+            if (launch) void openImmersive(pluginId, instanceId, node.launchRoute ?? undefined)
             else if (node.actionId) onAction(node.actionId, node.payload ?? undefined)
           }}
         >
@@ -359,7 +366,14 @@ export function NodeView({
     case 'question':
       return <NodeQuestion node={node} onAction={onAction} busy={busy} />
     case 'feed':
-      return <NodeFeed node={node} onAction={onAction} busy={busy} />
+      return (
+        <NodeFeed
+          node={node}
+          onAction={onAction}
+          onLaunch={(route) => void openImmersive(pluginId, instanceId, route)}
+          busy={busy}
+        />
+      )
     case 'audio':
     case 'video':
       return <NodeMedia node={node} pluginId={pluginId} />
@@ -385,7 +399,8 @@ export function WidgetCard({
   instanceId?: string
 }) {
   const key = widgetCacheKey(pluginId, widgetId, instanceId)
-  // M7：先问宿主有没有网页入口。有就用 iframe 渲染整页，没有才回落到节点树。
+  // M7：先问宿主有没有网页入口。包内网页（web/index.html）本身就是这张卡的界面，
+  // 用 iframe 渲染；外部站点是完整应用，塞不进卡片，见下面的 useTree。
   const pageKey = pluginWebKey(pluginId, instanceId, 'view')
   const page = usePluginWeb((s) => s.pages[pageKey])
   const pageChecked = usePluginWeb((s) => s.checked[pageKey])
@@ -393,12 +408,21 @@ export function WidgetCard({
   const loadPage = usePluginWeb((s) => s.load)
   // 网页入口查询失败时暂时回落到节点树（下次挂载或缓存失效后会重试）
   const pageSettled = pageChecked || !!pageError
-  // 只看「有没有网页入口」：页面内容由协议按 URL 加载，不再经过 html 字段
-  const useTree = pageSettled && page?.available !== true
+  /**
+   * 卡片形态由插件声明决定。
+   *
+   * 外部站点（manifest `web.external`）是一套完整网页，宽高都放不进卡片，
+   * iframe 会被 X-Frame-Options 拦掉、只剩一片空白；而插件在 `widget` 里声明的
+   * 节点树本来就是为卡片写的。所以**外部站点一律用节点树**，包内网页才继续走 iframe。
+   */
+  const externalSite = page?.available === true && !!page.external
+  const useTree = pageSettled && (page?.available !== true || externalSite)
 
   const tree = useWidgets((s) => s.trees[key])
   const loading = useWidgets((s) => s.loading[key])
   const error = useWidgets((s) => s.errors[key])
+  // 树是否已有结论：`null` 表示插件确实没有这张卡，与「还没读回来」是两件事
+  const treeSettled = tree !== undefined || !!error
   const loadTree = useWidgets((s) => s.loadTree)
   const runAction = useWidgets((s) => s.action)
   const submitSession = useWidgets((s) => s.submitSession)
@@ -474,9 +498,10 @@ export function WidgetCard({
     )
   }
 
-  if (page?.available && page.external) {
+  if (externalSite && treeSettled && !tree) {
     // 外部网页入口不在插件包里，是另一套完整应用：塞进卡片只会得到一张缩小的
     // 登录页。它该去的地方是沉浸层（那里铺满视口、且不挂 sandbox）。
+    // 只有插件确实没声明这张卡时才走这里；声明了就以节点树为准。
     return (
       <Card>
         <div className="lb-card-muted">这个插件只有外部网页入口，需要在沉浸式页面里打开。</div>
@@ -491,7 +516,7 @@ export function WidgetCard({
                 // 宿主未实现 Surface 时不硬闯：保持卡片状态，用户可再试
                 return
               }
-              await useSurface.getState().enter(pluginId, { instanceId })
+              await surfaceContainer.open({ pluginId, instanceId })
             })()
           }}
         >
@@ -501,7 +526,7 @@ export function WidgetCard({
     )
   }
 
-  if (page?.available) {
+  if (page?.available && !externalSite) {
     return (
       <Card>
         <PluginFrame pluginId={pluginId} instanceId={instanceId} title={page.entry ?? undefined} />

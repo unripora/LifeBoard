@@ -86,6 +86,11 @@ interface SurfaceStore {
   pluginIcon: string | null
   /** 当前沉浸页所属账号实例；空串表示默认实例 */
   instanceId: string
+  /**
+   * 本次进入的站内位置（`launchRoute`）；空串表示首页。
+   * 只用于 surface 解析，由插件自己拼进地址，宿主不记录历史。
+   */
+  route: string
   /** 本次 surface 解析的 resolutionId；无外部页面时为空 */
   resolutionId: string | null
   /** 皮肤门状态；未声明皮肤时也会走一次 set 检查导航门 */
@@ -104,7 +109,7 @@ interface SurfaceStore {
   /** 顶栏入口卡点击：进入前台并记录基线，不 trim */
   enter: (
     pluginId: string,
-    meta?: { label?: string; icon?: string; instanceId?: string },
+    meta?: { label?: string; icon?: string; instanceId?: string; route?: string },
   ) => Promise<void>
   /** 用户在确认面板点「允许」：写记忆、采样基线、放行页面 */
   grant: () => Promise<void>
@@ -311,6 +316,7 @@ export const useSurface = create<SurfaceStore>((set, get) => ({
   pluginLabel: null,
   pluginIcon: null,
   instanceId: '',
+  route: '',
   resolutionId: null,
   skinGate: 'idle',
   skinReason: null,
@@ -343,6 +349,7 @@ export const useSurface = create<SurfaceStore>((set, get) => ({
         pluginLabel: meta?.label ?? null,
         pluginIcon: meta?.icon ?? null,
         instanceId: meta?.instanceId ?? '',
+        route: meta?.route ?? '',
         resolutionId: null,
         skinGate: 'idle',
         skinReason: null,
@@ -361,6 +368,7 @@ export const useSurface = create<SurfaceStore>((set, get) => ({
       pluginLabel: meta?.label ?? null,
       pluginIcon: meta?.icon ?? null,
       instanceId: meta?.instanceId ?? '',
+      route: meta?.route ?? '',
       resolutionId: null,
       skinGate: 'idle',
       skinReason: null,
@@ -526,6 +534,7 @@ export const useSurface = create<SurfaceStore>((set, get) => ({
       pluginLabel: null,
       pluginIcon: null,
       instanceId: '',
+      route: '',
       skinPrompt: null,
       needsAuth: false,
     })

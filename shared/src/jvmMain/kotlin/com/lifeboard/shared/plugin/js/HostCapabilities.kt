@@ -52,6 +52,41 @@ object HostCapabilities {
     const val CTX_DATASET = "ctx.dataset"
 
     /**
+     * 声明式页面读取（`ctx.surface.read`）。
+     *
+     * 只在宿主注入了读取通道的端成立：Android 是独立沉浸容器的 WebView，
+     * 没有接入通道的端（当前桌面 Kotlin 运行时）会在加载期按「能力不满足」拒载，
+     * 见 `JsPluginLoader` 的能力协商。
+     */
+    const val CTX_SURFACE_READ = "ctx.surface.read"
+
+    /**
+     * 把沉浸页 WebView 中已有的登录态同步到插件自己的 HTTP 会话
+     * （`ctx.auth.ensureSession`）。
+     *
+     * 只在宿主注入了 [com.lifeboard.shared.plugin.session.WebCookieProvider]
+     * 的端成立；没有该能力的端会在加载期按「能力不满足」拒载，而不是
+     * 运行时才报错——插件据此决定是否依赖「我的」数据。
+     */
+    const val CTX_AUTH_ENSURE_SESSION = "ctx.auth.ensureSession"
+
+    /**
+     * 在插件自己的沉浸页里发起**同源 GET** 并取回 JSON（`ctx.surface.json`）。
+     *
+     * 与 [CTX_SURFACE_READ] 的区别：那个是把 DOM 解析成结构化数据，这个是直接
+     * 拿页面登录态去请求站点自己的 JSON 接口。很多站点（linux.do 等）用
+     * Cloudflare 挡机器客户端，`ctx.http` 直连会被 403，而 WebView 顶层的同源
+     * 请求带着真实浏览器指纹与 `cf_clearance`，能正常返回。
+     *
+     * 约束由宿主强制：只允许 manifest `httpAllowlist` 内的 origin、只允许 GET、
+     * 有响应大小/超时/限流上限。
+     *
+     * 只在宿主注入了表面通道的端成立（当前 Android）；其它端会在加载期按
+     * 「能力不满足」拒载。
+     */
+    const val CTX_SURFACE_JSON = "ctx.surface.json"
+
+    /**
      * 宿主驱动的后台任务（`ctx.task.run` + 插件导出 `taskStep`）。
      *
      * 桌面 Rust 与 Android（Kotlin 驱动 + Rust 任务表）均已实现；
@@ -77,6 +112,12 @@ object HostCapabilities {
         CTX_LIVE,
         CTX_METRIC_SERIES,
         CTX_DATASET,
+        // 平台是否真的注入读取通道由加载器再核一次（无通道的端不会放行）
+        CTX_SURFACE_READ,
+        // 同理：没有 WebView Cookie 通道的端（桌面）不放行
+        CTX_AUTH_ENSURE_SESSION,
+        // 同源 GET 取 JSON 也依赖沉浸页通道，由加载器再核一次 provider 是否存在
+        CTX_SURFACE_JSON,
     )
 
     /**

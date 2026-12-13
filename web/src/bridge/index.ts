@@ -1965,6 +1965,7 @@ const mockBridge: NativeBridge = {
           pluginId: string
           instanceId?: string
           purpose?: 'view' | 'surface'
+          route?: string
         }
         const base = {
           purpose: purpose ?? 'view',

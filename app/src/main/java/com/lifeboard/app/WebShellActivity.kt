@@ -39,18 +39,23 @@ import com.lifeboard.app.platform.AndroidAppIconProvider
 import com.lifeboard.app.platform.AndroidCapabilities
 import com.lifeboard.app.platform.AndroidSkinInjector
 import com.lifeboard.app.platform.AndroidTextFileExporter
+import com.lifeboard.app.platform.AppForegroundGate
 import com.lifeboard.app.platform.BridgeAccessGuard
 import com.lifeboard.app.rust.PluginWebRuntime
 import com.lifeboard.app.rust.RustCoreRuntime
 import com.lifeboard.app.rust.RustPlatformSync
 import com.lifeboard.app.sync.AndroidSyncService
 import com.lifeboard.app.sync.SyncFileAccess
+import com.lifeboard.app.web.PluginRuntime
+import com.lifeboard.app.web.PluginWebAssets
+import com.lifeboard.app.web.PluginWebPath
 import com.lifeboard.server.notice.ScreenCaptureAccessibilityService
 import com.lifeboard.server.notify.HeaderNotificationService
 import com.lifeboard.server.platform.AndroidNotifier
 import com.lifeboard.server.platform.AndroidIpcDebugBackend
 import com.lifeboard.server.platform.AndroidPlatformDependencies
 import com.lifeboard.server.plugin.AndroidKeystoreCodec
+import com.lifeboard.server.plugin.PluginManager
 import com.lifeboard.shared.bridge.ApplicationBridge
 import com.lifeboard.shared.bridge.BridgeContract
 import com.lifeboard.shared.bridge.BridgeJson
@@ -59,6 +64,7 @@ import com.lifeboard.shared.platform.BarcodeScanException
 import com.lifeboard.shared.platform.FilePicker
 import com.lifeboard.shared.platform.SettingsStore
 import com.lifeboard.shared.platform.TextFileExporter
+import com.lifeboard.shared.plugin.fs.AndroidPluginFileSystem
 import com.lifeboard.shared.plugin.web.SharedPluginWebBackend
 import com.lifeboard.shared.proxy.PluginProxyServer
 import com.lifeboard.shared.service.ApplicationServices
@@ -115,6 +121,36 @@ class WebShellActivity : ComponentActivity() {
 
     /** 皮肤资源读取：与 Rust 核心共用同一个网页后端（同一份 filesDir 与插件扫描） */
     private var skinBackend: SharedPluginWebBackend? = null
+
+    /** 站点容器关闭事件的解绑函数；随 Activity 销毁解绑 */
+    private var siteSurfaceClosedOff: (() -> Unit)? = null
+
+    /** 站点容器最小化事件的解绑函数 */
+    private var siteSurfaceMinimizedOff: (() -> Unit)? = null
+
+    /**
+     * 插件网页（`http://lbplugin.localhost`）的静态资源读取。
+     *
+     * 桌面端由 Tauri 注册 `lbplugin` 协议，Android 没有等价的协议注册，
+     * 只能在 [AssetClient.shouldInterceptRequest] 里按同一套规则回包。
+     * 与插件宿主共用同一份 filesDir 和盘面（见 [PluginManager.snapshots]）。
+     */
+    private var pluginWebAssets: PluginWebAssets? = null
+
+    /**
+     * 插件网页的引导脚本（assets `plugin-runtime.js`，`__LB_TIMEOUT__` 已替换）。
+     *
+     * 与桌面 `protocol.rs` 的 `RUNTIME_SOURCE` 同一份内容；读取失败为 null，
+     * 此时 `runtime.js` 与 HTML 注入都退化为「不注入」，页面仍可显示但桥不可用。
+     */
+    private val pluginRuntimeScript: String? by lazy {
+        runCatching {
+            assets.open(PluginRuntime.ASSET_NAME)
+                .use { PluginRuntime.prepare(it.readBytes().toString(Charsets.UTF_8)) }
+        }.onFailure {
+            AppLogger.error("读取插件网页运行时脚本失败", it)
+        }.getOrNull()
+    }
 
     /** 多设备同步：壳层拦截 `sync.*`，网络在 OkHttp、合并与落地在 Rust 核心（M3） */
     @Volatile
@@ -417,6 +453,22 @@ class WebShellActivity : ComponentActivity() {
         // 皮肤注入需要读包内 surface/ 资源：与核心共用同一个后端实例，
         // 避免在 Activity 里另建一份 filesDir 访问与插件扫描
         skinBackend = webBackend
+        // 独立站点容器读皮肤资源也要用同一个只读后端
+        com.lifeboard.app.web.SurfaceSkinRuntime.backend = webBackend
+        // 插件网页走 `http://lbplugin.localhost/<id>/...`（与桌面 `lbplugin` 协议同形）。
+        // 信任状态与包名一律取自插件盘面：未信任插件不提供任何网页资源。
+        val pluginFiles = AndroidPluginFileSystem(applicationContext.filesDir)
+        pluginWebAssets = PluginWebAssets(
+            fileSystem = pluginFiles,
+            trustedArchive = { pluginId ->
+                PluginManager.snapshots(applicationContext).value.installed
+                    .firstOrNull { it.pluginId == pluginId && it.trusted }
+                    ?.archiveName
+            },
+        )
+        // 独立容器加载包内页时复用同一份资源与引导脚本（阶段 3）
+        com.lifeboard.app.web.PluginPageRuntime.assets = pluginWebAssets
+        com.lifeboard.app.web.PluginPageRuntime.runtimeScript = pluginRuntimeScript
         // Rust 核心（Phase 8.6）。应用启动时已尝试过一次；这里调用是幂等的。
         // 不再读 `ui_core` 偏好：核心启动失败就让桥调用报错（见 rustCoreEnabled），
         // 不做「整体切到 Kotlin 业务实现」的回落。
@@ -487,6 +539,32 @@ class WebShellActivity : ComponentActivity() {
         ) { event, payload ->
             bridge?.eventBus?.emit(event, payload)
         }
+        // 独立容器里的包内页媒体调用也走同一个控制器（阶段 5）
+        com.lifeboard.app.web.PluginPageRuntime.mediaCall = { method, params, callback ->
+            val controller = mediaBridge
+            if (controller == null) {
+                callback(
+                    "{\"ok\":false,\"error\":{\"code\":\"MEDIA_UNSUPPORTED\"," +
+                        "\"message\":\"当前界面不支持原生播放\"}}",
+                )
+            } else {
+                controller.handle(method, params, callback)
+            }
+        }
+        // 独立站点容器（阶段 2）：容器销毁时把 closed 事件推给 Web 覆盖层
+        siteSurfaceClosedOff = com.lifeboard.app.web.SiteSurfaceActivity.addClosedListener { pluginId ->
+            bridge?.eventBus?.emit(
+                "surface.container.closed",
+                buildJsonObject { put("pluginId", pluginId) },
+            )
+        }
+        // 最小化：容器退出但保留浮标，与彻底关闭区分开
+        siteSurfaceMinimizedOff = com.lifeboard.app.web.SiteSurfaceActivity.addMinimizedListener { pluginId ->
+            bridge?.eventBus?.emit(
+                "surface.container.minimized",
+                buildJsonObject { put("pluginId", pluginId) },
+            )
+        }
         // 绑定 socket 不要在 UI 线程；恢复失败只影响插件直连端口，不影响界面。
         // 与 onDestroy 的停止共用同一条串行线程：Activity 重建时旧实例先停、新实例再绑，
         // 不会因为端口还没释放而恢复失败
@@ -502,6 +580,8 @@ class WebShellActivity : ComponentActivity() {
                         "window.__lifeboardEmit && window.__lifeboardEmit($name,$payload)",
                         null,
                     )
+                    // 独立容器里的包内页也要收到同一份宿主事件（阶段 3.4）
+                    com.lifeboard.app.web.PluginPageRuntime.eventSink?.invoke(event.event, event.payload)
                 }
             }
         }
@@ -762,7 +842,9 @@ class WebShellActivity : ComponentActivity() {
     override fun onPause() {
         // 解绑选择器：核心是进程级单例，不能长期持有已不可见的 Activity
         RustCoreRuntime.bindFilePicker(null)
-        webView?.onPause()
+        // 这里**不**暂停 WebView：启动另一个 Activity 时 onPause 先于对方 onStart，
+        // 此刻还分不清「被自家沉浸容器盖住」还是「真的退到后台」。暂停判断放在
+        // onStop（那时已能按 started 计数区分）。
         // 退出前台同步一次摘要：后台不再轮询，通知内容靠这一次刷新定稿
         HeaderNotificationService.refresh(this)
         super.onPause()
@@ -777,7 +859,19 @@ class WebShellActivity : ComponentActivity() {
         // onPause 不暂停 JS 定时器：界面退到后台/灭屏后，页面里的轮询、
         // 插件网页动画仍在跑。前台服务让进程不被系统冻结，这份开销会一直持续，
         // 所以完全不可见时显式暂停定时器，回到前台再恢复。
-        webView?.pauseTimers()
+        //
+        // pauseTimers 是进程级的：本界面被沉浸页、过盾页盖住时也会走 onStop，
+        // 直接暂停会把上层的 WebView 一起冻住（站点启动脚本永远跑不完）。
+        // 只有整个应用都没有 started 的 Activity 时才暂停；
+        // 进入 onStop 时自己仍被计数，所以 <= 1 表示只剩自己。
+        if (AppForegroundGate.startedCount() <= 1) {
+            webView?.pauseTimers()
+            // 同理：真正不可见时才暂停页面。被自家容器盖住时保持渲染，
+            // 否则页面停在最后一帧（进入沉浸页前的覆盖层），容器关闭/最小化
+            // 回来时会先画出旧帧，表现为「残留一层页面，点一下才消失」
+            // 和「浮标不立刻出现」。
+            webView?.onPause()
+        }
         super.onStop()
     }
 
@@ -826,6 +920,11 @@ class WebShellActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        // 容器事件监听随界面解绑，避免向已销毁的 WebView 推事件
+        siteSurfaceClosedOff?.invoke()
+        siteSurfaceClosedOff = null
+        siteSurfaceMinimizedOff?.invoke()
+        siteSurfaceMinimizedOff = null
         // 扫码依赖本 Activity 的 launcher，界面销毁后必须解绑，
         // 否则插件在后台调 ctx.barcode.scan 会命中一个已失效的 launcher
         BarcodeScannerRegistry.bind(null)
@@ -845,6 +944,11 @@ class WebShellActivity : ComponentActivity() {
         skinInjector?.clearAll()
         skinInjector = null
         skinBackend = null
+        com.lifeboard.app.web.SurfaceSkinRuntime.backend = null
+        com.lifeboard.app.web.PluginPageRuntime.assets = null
+        com.lifeboard.app.web.PluginPageRuntime.runtimeScript = null
+        com.lifeboard.app.web.PluginPageRuntime.mediaCall = null
+        pluginWebAssets = null
         // 媒体控制器只断开连接；正在播放的会话归前台服务所有，不随界面销毁
         mediaBridge?.shutdown()
         mediaBridge = null
@@ -998,6 +1102,104 @@ class WebShellActivity : ComponentActivity() {
                     withContext(Dispatchers.Main) { deliver(id, response, expectedToken) }
                     return@launch
                 }
+                // 独立站点容器（阶段 1）：第三方站点带 X-Frame-Options，主 WebView 的
+                // iframe 加载不了，只能另开 Activity 顶层加载。地址由 Rust
+                // `plugin.web.page` 解析并校验过一次，这里再按插件 manifest 的白名单复核，
+                // 宿主不信任前端传入的地址。
+                if (method == "surface.container.open") {
+                    val params = parseParams(paramsJson) as? JsonObject
+                    fun param(name: String): String =
+                        (params?.get(name) as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
+                    val pluginId = param("pluginId")
+                    val instanceId = param("instanceId")
+                    val url = param("url")
+                    // 皮肤解析快照：由 Web 从 plugin.web.page 拿到，容器据此只读校验并注入
+                    val resolutionId = param("resolutionId")
+                    val allowed = withContext(Dispatchers.IO) {
+                        surfaceSiteAllowed(applicationContext, pluginId, url)
+                    }
+                    if (!allowed) {
+                        deliver(
+                            id,
+                            "{\"ok\":false,\"error\":{\"code\":\"INVALID_PARAMS\"," +
+                                "\"message\":\"沉浸页地址不合法或未在插件白名单内\"}}",
+                            expectedToken,
+                        )
+                        return@launch
+                    }
+                    val launched = withContext(Dispatchers.Main) {
+                        com.lifeboard.app.web.SiteSurfaceActivity.launch(
+                            this@WebShellActivity,
+                            pluginId,
+                            instanceId,
+                            url,
+                            resolutionId,
+                        )
+                    }
+                    deliver(
+                        id,
+                        if (launched) {
+                            "{\"ok\":true,\"result\":{\"accepted\":true}}"
+                        } else {
+                            "{\"ok\":false,\"error\":{\"code\":\"INVALID_PARAMS\"," +
+                                "\"message\":\"沉浸页无法打开\"}}"
+                        },
+                        expectedToken,
+                    )
+                    return@launch
+                }
+                // 宿主主动关闭站点容器：折叠/关闭时 Web 层发来，幂等
+                if (method == "surface.container.close") {
+                    val finished = withContext(Dispatchers.Main) {
+                        com.lifeboard.app.web.SiteSurfaceActivity.finishCurrent()
+                    }
+                    deliver(
+                        id,
+                        "{\"ok\":true,\"result\":{\"finished\":$finished}}",
+                        expectedToken,
+                    )
+                    return@launch
+                }
+                // 折叠：收起前台页、保留会话；没有容器时幂等
+                if (method == "surface.container.minimize") {
+                    val minimized = withContext(Dispatchers.Main) {
+                        com.lifeboard.app.web.SiteSurfaceActivity.minimizeCurrent()
+                    }
+                    deliver(
+                        id,
+                        "{\"ok\":true,\"result\":{\"minimized\":$minimized}}",
+                        expectedToken,
+                    )
+                    return@launch
+                }
+                // 宿主读取站点信息（阶段 4）：声明式规格 + 限流；无容器或超限返回错误
+                if (method == "surface.read") {
+                    val spec = (parseParams(paramsJson) as? JsonObject)
+                        ?.get("spec") as? JsonObject
+                    if (spec == null) {
+                        deliver(
+                            id,
+                            "{\"ok\":false,\"error\":{\"code\":\"INVALID_PARAMS\"," +
+                                "\"message\":\"缺少读取规格\"}}",
+                            expectedToken,
+                        )
+                        return@launch
+                    }
+                    val deferred = kotlinx.coroutines.CompletableDeferred<String>()
+                    val started = withContext(Dispatchers.Main) {
+                        com.lifeboard.app.web.SiteSurfaceActivity.readActive(spec) { result ->
+                            deferred.complete(result)
+                        }
+                    }
+                    val payload = if (started) {
+                        deferred.await()
+                    } else {
+                        "{\"ok\":false,\"error\":{\"code\":\"READ_UNAVAILABLE\"," +
+                            "\"message\":\"没有可读取的沉浸页，或已触发限流\"}}"
+                    }
+                    deliver(id, payload, expectedToken)
+                    return@launch
+                }
                 // `plugin.proxy.*` 固定走 Kotlin（代理监听与持久化在 Kotlin）；
                 // 另一组是依赖 Android 平台能力的业务方法（见 KOTLIN_FALLBACK_METHODS）。
                 // 两条分支都在 IO 线程执行：同步 FFI 会回调平台能力（含 runBlocking），
@@ -1039,6 +1241,39 @@ class WebShellActivity : ComponentActivity() {
                 withContext(Dispatchers.Main) {
                     deliver(id, response, expectedToken)
                 }
+            }
+        }
+
+        /**
+         * 站点容器地址校验：http(s) + 命中插件 manifest 的 `httpAllowlist`。
+         *
+         * 与 Rust `validate_surface_url` 同一口径（域名或 `*.域名`），并额外要求
+         * 插件当前仍被信任——撤销信任后旧页面仍可能发起调用，必须在开窗前挡住。
+         */
+        private fun surfaceSiteAllowed(
+            context: android.content.Context,
+            pluginId: String,
+            rawUrl: String,
+        ): Boolean {
+            if (pluginId.isBlank()) return false
+            val uri = runCatching { java.net.URI(rawUrl.trim()) }.getOrNull() ?: return false
+            val scheme = uri.scheme?.lowercase() ?: return false
+            if (scheme != "http" && scheme != "https") return false
+            if (uri.userInfo != null) return false
+            val host = uri.host?.lowercase()?.trimEnd('.') ?: return false
+            if (host.isEmpty()) return false
+            val loaded = com.lifeboard.server.plugin.js.JsPluginLoader.find(context, pluginId)
+                ?: return false
+            if (!loaded.trusted) return false
+            // 包内页：只允许本插件目录下的资源，路径解析规则与静态服务一致
+            if (host == com.lifeboard.app.web.PluginWebPath.HOST) {
+                return com.lifeboard.app.web.PluginPageServer.pluginIdOf(uri.path) == pluginId
+            }
+            val manifest = (loaded.archive as? com.lifeboard.shared.plugin.js.JsPluginPackageInfo)
+                ?.manifest ?: return false
+            return manifest.httpAllowlist.any { entry ->
+                val rule = entry.lowercase().trim()
+                if (rule.startsWith("*.")) host.endsWith(rule.substring(1)) else host == rule
             }
         }
 
@@ -1322,6 +1557,11 @@ class WebShellActivity : ComponentActivity() {
             request: WebResourceRequest,
         ): WebResourceResponse? {
             val url = request.url
+            // 插件网页：与桌面 `lbplugin` 协议同一套路径/白名单规则（见 [PluginWebPath]）。
+            // 不接管的话请求会落到 127.0.0.1:80，前端只能看到 ERR_CONNECTION_REFUSED
+            if (url.scheme == "http" && PluginWebPath.isPluginHost(url.host)) {
+                return com.lifeboard.app.web.PluginPageServer.serve(url.path)
+            }
             if (url.scheme != "http" || url.host != HOST || url.port != PORT) return null
 
             val path = WebAssetPath.normalizePath(url.toString())
@@ -1353,6 +1593,11 @@ class WebShellActivity : ComponentActivity() {
                 }
             }
         }
+
+        /**
+         * 插件网页（`http://lbplugin.localhost/...`）已抽到 [com.lifeboard.app.web.PluginPageServer]：
+         * 独立站点容器加载包内页时也要用同一套规则，不能各写一份。
+         */
 
         private fun notFound(path: String): WebResourceResponse = WebResourceResponse(
             "text/plain",

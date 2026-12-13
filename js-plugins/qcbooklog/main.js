@@ -731,6 +731,7 @@ function buildDetailBlocks(countRes, summaryRes, addedRes, recentRes, dailyRes, 
   blocks.push({
     type: "column",
     title: "\u9605\u8BFB\u603B\u89C8",
+    card: true,
     widget: { id: "overview", title: "\u9605\u8BFB\u603B\u89C8", size: "large" },
     children: [
       {
@@ -747,6 +748,7 @@ function buildDetailBlocks(countRes, summaryRes, addedRes, recentRes, dailyRes, 
   blocks.push({
     type: "chart",
     title: "\u8FD1 7 \u5929\u9605\u8BFB\u65F6\u957F",
+    card: true,
     widget: { id: "reading-trend", title: "\u9605\u8BFB\u8D8B\u52BF", size: "large" },
     chart: {
       kind: "bar",
@@ -760,6 +762,7 @@ function buildDetailBlocks(countRes, summaryRes, addedRes, recentRes, dailyRes, 
   blocks.push({
     type: "column",
     title: "\u8FD1\u671F\u6DFB\u52A0",
+    card: true,
     widget: { id: "recent-added", title: "\u8FD1\u671F\u6DFB\u52A0", size: "large" },
     children: [
       listBlock(added, "\u8FD8\u6CA1\u6709\u65B0\u4E66", function(book) {
@@ -774,6 +777,7 @@ function buildDetailBlocks(countRes, summaryRes, addedRes, recentRes, dailyRes, 
   blocks.push({
     type: "column",
     title: "\u8FD1\u671F\u9605\u8BFB",
+    card: true,
     widget: { id: "recent-reading", title: "\u8FD1\u671F\u9605\u8BFB", size: "large" },
     children: [
       listBlock(recent, "\u6700\u8FD1\u8FD8\u6CA1\u6709\u9605\u8BFB\u8BB0\u5F55", function(book) {

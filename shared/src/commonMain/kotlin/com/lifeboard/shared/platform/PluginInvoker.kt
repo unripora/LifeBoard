@@ -99,12 +99,23 @@ interface PluginInvoker {
      * 调用方应回退到 manifest/包内页面。地址合法性由宿主统一校验。
      *
      * @param budgetMs 剩余预算；钩子应在此时间内返回，宿主另有硬截止。
+     * @param route 入口带来的站内位置；空串表示进首页，行为与旧调用一致。
      */
     suspend fun webPage(
         pluginId: String,
         instanceId: String = "",
         budgetMs: Long = 0,
+        route: String = "",
     ): String? = null
+
+    /**
+     * 插件运行期配置（`webConfig(instanceId)`）。
+     *
+     * 返回 JSON 文本；`null` 表示未实现、调用失败或超时。宿主会解析文本、
+     * 按 64 KiB 限长判定后注入插件 iframe，调用方不应把原始文本直接交给前端。
+     * 默认 `null`：旧宿主与不支持该能力的插件无需修改。
+     */
+    suspend fun webConfig(pluginId: String, instanceId: String = ""): String? = null
 
     /**
      * 执行详情页上某个交互。

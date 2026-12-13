@@ -31,6 +31,39 @@ class PluginWebUrlTest {
     fun `拒绝宿主自身 origin`() {
         assertNull(PluginWebUrl.validate("https://appassets.lifeboard.local/index.html"))
         assertNull(PluginWebUrl.validate("http://tauri.localhost/"))
+        // 命中白名单也不能放行宿主 origin
+        assertNull(
+            PluginWebUrl.validate(
+                "https://appassets.lifeboard.local/index.html",
+                listOf("appassets.lifeboard.local"),
+            )
+        )
+    }
+
+    @Test
+    fun `公网地址只有命中 manifest 白名单才允许`() {
+        assertEquals(
+            "https://linux.do/",
+            PluginWebUrl.validate("https://linux.do", listOf("linux.do")),
+        )
+        // 未声明的公网域名仍然拒绝
+        assertNull(PluginWebUrl.validate("https://linux.do"))
+        assertNull(PluginWebUrl.validate("https://linux.do", listOf("example.com")))
+        // 私网不受白名单影响：即使白名单为空也允许
+        assertEquals(
+            "http://192.168.1.8:8080/",
+            PluginWebUrl.validate("http://192.168.1.8:8080"),
+        )
+    }
+
+    @Test
+    fun `白名单通配只匹配子域不含裸域`() {
+        val wildcard = listOf("*.example.com")
+        assertEquals("https://api.example.com/", PluginWebUrl.validate("https://api.example.com", wildcard))
+        assertNull(PluginWebUrl.validate("https://example.com", wildcard))
+        assertNull(PluginWebUrl.validate("https://example.com.evil.com", wildcard))
+        // 精确域名不匹配子域
+        assertNull(PluginWebUrl.validate("https://api.example.com", listOf("example.com")))
     }
 
     @Test

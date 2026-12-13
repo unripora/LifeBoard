@@ -120,6 +120,12 @@ internal class DeferredSourcePlugin(
     override suspend fun webPage(context: PluginContext, budgetMs: Long): String? =
         loader.withStarted(id) { it.webPage(context, budgetMs) }
 
+    override suspend fun webPageRoute(context: PluginContext, budgetMs: Long, route: String): String? =
+        loader.withStarted(id) { it.webPageRoute(context, budgetMs, route) }
+
+    override suspend fun webConfig(context: PluginContext, instanceId: String): String? =
+        loader.withStarted(id) { it.webConfig(context, instanceId) }
+
     override suspend fun onAction(
         context: PluginContext,
         actionId: String,

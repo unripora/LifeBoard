@@ -24,11 +24,21 @@
   var pending = new Map();
   var queued = [];
   var handlers = new Map();
+  // 原生容器通道：接口由容器通过 addJavascriptInterface 注入（阶段 3）
+  var nativeHost = (typeof window !== 'undefined' && window.__lbNativeHost) || null;
 
   function post(message) {
     if (!channel) return false;
     message.lbf = 1;
     message.ch = channel;
+    if (nativeHost) {
+      try {
+        nativeHost.post(JSON.stringify(message));
+        return true;
+      } catch (error) {
+        return false;
+      }
+    }
     parent.postMessage(message, '*');
     return true;
   }
@@ -50,10 +60,7 @@
     post({ type: 'resize', height: height });
   }
 
-  window.addEventListener('message', function (event) {
-    var data = event.data;
-    if (!data || data.lbf !== 1) return;
-    if (event.source !== parent) return;
+  function handleHostMessage(data) {
     if (data.type === 'hello') {
       channel = data.ch;
       post({ type: 'ready' });
@@ -74,16 +81,37 @@
       var payload = data.payload || {};
       // M7b：代理端口运行时把 {url, token} 交给插件；未启用时为 null
       window.lifeboard.proxy = payload.proxy || null;
+      // 插件自己的运行期配置（宿主调用 webConfig 得到）；未实现/超时/超限都是 null
+      window.lifeboard.config = payload.config == null ? null : payload.config;
       try {
         window.dispatchEvent(new CustomEvent('lifeboard:init', { detail: payload }));
       } catch (error) { /* 老 WebView 没有 CustomEvent 时忽略 */ }
     }
+  }
+
+  window.addEventListener('message', function (event) {
+    var data = event.data;
+    if (!data || data.lbf !== 1) return;
+    // 原生容器由 __lbLifeboardDeliver 直接进入 handleHostMessage，不走这里
+    if (event.source !== parent) return;
+    handleHostMessage(data);
   });
+
+  // 原生容器通道：宿主用 evaluateJavascript 投递 result / event / init
+  window.__lbLifeboardDeliver = function (json) {
+    try {
+      handleHostMessage(JSON.parse(json));
+    } catch (error) {
+      /* 坏消息直接忽略，不能让插件页面崩 */
+    }
+  };
 
   // 协议模式下宿主用 `<script data-p="pluginId">` 外链本文件，插件 id 从这里取；
   // srcdoc 内联注入时没有这个属性，退回空串（与旧行为一致）。
   var self = document.currentScript;
   var pluginId = (self && self.dataset && self.dataset.p) || '';
+  // 原生容器没有 hello 握手：接口存在即视为已连接
+  if (nativeHost) channel = 'native';
 
   window.lifeboard = {
     call: function (method, params) {
@@ -126,6 +154,8 @@
     pluginId: pluginId,
     /** 本地代理端点（M7b），init 消息到达前为 null */
     proxy: null,
+    /** 宿主下发的运行期配置，init 消息到达前为 null */
+    config: null,
   };
 
   window.addEventListener('load', function () {

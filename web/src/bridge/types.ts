@@ -293,6 +293,8 @@ export interface PluginHeaderCardDto {
   actionValue: string | null
   /** 宿主级入口动作，目前仅 'surface'；与 actionId 同时存在时优先处理 launch */
   launch: string | null
+  /** 站内位置：打开沉浸页时透传给 `webPage({ route })`，由插件拼成地址 */
+  launchRoute?: string | null
   error: string | null
 }
 
@@ -464,6 +466,8 @@ export interface PluginFeedItemDto {
   thumbnailUri?: string
   actionId?: string | null
   payload?: string | null
+  /** 点击后直接打开沉浸页的站内位置；非空时宿主不回传 actionId */
+  launchRoute?: string | null
 }
 
 export interface PluginSelectOptionDto {
@@ -600,6 +604,8 @@ export interface PluginNodeDto {
   payload?: string | null
   /** 宿主级入口动作，目前仅 'surface'；命中时宿主直接打开沉浸页，不回调 onAction */
   launch?: string | null
+  /** 站内位置：打开沉浸页时透传给 `webPage({ route })`，由插件拼成地址 */
+  launchRoute?: string | null
   placeholder?: string
   submitLabel?: string
   multiline?: boolean
@@ -839,6 +845,16 @@ export interface PluginWebPageDto {
   skin: { declarationDigest: string | null } | null
   /** 沉浸页声明（M8）：宿主外框视觉与控件位置；未声明或非 surface 时为 null */
   surface: SurfaceDeclarationDto | null
+}
+
+/**
+ * `plugin.web.config`：插件运行期配置（M7）。
+ *
+ * `config` 是插件 `webConfig(instanceId)` 返回的任意 JSON 值，宿主注入插件
+ * iframe 的 init 消息；未实现、未信任、超时、超 64 KiB 或执行失败都是 null。
+ */
+export interface PluginWebConfigDto {
+  config: unknown
 }
 
 /** `surface.effects` / `surface.chrome` 的下发形态，字段全部可选 */
@@ -1365,6 +1381,21 @@ export interface WorkflowRunResultDto {
   message: string
 }
 
+/** 页面读取规格（阶段 4）：宿主只执行声明式选择器，不接受任意 JS */
+export interface SurfaceReadSpec {
+  /** 条目选择器；缺省为 body（只读取一份） */
+  selector?: string
+  /** 最多返回多少条，默认 20，上限 100 */
+  limit?: number
+  /** 先等该节点出现再读取，最多 3s */
+  waitFor?: string
+  /** 字段名 → 取值方式；attr 仅允许 href/src/title/alt/datetime/data-* */
+  fields: Record<string, { selector?: string; attr?: string }>
+}
+
+/** 读取结果的一条记录 */
+export type SurfaceReadItem = Record<string, string | null>
+
 /** 方法名 → 参数 / 返回值。新增桥方法时先改这里，再改 Kotlin 侧。 */
 export interface BridgeMethods {
   'app.info': { params: undefined; result: AppInfoDto }
@@ -1502,8 +1533,43 @@ export interface BridgeMethods {
   }
   /** 宿主级入口：进入插件的全屏 Surface（由宿主处理，不回传插件） */
   'surface.enter': {
-    params: { pluginId: string; instanceId?: string }
+    params: {
+      pluginId: string
+      instanceId?: string
+      /** 站内位置；宿主只登记，真正拼地址在 plugin.web.page */
+      route?: string
+    }
     result: SurfaceEnterResultDto
+  }
+  /**
+   * 在独立原生容器中打开第三方站点（阶段 1，仅 Android 壳实现）。
+   *
+   * 地址来自 `plugin.web.page` 的解析结果，宿主会再按插件 manifest 的
+   * `httpAllowlist` 复核一遍；桌面端与浏览器返回「未知桥方法」，调用方回退 iframe。
+   */
+  'surface.container.open': {
+    params: { pluginId: string; instanceId?: string; url: string; resolutionId?: string }
+    result: { accepted: boolean }
+  }
+  /** 宿主主动关闭独立站点容器（折叠/关闭）；没有容器时幂等 */
+  'surface.container.close': {
+    params: undefined
+    result: { finished: boolean }
+  }
+  /** 折叠：收起前台页、保留会话（桌面端最小化窗口，恢复时复用） */
+  'surface.container.minimize': {
+    params: undefined
+    result: { minimized: boolean }
+  }
+  /**
+   * 宿主读取当前站点页面的结构化信息（阶段 4）。
+   *
+   * 只接受声明式规格：选择器 + 字段映射，脚本由宿主生成；只读、按分钟限流、
+   * 结果限 64 KB。无容器或限流时返回 READ_UNAVAILABLE。
+   */
+  'surface.read': {
+    params: { spec: SurfaceReadSpec }
+    result: { ok: boolean; data?: SurfaceReadItem[]; error?: string }
   }
   /** 沉浸页地址配置（宿主统一）：读写用户填写的局域网地址与测速开关 */
   'surface.config.get': {
@@ -1535,8 +1601,19 @@ export interface BridgeMethods {
   }
   /** 插件网页入口（M7）；没有入口时 available=false，前端回落节点协议 */
   'plugin.web.page': {
-    params: { pluginId: string; instanceId?: string; purpose?: 'view' | 'surface' }
+    params: {
+      pluginId: string
+      instanceId?: string
+      purpose?: 'view' | 'surface'
+      /** 站内位置（卡片的 launchRoute）；为空表示首页，旧宿主忽略此字段 */
+      route?: string
+    }
     result: PluginWebPageDto
+  }
+  /** 插件运行期配置（M7）：宿主带 1500ms 超时调用 `webConfig(instanceId)` */
+  'plugin.web.config': {
+    params: { pluginId: string; instanceId?: string }
+    result: PluginWebConfigDto
   }
   /**
    * 激活一次 surface 解析对应的皮肤注入（M3）。
