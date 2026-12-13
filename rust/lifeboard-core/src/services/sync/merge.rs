@@ -50,6 +50,24 @@ pub fn merge_snapshots(
     Ok((merged, stats))
 }
 
+/// 本机基线不是所有设备的共同祖先。内容不同但早于基线的组可能来自离线旧设备。
+/// 同版本仍按单端编辑处理，避免无内容变化的重查掩盖修改。无版本的旧明细沿用原规则。
+pub(super) fn prefer_incoming_group(
+    base: Option<(i64, &str)>,
+    current: (i64, &str),
+    incoming: (i64, &str),
+) -> bool {
+    if let Some((at, original)) = base {
+        if current.1 == original && incoming.1 != original {
+            return incoming.0 == 0 || incoming.0 >= at;
+        }
+        if incoming.1 == original && current.1 != original {
+            return current.0 > 0 && current.0 < at;
+        }
+    }
+    incoming > current
+}
+
 fn merge_into(out: &mut SyncSnapshot, base: &SyncSnapshot, remote: &SyncSnapshot, stats: &mut MergeStats) {
     out.tables.task = merge_rows(
         &out.tables.task,

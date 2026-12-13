@@ -1040,8 +1040,16 @@ async function pushBatch(push, startSeq, options = {}) {
       outcome.hasGap = true;
       logLine(state, "w", "\u6570\u636E\u96C6\u51FA\u73B0\u7F3A\u53E3\uFF08\u90E8\u5206\u8BB0\u5F55\u5DF2\u88AB\u6DD8\u6C70\uFF09\uFF0C\u5DF2\u4ECE\u6700\u65E9\u53EF\u7528\u8BB0\u5F55\u7EE7\u7EED");
       if (!push.dryRun) await reconcile(push.client, state);
-      afterSeq = Math.max(0, (page.earliestSeq ?? 1) - 1);
-      continue;
+      if (page.earliestSeq == null && page.records.length === 0 && !page.hasMore) {
+        afterSeq = Math.max(afterSeq, page.lastSeq);
+        state.consumedSeq = afterSeq;
+        outcome.done = true;
+        break;
+      }
+      if (page.earliestSeq != null) {
+        afterSeq = Math.max(afterSeq, page.earliestSeq - 1);
+        state.consumedSeq = afterSeq;
+      }
     }
     for (const record of page.records) {
       if (outcome.pushed >= maxPush || Date.now() - started >= budgetMs) break pagesLoop;
@@ -1322,6 +1330,11 @@ function validateDraft(bill, draft, mode) {
 async function applyRepair(client, defaults, state, draft) {
   const item = findPending(state, draft.billId);
   if (!item) return { ok: false, reason: "\u8BE5\u8D26\u5355\u5DF2\u4E0D\u5728\u5F85\u4FEE\u590D\u5217\u8868" };
+  if (state.bills[String(draft.billId)]) {
+    state.pending = state.pending.filter((row) => row.bill.billId !== draft.billId);
+    saveState(state);
+    return { ok: true, skipped: true, reason: "\u76EE\u6807\u7AEF\u5DF2\u5B58\u5728\u8BE5\u8D26\u5355" };
+  }
   const invalid = validateDraft(item.bill, draft, "repair");
   if (invalid) return { ok: false, reason: invalid };
   const push = await buildPushContext(client, defaults, state, false);
@@ -1380,6 +1393,10 @@ async function applyModify(client, defaults, state, draft) {
 function restoreSkipped(state, billId) {
   const removed = removeSkipped(state, billId);
   if (!removed) return { ok: false, reason: "\u8BE5\u8D26\u5355\u5DF2\u4E0D\u5728\u5DF2\u8DF3\u8FC7\u5217\u8868" };
+  if (state.bills[String(billId)]) {
+    saveState(state);
+    return { ok: false, reason: "\u76EE\u6807\u7AEF\u5DF2\u5B58\u5728\u8BE5\u8D26\u5355\uFF0C\u65E0\u9700\u91CD\u63A8" };
+  }
   if (findPending(state, billId)) {
     saveState(state);
     return { ok: true };

@@ -276,6 +276,7 @@ pub fn dispatch_surface_container(
                 app,
                 &url,
                 &plugin_id,
+                text("instanceId").as_deref().unwrap_or_default(),
                 text("resolutionId").as_deref(),
                 text("title").as_deref(),
             )

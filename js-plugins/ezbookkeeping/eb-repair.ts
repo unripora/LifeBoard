@@ -93,6 +93,12 @@ export async function applyRepair(
 ): Promise<RepairOutcome> {
     const item = findPending(state, draft.billId);
     if (!item) return { ok: false, reason: '该账单已不在待修复列表' };
+    // 目标端核对可能先于待修复列表落盘，已映射的账单不能再次新增。
+    if (state.bills[String(draft.billId)]) {
+        state.pending = state.pending.filter((row) => row.bill.billId !== draft.billId);
+        saveState(state);
+        return { ok: true, skipped: true, reason: '目标端已存在该账单' };
+    }
 
     const invalid = validateDraft(item.bill, draft, 'repair');
     if (invalid) return { ok: false, reason: invalid };
@@ -174,6 +180,10 @@ export async function applyModify(
 export function restoreSkipped(state: SyncState, billId: number): { ok: boolean; reason?: string; bill?: BillDataV1 } {
     const removed = removeSkipped(state, billId);
     if (!removed) return { ok: false, reason: '该账单已不在已跳过列表' };
+    if (state.bills[String(billId)]) {
+        saveState(state);
+        return { ok: false, reason: '目标端已存在该账单，无需重推' };
+    }
     if (findPending(state, billId)) {
         saveState(state);
         return { ok: true };

@@ -113,8 +113,18 @@ export async function pushBatch(
             outcome.hasGap = true;
             logLine(state, 'w', '数据集出现缺口（部分记录已被淘汰），已从最早可用记录继续');
             if (!push.dryRun) await reconcile(push.client, state);
-            afterSeq = Math.max(0, (page.earliestSeq ?? 1) - 1);
-            continue;
+            // 清空会保留 lastSeq，但没有 earliestSeq。只确认已经消失的区间，
+            // 不能回退到 0，也不能跨过仍可消费的第一笔。
+            if (page.earliestSeq == null && page.records.length === 0 && !page.hasMore) {
+                afterSeq = Math.max(afterSeq, page.lastSeq);
+                state.consumedSeq = afterSeq;
+                outcome.done = true;
+                break;
+            }
+            if (page.earliestSeq != null) {
+                afterSeq = Math.max(afterSeq, page.earliestSeq - 1);
+                state.consumedSeq = afterSeq;
+            }
         }
 
         for (const record of page.records) {

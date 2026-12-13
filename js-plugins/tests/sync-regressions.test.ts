@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { buildPushContext, pushBatch, runSync, runSyncTaskStep } from '../ezbookkeeping/eb-sync.js';
 import { findLatestBill } from '../ezbookkeeping/eb-dataset.js';
 import { loadState, saveState } from '../ezbookkeeping/eb-state.js';
+import { applyRepair, restoreSkipped } from '../ezbookkeeping/eb-repair.js';
 
 const defaults = { account: '现金', expenseCategory: '餐饮', incomeCategory: '' };
 const config = { baseUrl: 'https://example.test', token: '测试令牌', timezone: 'Asia/Shanghai' };
@@ -134,6 +135,48 @@ test('崩溃恢复后已存在映射的 pending 不再重复新增交易', async
     await runSync(config, defaults, false);
     assert.equal(f.posted.length, 0);
     assert.equal(loadState().pending.length, 0);
+});
+
+test('清空后的缺口只核对一次，重新发布的第一笔仍可读取', async () => {
+    const f = fixture(1);
+    const state = loadState();
+    state.consumedSeq = 3;
+    let cleared = true;
+    let reconciles = 0;
+    f.client.recentTransactions = async () => { reconciles++; return { items: [], hasMore: false }; };
+    ctx.dataset.query = ({ afterSeq }) => ({
+        records: cleared || afterSeq >= 8 ? [] : [{ ...f.records[0], seq: 8 }],
+        hasMore: false, hasGap: afterSeq < 7, earliestSeq: cleared ? null : 8,
+        lastSeq: cleared ? 7 : 8, nextSeq: cleared ? afterSeq : 8, updatedAt: 0,
+    });
+    const push = await buildPushContext(f.client as any, defaults, state, false);
+    const result = await pushBatch(push, state.consumedSeq);
+    assert.equal(result.hasGap, true);
+    assert.equal(result.cursor, 7);
+    assert.equal(loadState().consumedSeq, 7);
+    await pushBatch(push, state.consumedSeq);
+    cleared = false;
+    await pushBatch(push, state.consumedSeq);
+    assert.equal(reconciles, 1);
+    assert.equal(f.posted.length, 1);
+    assert.equal(state.consumedSeq, 8);
+});
+
+test('已核对的账单即使还在待修复和已跳过中，也不能被手动重推', async () => {
+    const f = fixture(1);
+    const state = loadState();
+    state.bills['1'] = { revision: 'rev-1', transactionId: 'existing', timeSec: 1_800_000_000 };
+    state.pending.push({ seq: 1, revision: 'rev-1', bill: f.records[0].data as any,
+        reason: '崩溃前遗留', attempts: 1 });
+    const result = await applyRepair(f.client as any, defaults, state, { billId: 1, sourceAccountId: 'account' });
+    assert.equal(f.posted.length, 0);
+    assert.equal(result.skipped, true);
+    assert.equal(loadState().pending.length, 0);
+    assert.equal(loadState().bills['1'].transactionId, 'existing');
+    state.skipped.push({ billId: 1, kind: 'manual-ignore', reason: '旧状态', at: 1 });
+    assert.equal(restoreSkipped(state, 1).ok, false);
+    assert.equal(loadState().pending.length, 0);
+    assert.equal(loadState().skipped.length, 0);
 });
 
 test('完整扫描可找到第一万条之后的账单，避免误报上游删除', () => {

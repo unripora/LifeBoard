@@ -206,7 +206,7 @@
 | 搬运内容 | 仅该站点 Cookie；**不动** localStorage / IndexedDB / 页面变量；同步的是「插件自己打开沉浸页」那一刻的登录态，不是宿主账号 |
 | 附带效果 | 同步成功后同时刷新该 origin 的 `originSessions`（沿用已缓存的 UA），随后的 `ctx.http` 请求直接带登录态 |
 | 未登录 | `{ loggedIn: false, cookieNames: [], reason: '沉浸页尚无该站点的登录 Cookie' }`，不是异常；卡片据此引导用户去登录 |
-| 平台支持 | Android 沉浸式窗口已接入；**桌面端无 WebView**，`provider` 为空时声明该能力的插件在加载期被拒载 |
+| 平台支持 | Android 与桌面均已接入：桌面通过 WebView2 `GetCookies` 把沉浸页 Cookie 注入插件的 HTTP 会话；两端的 `provider` 都为空时才会在加载期拒载 |
 
 **旧宿主会怎样**：`ctx.auth.ensureSession` 不存在，能力协商把声明的插件判为不满足；
 插件应在 `try/catch` 中继续尝试请求，不要把「同步失败」等同于「未登录」。
@@ -225,7 +225,7 @@
 | 大小/超时 | 响应 ≤512 KB、15 秒超时；超限回 `ok:false` 而不是截断 |
 | 容器复用 | 优先复用当前打开且属于本插件的沉浸页；没有时静默拉起一次性页面，取完即关 |
 | 结果通道 | 页面经 `__lbJsonFetchHost.report(token, payload)` 回传（`evaluateJavascript` 拿不到异步结果） |
-| 平台支持 | Android 已接入；桌面无沉浸页容器，`provider` 为空时声明该能力的插件在加载期被拒载 |
+| 平台支持 | Android 与桌面（WebView2 沉浸通道）均已接入；两端都没有容器时才在加载期拒载 |
 
 **与 `ctx.surface.read` 的区别**：`read` 是「把 DOM 解析成结构化数据」，`json` 是
 「拿页面登录态直接请求站点 JSON 接口」。两者共用容器与限流配额，互不替代。
@@ -331,6 +331,22 @@
 
 **旧宿主会怎样**：不识别 `datasets` / `consumes`，也会拒绝声明了 `requires: ["ctx.dataset"]`
 的插件。若插件依赖数据集能力，请在 manifest 的 `requires` 中声明，并提示用户升级 App。
+
+### v5 同代增补 — 能力协商单一源与桌面拒载
+
+对插件作者是**行为修正**，不递增 `apiVersion`：声明了宿主没有的能力，现在统一在加载期拒载
+并给出可读原因，不再放行到运行期以 `undefined is not a function` 失败。
+
+| 变化 | 说明 |
+|---|---|
+| 能力名单单一源 | 能力名与判定逻辑收敛到 core `plugins/capabilities.rs`；Kotlin `HostCapabilities` 与之逐项对齐，由 core 测试锁死漂移 |
+| 桌面加载器补齐校验 | 此前桌面完全不校验 `requires`；现在扫描期即比对，未满足直接进「异常」列表 |
+| `contract.surfaceSkin.v1` 可声明 | 皮肤两端均已实现（Android `addDocumentStartJavaScript`、桌面 WebView2 `AddScriptToExecuteOnDocumentCreated`），此前漏列导致按指南声明反而被拒载，现已在双端能力清单中 |
+| 桌面已支持 `ctx.auth.ensureSession` / `ctx.surface.json` | 桌面通过 WebView2 沉浸通道接入；仅 `ctx.surface.read` 桌面仍未接入（声明会被拒载） |
+| `ctx.task` 仍不可声明 | 已实现但真机取消/进度未验收，不在能力清单中 |
+
+**旧宿主会怎样**：不认识 `contract.surfaceSkin.v1` 等新能力名，声明了会被拒载——这正是
+声明它的目的：让旧宿主明确拒载，而不是静默不注入皮肤。
 
 ### v4 — 详情页改为可组合节点树 + `ctx.report`
 

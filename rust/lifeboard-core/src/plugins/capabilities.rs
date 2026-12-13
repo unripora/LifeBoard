@@ -59,11 +59,15 @@ pub const CTX_SURFACE_JSON: &str = "ctx.surface.json";
 /// 宿主驱动的后台任务（`ctx.task.run` + 插件导出 `taskStep`）
 pub const CTX_TASK: &str = "ctx.task";
 
+/// 沉浸页皮肤（`surface/skin.js` + `surface/skin.css`，document-start 注入）
+pub const CONTRACT_SURFACE_SKIN: &str = "contract.surfaceSkin.v1";
+
 /// 能力名全集。Kotlin `HostCapabilities` 的常量必须与此逐项一致。
-pub const ALL_CAPABILITY_NAMES: [&str; 13] = [
+pub const ALL_CAPABILITY_NAMES: [&str; 14] = [
     CONTRACT_ERROR_CODE,
     CONTRACT_LOGIN_INTENT,
     CONTRACT_SURFACE_PAGE_V1,
+    CONTRACT_SURFACE_SKIN,
     CTX_FILES_WRITE,
     CTX_CREDENTIALS,
     CTX_NOTIFY,
@@ -81,10 +85,11 @@ pub const ALL_CAPABILITY_NAMES: [&str; 13] = [
 /// 与 Android 的差异只有 [CTX_SURFACE_READ]：桌面容器尚未接入沉浸页
 /// 读取通道，调用会如实报错，因此不能对插件放行。
 /// [CTX_TASK] 未列入——真机取消/进度验收完成前不作为可依赖能力。
-pub const DESKTOP_SUPPORTED: [&str; 11] = [
+pub const DESKTOP_SUPPORTED: [&str; 12] = [
     CONTRACT_ERROR_CODE,
     CONTRACT_LOGIN_INTENT,
     CONTRACT_SURFACE_PAGE_V1,
+    CONTRACT_SURFACE_SKIN,
     CTX_FILES_WRITE,
     CTX_CREDENTIALS,
     CTX_NOTIFY,
@@ -136,8 +141,7 @@ mod tests {
             diff,
             vec![CTX_SURFACE_READ, CTX_TASK],
             "桌面与全集的差异应只有 surface.read（未接入）与 task（未验收）"
-        );
-    }
+        );    }
 
     #[test]
     fn unmet_keeps_order_and_dedups() {

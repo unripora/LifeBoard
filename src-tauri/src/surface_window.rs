@@ -16,18 +16,68 @@ const BORDER_TOP: i32 = 2;
 /// 投递，因此可以带点号（不经 Tauri `listen` 的事件名限制）。
 const EVENT_CLOSED: &str = "surface.container.closed";
 const EVENT_MINIMIZED: &str = "surface.container.minimized";
+/// 控制条在宿主 WebView 中，独立窗口必须为它留出空间（逻辑像素）。
+const CONTROLS_HEIGHT: f64 = 52.0;
 
-/// 窗口当前服务的插件 id：最小化时不销毁窗口，靠它回发「已最小化」事件。
-static OWNER: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+#[derive(Debug, PartialEq, Eq)]
+struct Target {
+    plugin: String,
+    instance: String,
+    entry: tauri::Url,
+}
 
-fn set_owner(plugin_id: &str) {
-    if let Ok(mut owner) = OWNER.lock() {
-        *owner = Some(plugin_id.to_string());
+/// 复用时更新目标，重建时换代。旧窗口销毁不能关闭新窗口，重复最小化只通知一次。
+#[derive(Default)]
+struct WindowState {
+    generation: u64,
+    target: Option<Target>,
+    minimized: bool,
+}
+
+impl WindowState {
+    fn opened(&mut self, target: Target, created: bool) -> u64 {
+        if created {
+            self.generation += 1;
+        }
+        self.target = Some(target);
+        self.minimized = false;
+        self.generation
+    }
+
+    fn event(&mut self, generation: u64, minimized: bool) -> Option<Value> {
+        if generation != self.generation || (minimized && self.minimized) {
+            return None;
+        }
+        let target = self.target.as_ref()?;
+        let message = json!({
+            "event": if minimized { EVENT_MINIMIZED } else { EVENT_CLOSED },
+            "payload": { "pluginId": target.plugin, "minimized": minimized },
+        });
+        self.minimized = minimized;
+        if !minimized {
+            self.target = None;
+        }
+        Some(message)
     }
 }
 
-fn owner() -> Option<String> {
-    OWNER.lock().ok().and_then(|owner| owner.clone())
+static WINDOW: std::sync::LazyLock<std::sync::Mutex<WindowState>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn state() -> std::sync::MutexGuard<'static, WindowState> {
+    WINDOW.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+fn notify(app: &AppHandle, generation: u64, minimized: bool) {
+    let message = state().event(generation, minimized);
+    if let Some(message) = message {
+        if !minimized {
+            crate::plugins::skin::drop_window(SURFACE_LABEL);
+        }
+        if let Err(error) = app.emit_to(MAIN_LABEL, crate::commands::BRIDGE_EVENT, message) {
+            crate::log_error(&format!("沉浸窗口事件发送失败：{error}"));
+        }
+    }
 }
 
 /// WebView2 启动参数：代理部分严格对齐设置页的三档（`proxy_mode`）。
@@ -195,7 +245,8 @@ pub fn sync_to_main(app: &AppHandle) {
     let logical_w = f64::from(size.width) / scale;
     let logical_h = f64::from(size.height) / scale;
     if logical_w < MIN_WIDTH || logical_h < MIN_HEIGHT {
-        let _ = app.emit(
+        emit_bridge_event(
+            app,
             EVENT_MINIMIZED,
             json!({ "pluginId": owner().unwrap_or_default(), "minimized": true }),
         );
@@ -264,7 +315,8 @@ fn open_new(
         tauri::WindowEvent::Destroyed => {
             // 用户点窗口关闭：会话表里的 surface 注册已随窗口一起消失，直接丢弃记录
             crate::plugins::skin::drop_window(SURFACE_LABEL);
-            let _ = handle.emit(
+            emit_bridge_event(
+                &handle,
                 EVENT_CLOSED,
                 json!({ "pluginId": owner, "minimized": false }),
             );
@@ -274,7 +326,8 @@ fn open_new(
         tauri::WindowEvent::Resized(_) => {
             if let Some(window) = handle.get_webview_window(SURFACE_LABEL) {
                 if window.is_minimized().unwrap_or(false) {
-                    let _ = handle.emit(
+                    emit_bridge_event(
+                        &handle,
                         EVENT_MINIMIZED,
                         json!({ "pluginId": owner_resized, "minimized": true }),
                     );

@@ -68,16 +68,11 @@ pub(super) fn merge(out: &mut SyncTables, base: &SyncTables, remote: &SyncTables
                 stats.conflict_items.push(format!("plugin_dataset:{}", json!(key)));
             }
         }
-        let take_incoming = if current_content == incoming_content {
-            version(&incoming) > version(current)
-        } else if ancestor.as_ref() == Some(&current_content) {
-            true
-        } else if ancestor.as_ref() == Some(&incoming_content) {
-            false
-        } else {
-            (version(&incoming), &incoming_content) > (version(current), &current_content)
-        };
-        if take_incoming {
+        if super::merge::prefer_incoming_group(
+            base.get(&key).zip(ancestor.as_deref()).map(|(group, data)| (version(group), data)),
+            (version(current), &current_content),
+            (version(&incoming), &incoming_content),
+        ) {
             merged.insert(key, incoming);
         }
     }

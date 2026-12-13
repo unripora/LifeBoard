@@ -69,10 +69,6 @@ function writeCache(tab: Tab, topics: TopicSummary[]): void {
     }
 }
 
-function currentTab(): Tab {
-    return ctx.storage.get(TAB_KEY) === 'top' ? 'top' : 'latest';
-}
-
 /**
  * 拉一次列表并落缓存。
  *
@@ -163,7 +159,8 @@ export function detailUi(): UiNode {
 /** 动作入口：切 tab、刷新、资料卡；话题点击由 `launchRoute` 交给宿主，不进这里 */
 export async function onAction(actionId: string, value?: string): Promise<ActionResult> {
     if (actionId === ACTION_REFRESH) {
-        await loadTopics(currentTab());
+        // 卡片内的 tabs 由宿主就地切换，不会自动发 tab 动作。两栏分别保留失败前的缓存。
+        await Promise.all([loadTopics('latest'), loadTopics('top')]);
         // 资料卡与话题卡共用这个刷新：用户点一次就该看到两边的变化
         await loadMe();
         return { type: 'refreshUi', root: buildRoot() };

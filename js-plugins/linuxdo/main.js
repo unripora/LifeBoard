@@ -541,9 +541,6 @@ function writeCache(tab, topics) {
     ctx.log.w("LinuxDo", `\u8BDD\u9898\u7F13\u5B58\u5199\u5165\u5931\u8D25\uFF1A${messageOf(error)}`);
   }
 }
-function currentTab() {
-  return ctx.storage.get(TAB_KEY) === "top" ? "top" : "latest";
-}
 async function loadTopics(tab) {
   try {
     const res = await ctx.http.get(listUrl(tab));
@@ -618,7 +615,7 @@ function detailUi() {
 }
 async function onAction(actionId, value) {
   if (actionId === ACTION_REFRESH) {
-    await loadTopics(currentTab());
+    await Promise.all([loadTopics("latest"), loadTopics("top")]);
     await loadMe();
     return { type: "refreshUi", root: buildRoot() };
   }

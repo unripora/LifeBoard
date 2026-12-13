@@ -651,7 +651,8 @@ export interface SurfaceReadSpec {
  * ## 使用前提
  *
  * 1. manifest `requires` 必须声明 `ctx.auth.ensureSession`，否则调用直接抛错；
- * 2. 当前端必须支持 WebView（桌面端不成立，声明该能力的包会被拒载）。
+ * 2. 当前端必须注入 `WebCookieProvider`。Android 与桌面（WebView2 沉浸通道）均已支持；
+ *    都没有通道的旧宿主会在加载期拒载。
  *
  * ## 安全边界
  *

@@ -6,7 +6,8 @@
 
 - [ ] Kotlin 契约与 `js-plugins/types/*.d.ts` 逐字段一致
 - [ ] 新增能力已登记在 `JsHostFunctions`（若是 `ctx.*` 函数）
-- [ ] 新增能力已加入 `HostCapabilities.ALL`，且本协议分册已同步
+- [ ] 新增能力已写入 core `plugins/capabilities.rs`（`ALL_CAPABILITY_NAMES`，桌面按接线情况加 `DESKTOP_SUPPORTED`）
+- [ ] 新增能力已加入 Kotlin `HostCapabilities.ALL`，且本协议分册已同步；core 跨端对照测试通过
 - [ ] 破坏性变更递增了 `apiVersion`；非破坏性变更**没有**递增
 
 ## 2. 兼容
@@ -48,5 +49,7 @@
 |---|---|
 | `onUnload` 文件写入 | **不开放**（原型未证明 2 秒内可停）；仅日志 |
 | `runtime.lifecycle` 能力名 | 未列入 `requires`（回收默认关闭） |
+| `ctx.task` 能力名 | 未列入 `requires`（真机取消/进度未验收） |
+| `ctx.surface.read` | 仅 Android 接入；桌面声明会被拒载 |
 | native 内存限额可配置 | 未实现（缺 C++ 工具链） |
 | 真实插件登录恢复 | 仅验证宿主侧意图传递，插件侧待真机 |

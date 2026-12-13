@@ -57,6 +57,42 @@ fn dataset_mirror_boundary_replace与clear双向合并不会复活旧记录() {
 }
 
 #[test]
+fn 连续同步_上轮已替换或清空的数据集不会被旧设备回滚() {
+    let stale = snapshot(&["old"], 100);
+    for latest in [snapshot(&["new"], 200), snapshot(&[], 200)] {
+        let (first, _) = merge_snapshots(&stale, &latest, &[stale.clone()]).unwrap();
+        for (local, remote) in [(&first, &stale), (&stale, &first)] {
+            let (next, _) = merge_snapshots(&first, local, &[remote.clone()]).unwrap();
+            assert_eq!(next.tables.plugin_dataset, latest.tables.plugin_dataset);
+            assert_eq!(next.tables.plugin_dataset_state, latest.tables.plugin_dataset_state);
+        }
+    }
+}
+
+#[test]
+fn 恢复数据集后内容和新发布记录仍在原消费游标之后() {
+    let (path, db) = temp_db("dataset-restore-watermark");
+    apply_snapshot(&db, &snapshot(&["a", "b"], 100)).unwrap();
+    let scopes = SyncScopes::parse("pluginDatasets");
+    replace_snapshot(&db, &snapshot(&["restored"], 50), scopes).unwrap();
+    let seq = || db.with_writer(|conn| {
+        conn.query_row("SELECT seq FROM plugin_dataset", [], |row| row.get::<_, i64>(0))
+            .map_err(|error| error.to_string())
+    }).unwrap();
+    let restored = seq();
+    replace_snapshot(&db, &empty_snapshot("empty"), scopes).unwrap();
+    let settings = ScopeSettings::with_scopes("pluginDatasets");
+    let exported = export_snapshot(&db, "restored", Some(&settings)).unwrap();
+    assert!(exported.tables.plugin_dataset_state.is_empty());
+    apply_snapshot(&db, &snapshot(&["republished"], 200)).unwrap();
+    let republished = seq();
+    drop(db);
+    cleanup(&path);
+    assert!(restored > 2, "恢复的记录不能再次使用旧序号 {restored}");
+    assert!(republished > restored, "恢复空快照后不能从头编号");
+}
+
+#[test]
 fn dataset_mirror_boundary_缺少范围不当删除且旧快照仍可导入() {
     let base = snapshot(&["a", "b"], 100);
     let empty = empty_snapshot("scope-disabled");

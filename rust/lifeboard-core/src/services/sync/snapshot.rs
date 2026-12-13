@@ -165,7 +165,10 @@ pub(super) fn export_with(
         tables.plugin_dataset_state = read_rows_as_values(
             conn,
             "SELECT providerPluginId, providerInstanceId, datasetKey, schemaVersion, updatedAt \
-             FROM plugin_dataset_state",
+             FROM plugin_dataset_state s \
+             WHERE s.updatedAt <> 0 OR EXISTS (SELECT 1 FROM plugin_dataset d \
+               WHERE d.providerPluginId = s.providerPluginId AND d.providerInstanceId = s.providerInstanceId \
+                 AND d.datasetKey = s.datasetKey)",
         )?;
     }
 
@@ -374,7 +377,9 @@ pub fn replace_snapshot(
         if scopes.plugin_datasets {
             tx.execute("DELETE FROM plugin_dataset", [])
                 .map_err(|error| error.to_string())?;
-            tx.execute("DELETE FROM plugin_dataset_state", [])
+            // 消费方的游标独立于备份，恢复内容也必须从本机 lastSeq 之后编号。
+            // 缺组只留本地水位，不能把它导出为主动清空其他设备的指令。
+            tx.execute("UPDATE plugin_dataset_state SET cursor = '', updatedAt = 0", [])
                 .map_err(|error| error.to_string())?;
         }
         let stats = apply_with(&tx, &snapshot).map_err(|error| error.to_string())?;

@@ -54,8 +54,8 @@ object HostCapabilities {
     /**
      * 声明式页面读取（`ctx.surface.read`）。
      *
-     * 只在宿主注入了读取通道的端成立：Android 是独立沉浸容器的 WebView，
-     * 没有接入通道的端（当前桌面 Kotlin 运行时）会在加载期按「能力不满足」拒载，
+     * 只在宿主注入了读取通道的端成立：Android 是独立沉浸容器的 WebView；
+     * 桌面暂未接入读取通道（Rust 加载器按能力不满足拒载），
      * 见 `JsPluginLoader` 的能力协商。
      */
     const val CTX_SURFACE_READ = "ctx.surface.read"
@@ -65,8 +65,8 @@ object HostCapabilities {
      * （`ctx.auth.ensureSession`）。
      *
      * 只在宿主注入了 [com.lifeboard.shared.plugin.session.WebCookieProvider]
-     * 的端成立；没有该能力的端会在加载期按「能力不满足」拒载，而不是
-     * 运行时才报错——插件据此决定是否依赖「我的」数据。
+     * 的端成立（Android 与桌面均已接入）；没有该能力的端会在加载期按
+     * 「能力不满足」拒载，而不是运行时才报错——插件据此决定是否依赖「我的」数据。
      */
     const val CTX_AUTH_ENSURE_SESSION = "ctx.auth.ensureSession"
 
@@ -81,10 +81,20 @@ object HostCapabilities {
      * 约束由宿主强制：只允许 manifest `httpAllowlist` 内的 origin、只允许 GET、
      * 有响应大小/超时/限流上限。
      *
-     * 只在宿主注入了表面通道的端成立（当前 Android）；其它端会在加载期按
-     * 「能力不满足」拒载。
+     * Android 与桌面（WebView2 沉浸通道）均已接入；没有表面通道的端会在加载期
+     * 按「能力不满足」拒载。
      */
     const val CTX_SURFACE_JSON = "ctx.surface.json"
+
+    /**
+     * 沉浸页皮肤（`surface/skin.js` / `surface/skin.css`）。
+     *
+     * 在沉浸页 document-start 注入，按具体 origin 授权。两端均已实现：
+     * Android 用 `addDocumentStartJavaScript`，桌面用 WebView2
+     * `AddScriptToExecuteOnDocumentCreated`。插件在 `requires` 声明它可让
+     * 不支持皮肤的旧宿主拒载，而不是静默不注入。
+     */
+    const val CONTRACT_SURFACE_SKIN = "contract.surfaceSkin.v1"
 
     /**
      * 宿主驱动的后台任务（`ctx.task.run` + 插件导出 `taskStep`）。
@@ -118,6 +128,8 @@ object HostCapabilities {
         CTX_AUTH_ENSURE_SESSION,
         // 同源 GET 取 JSON 也依赖沉浸页通道，由加载器再核一次 provider 是否存在
         CTX_SURFACE_JSON,
+        // 皮肤注入两端均已实现；声明它可让旧宿主拒载而非静默失效
+        CONTRACT_SURFACE_SKIN,
     )
 
     /**

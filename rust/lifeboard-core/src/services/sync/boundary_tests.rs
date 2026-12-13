@@ -116,6 +116,21 @@ fn raw_boundary_查询成功的空组可以删除旧明细且落地不复活() {
     }
 }
 
+#[test]
+fn 连续同步_成功清空明细后不会再次采纳离线旧组() {
+    let mut stale = empty_snapshot("stale");
+    stale.tables.plugin_raw_record = vec![raw(0, 100, "old")];
+    stale.tables.plugin_metric_query = vec![query(300)];
+    let mut cleared = empty_snapshot("local");
+    cleared.tables.plugin_metric_query = vec![query(400)];
+    let (first, _) = merge_snapshots(&stale, &cleared, &[stale.clone()]).unwrap();
+    let (next, _) = merge_snapshots(&first, &first, &[stale.clone()]).unwrap();
+    assert!(next.tables.plugin_raw_record.is_empty());
+    stale.tables.plugin_metric_query = vec![query(500)];
+    let (fresh, _) = merge_snapshots(&first, &first, &[stale]).unwrap();
+    assert_eq!(fresh.tables.plugin_raw_record.len(), 1);
+}
+
 fn insert_job(db: &Db, name: &str, reference: Option<i64>) -> i64 {
     let triggers = match reference {
         Some(id) => json!([{"id":1,"type":"JOB_END","refJobId":id}]),

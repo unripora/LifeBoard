@@ -1,6 +1,8 @@
 # 03 · 宿主 API（`ctx.*`）
 
-> **单一事实源**：`shared/src/jvmMain/.../plugin/js/JsHostFunctions.kt`
+> **能力名单一源**：`rust/lifeboard-core/src/plugins/capabilities.rs`
+> （Kotlin `HostCapabilities` 与之逐项对齐，由 core 测试锁死漂移）
+> **函数清单单一源**：`shared/src/jvmMain/.../plugin/js/JsHostFunctions.kt`
 > 类型声明：`js-plugins/types/ctx.d.ts`（与宿主函数集由测试双向锁定）
 > 用法与示例见 [插件编写指南](../插件编写指南.md)
 
@@ -14,7 +16,8 @@
 | `ctx.backfill` | 1 | 交给宿主逐日回补（任务环进度、可取消） |
 | `ctx.task.*` | 2 | 宿主驱动通用后台任务（声明任务 + 读取状态，插件导出 `taskStep`） |
 | `ctx.surface.read` | 1 | 声明式读取沉浸页 DOM（仅 Android 独立容器；桌面暂未接入） |
-| `ctx.auth.ensureSession` | 1 | 借用本插件沉浸页的登录 Cookie（仅 Android 有 WebView；桌面声明即拒载） |
+| `ctx.surface.json` | 1 | 在沉浸页里同源 GET 取 JSON（双端已接入，绕机器客户端拦截） |
+| `ctx.auth.ensureSession` | 1 | 借用本插件沉浸页的登录 Cookie（Android 与桌面均已接入） |
 | `ctx.log.*` | 4 | 日志 |
 | `ctx.pluginId` | 1 | 当前插件 id |
 | `ctx.http.*` | 17 | HTTP、cookie、会话、自签 CA |
@@ -30,23 +33,35 @@
 
 ## 能力集合（`requires` 可匹配项）
 
-宿主当前**已实现并验证**的能力名：
+宿主当前**已实现并验证**的能力名。名称与判定逻辑只在 core `plugins/capabilities.rs` 定义一份，
+Android 与桌面加载器都按它校验：未满足即在加载期拒载，不会放行到运行期才报 `undefined`。
 
-| 名称 | 含义 |
-|---|---|
-| `contract.errorCode` | 结构化错误码与错误信封 |
-| `contract.loginIntent` | 登录意图（open/submit/restart/abandon） |
-| `ctx.files.write` | 插件私有目录写入 |
-| `ctx.credentials` | 凭据读写 |
-| `ctx.dataset` | 跨插件共享数据集（provider 发布、consumer 授权后按游标读取） |
-| `ctx.surface.read` | 读取本插件打开的沉浸页 DOM（声明式规格，容器在前台时可用） |
-| `ctx.auth.ensureSession` | 把本插件沉浸页里该站点的登录 Cookie 同步到插件自己的 HTTP 会话 |
+| 名称 | 含义 | 端 |
+|---|---|---|
+| `contract.errorCode` | 结构化错误码与错误信封 | 双端 |
+| `contract.loginIntent` | 登录意图（open/submit/restart/abandon） | 双端 |
+| `contract.surfacePage.v1` | 页面查询区分 view/surface，允许运行时 `webPage({budgetMs})` | 双端 |
+| `contract.surfaceSkin.v1` | 沉浸页皮肤（`surface/skin.js`/`.css`，document-start 注入） | 双端 |
+| `ctx.files.write` | 插件私有目录写入 | 双端 |
+| `ctx.credentials` | 凭据读写 | 双端 |
+| `ctx.notify` | 插件主动发本地通知 | 双端 |
+| `ctx.live` | 宿主托管的实时订阅（断线重连/心跳/暂停） | 双端 |
+| `ctx.metricSeries` | 历史指标时间桶聚合查询 | 双端 |
+| `ctx.dataset` | 跨插件共享数据集（provider 发布、consumer 授权后按游标读取） | 双端 |
+| `ctx.surface.read` | 读取本插件打开的沉浸页 DOM（声明式规格） | 仅 Android |
+| `ctx.auth.ensureSession` | 把沉浸页登录 Cookie 同步到插件自己的 HTTP 会话 | 双端 |
+| `ctx.surface.json` | 在沉浸页里同源 GET 取 JSON（绕过 Cloudflare 对机器客户端的拦截） | 双端 |
 
 **不在列表里的能力不要声明**。例如 `runtime.lifecycle` 目前只做到"解析声明"，
-回收默认关闭，因此未列入——声明它会被拒载。
+回收默认关闭，因此未列入——声明它会被拒载。`ctx.task` 已实现但未通过真机取消/进度验收，
+同样不列入。
 
-新增能力时：先在代码里实现并通过测试，再加入 `HostCapabilities.ALL`，
-最后同步本表与 `ctx.d.ts`。**先加表后实现属于违约**。
+桌面与 Android 的差异目前只有 `ctx.surface.read`（桌面容器尚未接入读取通道）；
+`ctx.auth.ensureSession` 与 `ctx.surface.json` 桌面已通过 WebView2 沉浸通道接入，不可再按旧文档判为"桌面不支持"。
+
+新增能力时：先在代码里实现并通过测试，再加入 core `plugins/capabilities.rs` 的
+`ALL_CAPABILITY_NAMES`（桌面再按实际接线情况决定是否加入 `DESKTOP_SUPPORTED`），
+同步 Kotlin `HostCapabilities.ALL`，最后更新本表与 `ctx.d.ts`。**先加表后实现属于违约**。
 
 ## 调用约定
 
@@ -109,8 +124,9 @@
 
 ## 借用沉浸页登录态（`ctx.auth.ensureSession`）
 
-- 前提：manifest `requires` 声明 `ctx.auth.ensureSession`；当前端有 WebView 通道（Android 已接入，
-  桌面端无 `provider`，声明该能力的包在加载期被拒载）。
+- 前提：manifest `requires` 声明 `ctx.auth.ensureSession`；当前端注入 `WebCookieProvider`。
+  Android 与桌面均已接入——桌面通过 WebView2 `GetCookies` 把沉浸页 Cookie 注入插件的
+  HTTP 会话（Rust 侧全局 CookieJar），不再是"桌面声明即拒载"。
 - 调用：`await ctx.auth.ensureSession({ origin? })` → `{ loggedIn, cookieNames, reason? }`。
   `origin` 省略取 `manifest.httpAllowlist` 第一项。
 - 为什么需要：沉浸页登录态在 WebView `CookieManager`，`ctx.http` 用宿主按插件/实例派生的独立
@@ -119,6 +135,17 @@
   搬的是「插件自己打开的沉浸页」那一刻的登录态，不是宿主账号。
 - 成功后同时刷新该 origin 的 `originSessions`（沿用已缓存 UA），后续 `ctx.http` 请求直接带登录态。
 - 未登录返回 `loggedIn: false`（不抛错），插件据此引导用户进沉浸页登录。
+
+## 沉浸页同源取 JSON（`ctx.surface.json`）
+
+- 前提：manifest `requires` 声明 `ctx.surface.json`；页面由本插件以沉浸容器打开且处于前台。
+- 调用：`await ctx.surface.json({ url })` → 站点返回的 JSON（宿主已解析成对象/数组）；失败 reject。
+- 只接受 `httpAllowlist` 内的 origin、只允许 GET，有超时、响应大小与限流上限。
+- 为什么需要：Cloudflare 等防护会把宿主进程直连判成机器客户端（403），而浏览器顶层同源请求
+  带着真实指纹与该站点自己的 `cf_clearance`，能正常返回。
+- Android 与桌面（WebView2 沉浸通道）均已接入；没有表面通道的端在加载期拒载。
+- 与 `ctx.surface.read` 的分工：read 把 DOM 解析成结构化字段，json 直接拿页面登录态请求站点接口；
+  两者都依赖沉浸页通道，但 json 不依赖 DOM 结构，站点改版时更稳。
 
 ## 数据集总线（`ctx.dataset`）
 

@@ -331,7 +331,11 @@ class SiteSurfaceActivity : Activity() {
         }
 
         /** 折叠：收起前台页、保留会话；Android 的会话在容器内，折叠即结束页面 */
-        fun minimizeCurrent(): Boolean = finishCurrent()
+        fun minimizeCurrent(): Boolean {
+            val activity = current?.get() ?: return false
+            activity.minimizeToApp()
+            return true
+        }
     }
 
     private lateinit var webView: WebView
@@ -352,6 +356,7 @@ class SiteSurfaceActivity : Activity() {
 
     /** 皮肤注入与资源读取都异步进行；随 Activity 销毁取消 */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val navigation = SurfaceNavigation()
     private var skinInjector: AndroidSkinInjector? = null
 
     /**
@@ -1031,15 +1036,16 @@ class SiteSurfaceActivity : Activity() {
      * 皮肤失败不影响页面打开（与 iframe 路径的「安全降级」一致）。
      */
     private fun loadWithSkin(url: String) {
-        val resolutionId = intent.getStringExtra(EXTRA_RESOLUTION_ID).orEmpty().trim()
-        if (resolutionId.isEmpty()) {
-            webView.loadUrl(url)
-            return
-        }
-        scope.launch {
-            withContext(Dispatchers.IO) { runCatching { applySkin(resolutionId) } }
-            if (isFinishing || isDestroyed) return@launch
-            webView.loadUrl(url)
+        navigation.navigate(SurfaceTarget(pluginId, instanceId, url)) {
+            val resolutionId = intent.getStringExtra(EXTRA_RESOLUTION_ID).orEmpty().trim()
+            if (resolutionId.isEmpty()) {
+                webView.loadUrl(url)
+                null
+            } else scope.launch {
+                withContext(Dispatchers.IO) { runCatching { applySkin(resolutionId) } }
+                if (isFinishing || isDestroyed) return@launch
+                webView.loadUrl(url)
+            }
         }
     }
 
@@ -1070,11 +1076,10 @@ class SiteSurfaceActivity : Activity() {
      */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        setIntent(intent)
         val url = intent.getStringExtra(EXTRA_URL).orEmpty().trim()
         if (!isLoadableUrl(url)) return
         val nextHost = Uri.parse(url).host?.lowercase()?.trimEnd('.') ?: return
-        if (nextHost == siteHost && ::webView.isInitialized) return
+        setIntent(intent)
         siteHost = nextHost
         pluginId = intent.getStringExtra(EXTRA_PLUGIN_ID).orEmpty()
         instanceId = intent.getStringExtra(EXTRA_INSTANCE_ID).orEmpty()
