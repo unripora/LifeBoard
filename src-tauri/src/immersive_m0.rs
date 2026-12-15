@@ -457,14 +457,15 @@ pub fn open(
         };
     if needs_rebuild {
         if let Some(previous) = previous.as_ref() {
-            let keep_doh = desired.as_ref().is_some_and(|next| {
-                next.uses_doh_proxy
-                    && next.data_dir == previous.data_dir
-                    && next.doh_endpoint == previous.doh_endpoint
-                    && next.upstream_proxy == previous.upstream_proxy
-            });
-            if !keep_doh {
-                crate::surface_network::release_doh_proxy(previous);
+            let keep_proxy = desired
+                .as_ref()
+                .is_some_and(|next| previous.keeps_browser_proxy(next));
+            if !keep_proxy {
+                if let Some(next) = desired.as_ref() {
+                    crate::surface_network::release_replaced_proxy(previous, next);
+                } else {
+                    crate::surface_network::release_browser_proxy(previous);
+                }
             }
         }
         if let Some(old) = app.get_webview(SURFACE_LABEL) {
@@ -509,12 +510,20 @@ pub fn minimize(app: &AppHandle) -> serde_json::Value {
     serde_json::json!({ "minimized": true })
 }
 
-/// 关闭：隐藏并回发关闭事件；视图保留，下次打开直接复用。
+/// 关闭：隐藏并回发关闭事件；同时释放本地代理与浏览器环境，避免端口与上游连接常驻。
+/// 下次打开会按当前方案重建 WebView 与代理。
 pub fn close(app: &AppHandle) -> serde_json::Value {
     if let Some(page) = app.get_webview(SURFACE_LABEL) { let _ = page.hide(); }
     SURFACE_OPEN.store(false, std::sync::atomic::Ordering::Relaxed);
     if let Some(mini) = app.get_window("m0-mini") { let _ = mini.close(); }
     notify(app, false);
+    let previous = BROWSER_SETUP
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .take();
+    if let Some(setup) = previous {
+        crate::surface_network::release_browser_proxy(&setup);
+    }
     crate::log_line("M0 关闭沉浸视图");
     serde_json::json!({ "closed": true })
 }

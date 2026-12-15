@@ -148,7 +148,7 @@ class JsPluginRuntime private constructor(
 
                     rt.setModules(modules)
                     if ("ctx.http.get" in bridges.allFunctionNames) {
-                        rt.evaluate("Object.defineProperty(ctx.http, 'supportsDoh', {value:true}); void 0")
+                        rt.evaluate("Object.defineProperty(ctx.http, 'supportsEch', {value:true}); void 0")
                     }
                     rt.evaluateModule(entry)
 

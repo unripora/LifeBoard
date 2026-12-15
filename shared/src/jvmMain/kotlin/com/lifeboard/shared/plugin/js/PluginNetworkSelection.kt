@@ -8,8 +8,7 @@ class PluginNetworkSelection internal constructor(
     val host: String?,
     val port: Int?,
     val dohUrl: String?,
-    val upstreamHost: String?,
-    val upstreamPort: Int?,
+    val echQueryName: String?,
 )
 
 /**
@@ -20,6 +19,6 @@ fun selectPluginNetworkProfile(raw: String?, pluginId: String): PluginNetworkSel
     val profile = PluginNetworkProfile.select(raw, pluginId) ?: return null
     return PluginNetworkSelection(
         profile.id, profile.revision, profile.mode, profile.host, profile.port, profile.dohUrl,
-        profile.upstreamHost, profile.upstreamPort,
+        profile.echQueryName,
     )
 }

@@ -6,11 +6,13 @@ use std::time::{Duration, Instant};
 use lifeboard_core::platform::SettingsStore;
 use serde_json::{json, Value};
 
-use crate::plugins::http_doh;
+use crate::plugins::ech_net;
 use crate::plugins::http_profile::{select_profile, SelectedProfile};
 use crate::plugins::proxy::{self, ProxyPolicy};
 
 const TIMEOUT: Duration = Duration::from_secs(8);
+/// 诊断只读响应头与状态码，响应体最多读这么多字节。
+const MAX_DIAG_BODY_BYTES: usize = 64 * 1024;
 
 pub(crate) fn diagnose(
     settings: Arc<dyn SettingsStore>,
@@ -57,11 +59,17 @@ fn diagnose_dns(
         return Ok(error_result("dns", 0, "invalid", profile.as_ref()));
     }
     let started = Instant::now();
-    let count = if profile.as_ref().is_some_and(|item| item.mode == "cloudflare") {
-        let endpoint = profile.as_ref().and_then(|item| item.doh_url.as_deref());
-        match http_doh::resolve_with_endpoint(&host, TIMEOUT, endpoint) {
-            Ok((addresses, _)) => Ok(addresses.len()),
-            Err(error) => Err(classify_text(&error)),
+    let count = if profile.as_ref().is_some_and(|item| item.mode == "ech") {
+        match profile.as_ref().and_then(|item| item.doh_url.as_deref()) {
+            Some(endpoint) => match ech_net::resolve_host(
+                endpoint,
+                &host,
+                profile.as_ref().and_then(|item| item.ech_query_name.as_deref()),
+            ) {
+                Ok(count) => Ok(count),
+                Err(error) => Err(classify_text(&error)),
+            },
+            None => Err("invalid"),
         }
     } else {
         match (host.as_str(), 0u16).to_socket_addrs() {
@@ -109,36 +117,56 @@ fn diagnose_http(
         }
         _ => return Ok(error_result("http", 0, "invalid", profile.as_ref())),
     };
+    if profile.as_ref().is_some_and(|item| item.mode == "ech") {
+        if url.scheme() != "https" || url.domain().is_none() {
+            return Ok(error_result("http", 0, "invalid", profile.as_ref()));
+        }
+        let started = Instant::now();
+        let result = match profile.as_ref().and_then(|item| item.doh_url.as_deref()) {
+            Some(endpoint) => {
+                let headers = std::collections::BTreeMap::from([(
+                    "accept".to_string(),
+                    "*/*".to_string(),
+                )]);
+                match ech_net::send(ech_net::EchRequest {
+                    method: "GET",
+                    url: &url,
+                    headers: &headers,
+                    body: None,
+                    doh_endpoint: endpoint,
+                    host: url.host_str().unwrap_or(""),
+                    ech_query_name: profile
+                        .as_ref()
+                        .and_then(|item| item.ech_query_name.as_deref()),
+                    timeout: TIMEOUT,
+                    follow: false,
+                    max_bytes: MAX_DIAG_BODY_BYTES,
+                }) {
+                    Ok(response) => Ok(response.status),
+                    Err(error) => Err(error.kind),
+                }
+            }
+            None => Err("invalid"),
+        };
+        let elapsed = started.elapsed().as_millis() as u64;
+        return Ok(match result {
+            Ok(status) => {
+                let mut value = json!({
+                    "ok": true,
+                    "kind": "http",
+                    "durationMs": elapsed,
+                    "status": status,
+                });
+                annotate(&mut value, profile.as_ref());
+                value
+            }
+            Err(kind) => error_result("http", elapsed, kind, profile.as_ref()),
+        });
+    }
     let mut builder = reqwest::blocking::Client::builder()
         .timeout(TIMEOUT)
         .redirect(reqwest::redirect::Policy::none());
     match profile.as_ref().map(|item| item.mode.as_str()) {
-        Some("cloudflare") => {
-            let upstream = profile.as_ref().and_then(|item| {
-                Some((item.upstream_host.as_deref()?, item.upstream_port?))
-            });
-            if let Some((host, port)) = upstream {
-                // 与插件 HTTP 路由一致：配置了上游代理时由代理建立目标连接。
-                builder = builder.proxy(
-                    reqwest::Proxy::all(format!("http://{host}:{port}"))
-                        .map_err(|error| error.to_string())?,
-                );
-            } else {
-                if url.scheme() != "https" || url.domain().is_none() {
-                    return Ok(error_result("http", 0, "invalid", profile.as_ref()));
-                }
-                let host = url.host_str().unwrap_or("");
-                let endpoint = profile.as_ref().and_then(|item| item.doh_url.as_deref());
-                match http_doh::resolve_with_endpoint(host, TIMEOUT, endpoint) {
-                    Ok((addresses, _)) => {
-                        builder = builder.no_proxy().resolve_to_addrs(host, &addresses);
-                    }
-                    Err(error) => {
-                        return Ok(error_result("http", 0, classify_text(&error), profile.as_ref()));
-                    }
-                }
-            }
-        }
         Some("direct") => builder = builder.no_proxy(),
         Some("manual") => {
             let host = profile.as_ref().and_then(|item| item.host.as_deref()).unwrap_or("");

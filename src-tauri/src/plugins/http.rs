@@ -158,27 +158,11 @@ impl ReqwestHost {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .clone();
-        // 单次解析不复用普通连接池，地址随该次请求释放。
-        if let super::http_doh::Mode::Cloudflare(host) = mode {
-            let (addresses, remaining) = super::http_doh::resolve_with_endpoint(
-                host, std::time::Duration::from_millis(timeout), route.doh_endpoint(),
-            ).inspect_err(|_| self.record_error("dns"))?;
-            let mut builder = reqwest::blocking::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .timeout(remaining)
-                .resolve_to_addrs(host, &addresses);
-            if let Some(der) = ca {
-                let cert = reqwest::Certificate::from_der(&der).map_err(|_| "已授权的 CA 证书无效")?;
-                builder = builder.add_root_certificate(cert);
-            }
-            return builder.build().map_err(|_| "DoH 目标客户端创建失败".into());
-        }
         let follow = follow && matches!(mode, super::http_doh::Mode::Normal);
         let mode_key = match mode {
             super::http_doh::Mode::Normal => "normal",
             super::http_doh::Mode::Proxy => "doh-proxy",
-            super::http_doh::Mode::Cloudflare(_) => unreachable!("DoH 直连已单独创建客户端"),
+            super::http_doh::Mode::Ech(_) => unreachable!("ECH 由 ech_net 独立发送"),
         };
         let key = format!(
             "{}|{}|{}|{}|{}",
@@ -273,7 +257,7 @@ impl ReqwestHost {
 }
 
 impl AsyncHost for ReqwestHost {
-    fn supports_doh(&self) -> bool { true }
+    fn supports_ech(&self) -> bool { true }
 
     fn start(
         &self,
@@ -659,6 +643,20 @@ impl ReqwestHost {
             &parsed,
             &self.doh_allowlist,
         )?;
+        if let super::http_doh::Mode::Ech(host) = &mode {
+            return self.request_ech(
+                host,
+                &method,
+                &parsed,
+                &headers,
+                body,
+                timeout,
+                follow,
+                &mode,
+                &route,
+                &session_key,
+            );
+        }
         let client = self.client_for(timeout, follow, &route, &mode)?;
 
         let method = reqwest::Method::from_bytes(method.as_bytes())
@@ -684,7 +682,6 @@ impl ReqwestHost {
         match builder.send() {
             Ok(response) => {
                 let status = response.status().as_u16();
-                let ok = response.status().is_success();
                 let mut header_object = serde_json::Map::new();
                 for (key, value) in response.headers() {
                     header_object.insert(
@@ -708,30 +705,7 @@ impl ReqwestHost {
                 });
                 // 按 Content-Length 预判 + 流式读取，超过上限即中止，不先整体读入内存
                 let bytes = super::web::read_body_capped(response, MAX_RESPONSE_BYTES)?;
-                let textual = is_textual_content(&header_object);
-                let body_text = if textual {
-                    String::from_utf8_lossy(&bytes).into_owned()
-                } else {
-                    String::new()
-                };
-                let parsed_json = serde_json::from_str::<Value>(&body_text).unwrap_or(Value::Null);
-                let body_base64 = if textual {
-                    Value::Null
-                } else {
-                    json!(base64::Engine::encode(
-                        &base64::engine::general_purpose::STANDARD,
-                        &bytes
-                    ))
-                };
-                let mut result = json!({
-                    "status": status,
-                    "ok": ok,
-                    "body": body_text,
-                    "bodyBase64": body_base64,
-                    "json": parsed_json,
-                    "headers": header_object,
-                    "setCookie": set_cookie,
-                });
+                let mut result = response_json(status, header_object, set_cookie, &bytes);
                 mode.annotate(&mut result);
                 route.annotate(&mut result);
                 Ok(result.to_string())
@@ -751,6 +725,121 @@ impl ReqwestHost {
             }
         }
     }
+}
+
+impl ReqwestHost {
+    /// ECH 出口：DoH + ECH 与 TLS 指纹由 `fluxdo_net` 负责，这里只做结果整形。
+    ///
+    /// 与普通路径的差异：
+    /// - 不支持 pinnedCa（自签 CA 与本方案的直连 ECH 语义冲突，明确报错不静默降级）；
+    /// - 重定向由 `ech_net` 手工跟随，`set-cookie` 仍按原始 URL 归入会话；
+    /// - 额外回报 `echApplied` / `echAccepted` 与 `httpVersion` 便于诊断。
+    #[allow(clippy::too_many_arguments)]
+    fn request_ech(
+        &self,
+        host: &str,
+        method: &str,
+        parsed: &reqwest::Url,
+        headers: &BTreeMap<String, String>,
+        body: Option<String>,
+        timeout: u64,
+        follow: bool,
+        mode: &super::http_doh::Mode<'_>,
+        route: &Route,
+        session_key: &str,
+    ) -> Result<String, String> {
+        let endpoint = route
+            .doh_endpoint()
+            .ok_or("ECH 网络方案需要配置 DoH 地址")?;
+        if self
+            .pinned_ca
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .is_some()
+        {
+            return Err("ECH 网络方案不支持 pinnedCa 自签证书".to_string());
+        }
+        let response = super::ech_net::send(super::ech_net::EchRequest {
+            method,
+            url: parsed,
+            headers,
+            body: body.as_deref(),
+            doh_endpoint: endpoint,
+            host,
+            ech_query_name: route.ech_query_name(),
+            timeout: std::time::Duration::from_millis(timeout),
+            follow,
+            max_bytes: MAX_RESPONSE_BYTES,
+        })
+        .map_err(|error| {
+            self.record_error(error.kind);
+            error.message
+        })?;
+        if response.truncated {
+            return Err(format!(
+                "响应体超过 {} MiB 上限",
+                MAX_RESPONSE_BYTES / 1024 / 1024
+            ));
+        }
+
+        let mut header_object = serde_json::Map::new();
+        for (key, value) in &response.headers {
+            header_object.insert(key.to_ascii_lowercase(), Value::String(value.clone()));
+        }
+        let set_cookie: Vec<Value> = response
+            .headers
+            .iter()
+            .filter(|(key, _)| key.eq_ignore_ascii_case("set-cookie"))
+            .map(|(_, value)| Value::String(value.clone()))
+            .collect();
+        self.with_session(session_key, |state| {
+            for raw in &set_cookie {
+                if let Some(value) = raw.as_str() {
+                    store_cookie(state, value, parsed);
+                }
+            }
+        });
+        let mut result = response_json(response.status, header_object, set_cookie, &response.body);
+        result["echApplied"] = Value::from(response.ech_applied);
+        result["echAccepted"] = Value::from(response.ech_accepted);
+        result["httpVersion"] = Value::from(response.http_version);
+        mode.annotate(&mut result);
+        route.annotate(&mut result);
+        Ok(result.to_string())
+    }
+}
+
+/// 把一次响应整形成插件可见的 JSON；普通路径与 ECH 路径共用同一形状。
+fn response_json(
+    status: u16,
+    header_object: serde_json::Map<String, Value>,
+    set_cookie: Vec<Value>,
+    bytes: &[u8],
+) -> Value {
+    let textual = is_textual_content(&header_object);
+    let body_text = if textual {
+        String::from_utf8_lossy(bytes).into_owned()
+    } else {
+        String::new()
+    };
+    let parsed_json = serde_json::from_str::<Value>(&body_text).unwrap_or(Value::Null);
+    let body_base64 = if textual {
+        Value::Null
+    } else {
+        json!(base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            bytes
+        ))
+    };
+    json!({
+        "status": status,
+        "ok": (200..300).contains(&status),
+        "body": body_text,
+        "bodyBase64": body_base64,
+        "json": parsed_json,
+        "headers": header_object,
+        "setCookie": set_cookie,
+    })
 }
 
 /// 展开 reqwest 错误的底层原因链（超时、连接重置、DNS 等）。
@@ -994,7 +1083,7 @@ mod tests {
 
         let conflict = host.request(
             "ctx.http.get",
-            &[json!(target), json!({"doh":"cloudflare"})],
+            &[json!(target), json!({"doh":"ech"})],
         );
         assert!(conflict.unwrap_err().contains("冲突"));
         assert_eq!(origin_hits.load(Ordering::SeqCst), 0);

@@ -26,6 +26,7 @@ pub mod capabilities;
 pub mod ctx;
 pub mod dataset;
 pub mod dataset_store;
+pub mod ech;
 pub mod engine;
 pub mod lifecycle;
 pub mod metric;

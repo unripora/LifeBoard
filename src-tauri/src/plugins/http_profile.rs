@@ -8,6 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 const KEY: &str = "pluginNetworkProfiles";
 const HTTP_ENABLED_KEY: &str = "pluginNetworkHttpEnabled";
 const INVALID: &str = "插件网络方案配置无效，请检查网络设置";
+/// 旧 `cloudflare` 方案迁移为 `ech` 时补齐的公共 ECH 入口查询名，保持旧行为不变。
+const MIGRATED_ECH_QUERY_NAME: &str = fluxdo_net::ech_dns_policy::CLOUDFLARE_ECH_QUERY_NAME;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -30,10 +32,8 @@ struct Profile {
     port: Option<u16>,
     #[serde(rename = "dohUrl")]
     doh_url: Option<String>,
-    #[serde(rename = "upstreamHost")]
-    upstream_host: Option<String>,
-    #[serde(rename = "upstreamPort")]
-    upstream_port: Option<u16>,
+    #[serde(rename = "echQueryName")]
+    ech_query_name: Option<String>,
 }
 
 fn valid_doh_url(raw: &str) -> bool {
@@ -69,35 +69,47 @@ fn valid_host(host: &str) -> bool {
             == Some(true)
 }
 
+/// 公共 ECH 入口查询名必须是域名，不能是 IP 或带路径的地址。
+fn valid_ech_query_name(name: &str) -> bool {
+    name.contains('.') && name.parse::<std::net::Ipv4Addr>().is_err() && valid_host(name)
+}
+
+impl Profile {
+    /// 旧配置里的 `cloudflare` 与 `ech` 等价：迁移模式名并补齐公共 ECH 入口，
+    /// 旧 `upstreamHost/upstreamPort` 字段已不再读取（serde 默认丢弃未知字段）。
+    fn migrate(&mut self) {
+        if self.mode == "cloudflare" {
+            self.mode = "ech".to_string();
+            if self.ech_query_name.is_none() {
+                self.ech_query_name = Some(MIGRATED_ECH_QUERY_NAME.to_string());
+            }
+        }
+    }
+}
+
 impl Config {
-    fn select(self, plugin_id: &str) -> Result<Option<Profile>, String> {
+    fn select(mut self, plugin_id: &str) -> Result<Option<Profile>, String> {
         let mut ids = BTreeSet::new();
         let mut names = BTreeSet::new();
-        for p in &self.profiles {
+        for p in &mut self.profiles {
+            p.migrate();
             if p.id.trim().is_empty() || p.name.trim().is_empty() || p.revision == 0
                 || p.revision > i32::MAX as u64 || !names.insert(p.name.trim()) || !ids.insert(&p.id) {
                 return Err(INVALID.into());
             }
             match p.mode.as_str() {
                 "legacy" | "system" | "direct"
-                    if p.doh_url.is_none()
-                        && p.upstream_host.is_none()
-                        && p.upstream_port.is_none() => (),
-                "cloudflare" => {
+                    if p.doh_url.is_none() && p.ech_query_name.is_none() => (),
+                "ech" => {
                     if p.doh_url.as_deref().is_some_and(|url| !valid_doh_url(url)) {
                         return Err(INVALID.into());
                     }
-                    if p.upstream_host.is_some() || p.upstream_port.is_some() {
-                        let host = p.upstream_host.as_deref().ok_or(INVALID)?;
-                        let port = p.upstream_port.ok_or(INVALID)?;
-                        if !valid_host(host) || port == 0 {
-                            return Err(INVALID.into());
-                        }
+                    if p.ech_query_name.as_deref().is_some_and(|name| !valid_ech_query_name(name)) {
+                        return Err(INVALID.into());
                     }
                 }
                 "manual" if p.doh_url.is_none()
-                    && p.upstream_host.is_none()
-                    && p.upstream_port.is_none()
+                    && p.ech_query_name.is_none()
                     && p.host.as_deref().is_some_and(valid_host)
                     && p.port.unwrap_or(0) != 0 => (),
                 _ => return Err(INVALID.into()),
@@ -121,8 +133,7 @@ pub(crate) struct SelectedProfile {
     pub(crate) host: Option<String>,
     pub(crate) port: Option<u16>,
     pub(crate) doh_url: Option<String>,
-    pub(crate) upstream_host: Option<String>,
-    pub(crate) upstream_port: Option<u16>,
+    pub(crate) ech_query_name: Option<String>,
 }
 
 pub(crate) fn select_profile(
@@ -141,8 +152,7 @@ pub(crate) fn select_profile(
         host: p.host,
         port: p.port,
         doh_url: p.doh_url,
-        upstream_host: p.upstream_host,
-        upstream_port: p.upstream_port,
+        ech_query_name: p.ech_query_name,
     }))
 }
 
@@ -171,14 +181,7 @@ impl Route {
         let proxy = match profile.as_ref().map(|p| p.mode.as_str()) {
             None | Some("legacy") => legacy(),
             Some("system") => system(),
-            Some("direct") => None,
-            Some("cloudflare") => profile.as_ref().and_then(|p| {
-                Some(format!(
-                    "http://{}:{}",
-                    p.upstream_host.as_deref()?,
-                    p.upstream_port?
-                ))
-            }),
+            Some("direct") | Some("ech") => None,
             Some("manual") => {
                 let p = profile.as_ref().ok_or(INVALID)?;
                 Some(format!("http://{}:{}", p.host.as_deref().ok_or(INVALID)?, p.port.ok_or(INVALID)?))
@@ -193,14 +196,15 @@ impl Route {
         self.doh_endpoint.as_deref()
     }
 
+    pub(crate) fn ech_query_name(&self) -> Option<&str> {
+        self.profile.as_ref().and_then(|p| p.ech_query_name.as_deref())
+    }
+
     pub(super) fn dns<'a>(&self, option: Option<&Value>, url: &'a reqwest::Url, allowed: &[String]) -> Result<Mode<'a>, String> {
-        if option.is_some_and(|v| v.as_str() != Some("cloudflare")) {
-            return Err("不支持的 doh 选项".into());
-        }
-        let cloudflare = Value::from("cloudflare");
+        let ech = Value::from("ech");
         let policy = match self.profile.as_ref().map(|p| p.mode.as_str()) {
             None | Some("legacy") => option,
-            Some("cloudflare") => Some(&cloudflare),
+            Some("ech") => Some(&ech),
             _ if option.is_some() => return Err("插件指定的 DoH 与网络方案冲突".into()),
             _ => None,
         };
@@ -300,10 +304,10 @@ mod tests {
     fn 绑定优先于默认值且各模式使用对应路线() {
         let raw = r#"{"schema":1,"defaultId":"s","bindings":{"a":"c"},"profiles":[
             {"id":"s","revision":1,"name":"系统","mode":"system"},
-            {"id":"c","revision":2,"name":"解析","mode":"cloudflare"}]}"#;
+            {"id":"c","revision":2,"name":"解析","mode":"ech"}]}"#;
         let a = load(Some(raw), "a", Some("http://old:8080"), Some("http://sys:9090")).unwrap();
         assert_eq!(a.profile.unwrap().id, "c");
-        assert_eq!(a.proxy, None, "cloudflare 方案强制直连");
+        assert_eq!(a.proxy, None, "ech 方案强制直连");
         let b = load(Some(raw), "b", Some("http://old:8080"), Some("http://sys:9090")).unwrap();
         assert_eq!(b.profile.unwrap().id, "s");
         assert_eq!(b.proxy.as_deref(), Some("http://sys:9090"));
@@ -322,25 +326,62 @@ mod tests {
     }
 
     #[test]
+    fn 旧配置迁移为_ech_并补齐公共入口() {
+        let raw = r#"{"schema":1,"defaultId":"p","bindings":{},"profiles":[
+            {"id":"p","revision":3,"name":"旧","mode":"cloudflare",
+             "dohUrl":"https://dns.example/query","upstreamHost":"127.0.0.1","upstreamPort":7890}]}"#;
+        let settings = MemorySettings::new(Some(raw));
+        let selected = select_profile(&settings, "a").unwrap().unwrap();
+        assert_eq!(selected.mode, "ech");
+        assert_eq!(selected.doh_url.as_deref(), Some("https://dns.example/query"));
+        assert_eq!(
+            selected.ech_query_name.as_deref(),
+            Some(MIGRATED_ECH_QUERY_NAME)
+        );
+        let route = load(Some(raw), "a", None, None).unwrap();
+        assert_eq!(route.proxy, None);
+        assert_eq!(route.doh_endpoint(), Some("https://dns.example/query"));
+    }
+
+    #[test]
+    fn 非法公共入口名直接报错() {
+        for name in ["", "127.0.0.1", "bad/path.com", "a b.com"] {
+            let extra = format!(r#","echQueryName":"{name}""#);
+            assert!(load(Some(&config("ech", &extra)), "a", None, None).is_err(), "{name}");
+        }
+        let ok = load(
+            Some(&config("ech", r#","echQueryName":"cloudflare-ech.com""#)),
+            "a",
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(ok.ech_query_name(), Some("cloudflare-ech.com"));
+        // 非 ech 模式不允许携带 ECH 字段。
+        let bad = load(Some(&config("direct", r#","echQueryName":"cloudflare-ech.com""#)), "a", None, None);
+        assert!(bad.is_err());
+    }
+
+    #[test]
     fn 旧设置显式参数保留新方案冲突报错() {
         let url = reqwest::Url::parse("https://a.example.org/").unwrap();
         let allowed = vec!["*.example.org".to_string()];
-        let cloudflare = Value::from("cloudflare");
+        let ech = Value::from("ech");
 
         // 未配置方案：沿用旧逻辑，旧代理存在时由代理解析。
         let old_proxy = load(None, "a", Some("http://old:8080"), None).unwrap();
         assert_eq!(
-            old_proxy.dns(Some(&cloudflare), &url, &allowed).unwrap(),
+            old_proxy.dns(Some(&ech), &url, &allowed).unwrap(),
             Mode::Proxy
         );
         let old_direct = load(None, "a", None, None).unwrap();
         assert_eq!(
-            old_direct.dns(Some(&cloudflare), &url, &allowed).unwrap(),
-            Mode::Cloudflare("a.example.org")
+            old_direct.dns(Some(&ech), &url, &allowed).unwrap(),
+            Mode::Ech("a.example.org")
         );
         assert_eq!(old_direct.dns(None, &url, &allowed).unwrap(), Mode::Normal);
 
-        // 用户主动选择普通路线时，插件强制 DoH 必须明确失败。
+        // 用户主动选择普通路线时，插件强制 ECH 必须明确失败。
         for mode in ["direct", "system", "manual"] {
             let route = load(
                 Some(&config(
@@ -351,16 +392,16 @@ mod tests {
                 None,
                 Some("http://sys:9090"),
             ).unwrap();
-            let error = route.dns(Some(&cloudflare), &url, &allowed).unwrap_err();
+            let error = route.dns(Some(&ech), &url, &allowed).unwrap_err();
             assert!(error.contains("冲突"), "{mode}: {error}");
             assert_eq!(route.dns(None, &url, &allowed).unwrap(), Mode::Normal);
         }
 
-        // DoH 方案忽略普通请求的缺省参数并强制解析；不支持的目标直接报错不回退。
-        let doh = load(Some(&config("cloudflare", "")), "a", Some("http://old"), None).unwrap();
+        // ECH 方案忽略普通请求的缺省参数并强制解析；不支持的目标直接报错不回退。
+        let doh = load(Some(&config("ech", "")), "a", Some("http://old"), None).unwrap();
         assert_eq!(
             doh.dns(None, &url, &allowed).unwrap(),
-            Mode::Cloudflare("a.example.org")
+            Mode::Ech("a.example.org")
         );
         assert!(doh.dns(None, &reqwest::Url::parse("http://a.example.org/").unwrap(), &allowed).is_err());
         assert!(doh.dns(None, &url, &[]).is_err());
@@ -368,12 +409,12 @@ mod tests {
 
     #[test]
     fn 响应输出方案与版本() {
-        let route = load(Some(&config("cloudflare", "")), "a", None, None).unwrap();
+        let route = load(Some(&config("ech", "")), "a", None, None).unwrap();
         let mut result = serde_json::json!({});
         route.annotate(&mut result);
         assert_eq!(result["networkProfileId"], "p");
         assert_eq!(result["networkProfileRevision"], 3);
-        assert_eq!(result["networkMode"], "cloudflare");
+        assert_eq!(result["networkMode"], "ech");
 
         let legacy = load(None, "a", None, None).unwrap();
         let mut result = serde_json::json!({});

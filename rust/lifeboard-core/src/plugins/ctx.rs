@@ -507,8 +507,8 @@ fn parse_cookie_header(origin: &str, header: &str) -> Vec<SessionCookie> {
 
 /// 异步宿主（HTTP / WS / LIVE）。实现方在结果就绪后把 [`AsyncCompletion`] 放进队列。
 pub trait AsyncHost {
-    /// 未实现加密解析的宿主不向插件声明支持。
-    fn supports_doh(&self) -> bool { false }
+    /// 未实现 ECH 加密解析的宿主不向插件声明支持。
+    fn supports_ech(&self) -> bool { false }
 
     fn start(
         &self,

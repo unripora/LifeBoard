@@ -54,7 +54,7 @@ class PluginNetworkProfileTest {
         val system = clients.apply(base, profile.copy(mode = "system"))
         assertNull(system.proxy)
         assertSame(ProxySelector.getDefault(), system.proxySelector)
-        assertSame(Proxy.NO_PROXY, clients.apply(base, profile.copy(mode = "cloudflare")).proxy)
+        assertSame(Proxy.NO_PROXY, clients.apply(base, profile.copy(mode = "ech")).proxy)
         val direct = clients.apply(base, profile)
         assertSame(Proxy.NO_PROXY, direct.proxy)
         assertNotSame(base.connectionPool, direct.connectionPool)
@@ -111,9 +111,9 @@ class PluginNetworkProfileTest {
         val runtime = JsPluginRuntime.create("test")
         val bridge = JsHttpBridge(runtime, { error("拒绝的请求不应分配令牌") }, networkProfilesProvider = { raw })
         try {
-            val args = """["https://example.org/",{"doh":"cloudflare"}]"""
+            val args = """["https://example.org/",{"doh":"ech"}]"""
             assertTrue(bridge.invoke("ctx.http.get", args).contains("冲突"))
-            raw = raw.replace("direct", "cloudflare")
+            raw = raw.replace("direct", "ech")
             assertTrue(bridge.invoke("ctx.http.get", """["https://example.org/"]""").contains("白名单"))
             raw = ""
             assertTrue(bridge.invoke("ctx.http.get", args).contains("配置无效"))

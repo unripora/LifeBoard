@@ -2,13 +2,14 @@
 var KEY = "network.doh";
 var TOGGLE = "doh-toggle";
 function enabled() {
-  return ctx.storage.get(KEY) === "cloudflare";
+  const value = ctx.storage.get(KEY);
+  return value === "ech" || value === "cloudflare";
 }
 function toggle() {
   const next = !enabled();
-  if (next && ctx.http.supportsDoh !== true) return "\u8BF7\u5347\u7EA7 LifeBoard \u540E\u518D\u5F00\u542F\u52A0\u5BC6\u89E3\u6790";
+  if (next && ctx.http.supportsEch !== true) return "\u8BF7\u5347\u7EA7 LifeBoard \u540E\u518D\u5F00\u542F ECH \u76F4\u8FDE";
   try {
-    ctx.storage.set(KEY, next ? "cloudflare" : "off");
+    ctx.storage.set(KEY, next ? "ech" : "off");
     if (enabled() === next) return null;
   } catch {
   }
@@ -16,18 +17,20 @@ function toggle() {
 }
 function networkPanel() {
   const active = enabled();
-  const available = ctx.http.supportsDoh === true;
-  const hint = available ? "\u4EC5\u5361\u7247 HTTP \u76F4\u8FDE\u65F6\u5411 Cloudflare \u67E5\u8BE2\u57DF\u540D\uFF0C\u4EE3\u7406\u4F18\u5148\u3002\u4E0B\u6B21\u5237\u65B0\u751F\u6548\uFF0C\u6C89\u6D78\u9875\u548C\u767B\u5F55\u4FDD\u6301\u539F\u8BBE\u7F6E\u3002" : active ? "\u5BBF\u4E3B\u4E0D\u652F\u6301 DoH\uFF0C\u5361\u7247 HTTP \u8BF7\u6C42\u5DF2\u6682\u505C\u3002\u8BF7\u5347\u7EA7\u5BBF\u4E3B\u6216\u5173\u95ED DoH\u3002" : "\u5347\u7EA7 LifeBoard \u540E\u53EF\u4E3A\u5361\u7247\u5F00\u542F\u52A0\u5BC6\u89E3\u6790\u3002";
+  const available = ctx.http.supportsEch === true;
+  const hint = available ? "\u5361\u7247 HTTP \u76F4\u8FDE\u65F6\u8D70 DoH + ECH\uFF0C\u4EE3\u7406\u4F18\u5148\uFF1B\u4E0B\u6B21\u5237\u65B0\u751F\u6548\u3002\u6C89\u6D78\u9875\u6309\u8BBE\u7F6E\u91CC\u7684\u7F51\u7EDC\u65B9\u6848\u8D70\uFF0CCloudflare \u9A8C\u8BC1\u9700\u624B\u52A8\u5B8C\u6210\u3002" : active ? "\u5BBF\u4E3B\u4E0D\u652F\u6301 ECH\uFF0C\u5361\u7247 HTTP \u8BF7\u6C42\u5DF2\u6682\u505C\u3002\u8BF7\u5347\u7EA7\u5BBF\u4E3B\u6216\u5173\u95ED ECH\u3002" : "\u5347\u7EA7 LifeBoard \u540E\u53EF\u4E3A\u5361\u7247\u5F00\u542F ECH \u76F4\u8FDE\u3002";
   return { type: "column", card: false, children: [
     { type: "text", body: hint, emphasis: "caption", card: false },
-    ...available || active ? [{ type: "button", label: active ? "\u5173\u95ED Cloudflare DoH" : "\u5F00\u542F Cloudflare DoH", actionId: TOGGLE }] : []
+    ...available || active ? [{ type: "button", label: active ? "\u5173\u95ED ECH \u76F4\u8FDE" : "\u5F00\u542F ECH \u76F4\u8FDE", actionId: TOGGLE }] : []
   ] };
 }
 async function cardGet(url) {
   if (!enabled()) return ctx.http.get(url);
-  if (ctx.http.supportsDoh !== true) throw new Error("\u5F53\u524D\u5BBF\u4E3B\u4E0D\u652F\u6301 DoH");
-  const response = await ctx.http.get(url, { doh: "cloudflare", followRedirects: false, timeoutMs: 12e3, retry: false });
-  if (response.dnsMode !== "proxy" && response.dnsMode !== "cloudflare") throw new Error("\u5BBF\u4E3B\u672A\u786E\u8BA4\u89E3\u6790\u65B9\u5F0F");
+  if (ctx.http.supportsEch !== true) throw new Error("\u5F53\u524D\u5BBF\u4E3B\u4E0D\u652F\u6301 ECH");
+  const response = await ctx.http.get(url, { doh: "ech", followRedirects: false, timeoutMs: 12e3, retry: false });
+  if (response.dnsMode !== "proxy" && response.dnsMode !== "ech") {
+    throw new Error("\u5BBF\u4E3B\u672A\u786E\u8BA4\u89E3\u6790\u65B9\u5F0F");
+  }
   return response;
 }
 
@@ -571,7 +574,7 @@ function readCache2(tab) {
 async function loadTopics(tab) {
   try {
     const res = await cardGet(listUrl(tab));
-    const route = res.dnsMode === "cloudflare" ? " \xB7 DoH" : res.dnsMode === "proxy" ? " \xB7 \u4EE3\u7406" : "";
+    const route = res.dnsMode === "ech" ? " \xB7 ECH" : res.dnsMode === "proxy" ? " \xB7 \u4EE3\u7406" : "";
     if (!res.ok) return `HTTP ${res.status}${route}`;
     const topics = parseTopics(res.json ?? parseJson(res.body), PAGE_SIZE);
     if (!topics.length) return `\u672A\u53D6\u5F97\u8BDD\u9898${route}`;

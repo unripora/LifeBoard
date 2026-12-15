@@ -2,7 +2,7 @@
 name = "lifeboard-core"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.77"
+rust-version = "1.96"
 description = "LifeBoard Rust Core：DB、桥路由与平台能力抽象"
 
 [lib]
@@ -32,6 +32,17 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 regex = "1"
 # 代理 URL 校验：与 reqwest 同一个 WHATWG 解析器，避免「校验与实际请求解析不一致」的 SSRF
 url = "2"
+# DoH + ECH + 浏览器指纹与本地 MITM 网络核心（移植自 FluxDO net_core，GPL-3.0，见 ../fluxdo-net/LICENSE）
+fluxdo_net = { path = "../fluxdo-net" }
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+
+# `[patch]` 只对工作区根清单生效：lifeboard-core 是独立工作区根，需重复声明 fluxdo-net
+# 用到的 rama 子 crate 裁剪版本，避免退回未打补丁的 git 版本。
+[patch."https://github.com/plabayo/rama"]
+rama-crypto = { path = "../fluxdo-net/vendor/rama-crypto" }
+rama-quic = { path = "../fluxdo-net/vendor/rama-quic" }
+rama-http-types = { path = "../fluxdo-net/vendor/rama-http-types" }
+rama-http-core = { path = "../fluxdo-net/vendor/rama-http-core" }
 
 [target.'cfg(windows)'.dependencies]
 # 桌面直接加载 js-engine 已构建的 quickjs-ng 桥（同一份 C 源码），不重复造引擎

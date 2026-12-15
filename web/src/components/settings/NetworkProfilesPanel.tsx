@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react'
-import { modes, putProfile, selectProfile, useNetworkProfiles, type Mode, type Profile, type Profiles } from '../../store/networkProfiles'
 import { bridge } from '../../bridge'
+import type { SurfaceCertStatusDto } from '../../bridge/types'
+import { modes, putProfile, selectProfile, useNetworkProfiles, type Mode, type Profile, type Profiles } from '../../store/networkProfiles'
 import { hasDesktopShell } from '../../surface/desktopSite'
 import { hasAndroidShell } from '../../surface/platform'
 import { Card } from '../Card'
 import { SubPage } from './SubPage'
 
 function Scope() {
-  return <p className="lb-hint lb-mt-2">普通 HTTP 请求使用所选方案。Windows 沉浸页支持旧设置、跟随系统、直连、手动代理与 Cloudflare DoH 本地代理（方案变更后需关闭旧页面再打开）；Android 外站沉浸页在独立进程按方案运行（需设备 WebView 支持代理设置），插件包内页仅沿用系统/旧设置；后台页面取数暂不支持独立方案。DoH 目前仅支持 Cloudflare JSON 格式（application/dns-json），不支持标准 RFC 8484 二进制 DoH。</p>
+  return <p className="lb-hint lb-mt-2">普通 HTTP 请求使用所选方案。Windows 沉浸页支持旧设置、跟随系统、直连、手动代理与「直连 + DoH + ECH」本地 MITM 代理（需先安装本地 CA；Cloudflare 验证需在页面里手动完成；方案变更后需关闭旧页面再打开）；Android 外站沉浸页在独立进程按方案运行（需设备 WebView 支持代理设置），插件包内页仅沿用系统/旧设置；后台页面取数暂不支持独立方案。DoH 使用标准 RFC 8484 二进制格式（application/dns-message）。</p>
 }
 
 function Status() {
@@ -15,6 +16,77 @@ function Status() {
   return error ? <div className="lb-form-error" role="alert">
     {error} <button className="lb-btn lb-btn-ghost" disabled={busy} onClick={() => void load()}>重新读取</button>
   </div> : busy ? <p role="status" className="lb-hint">正在读写网络方案…</p> : null
+}
+
+/** 沉浸页 ECH 代理的每设备 CA：查看状态并显式安装/卸载（Windows/Android 引导安装）。 */
+function SurfaceCertificate() {
+  const desktop = hasDesktopShell()
+  const android = hasAndroidShell()
+  const [status, setStatus] = useState<SurfaceCertStatusDto | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  async function refresh() {
+    try {
+      setStatus(await bridge.call('surface.cert.status', undefined))
+      setError('')
+    } catch {
+      setError('读取本地 CA 状态失败')
+    }
+  }
+
+  useEffect(() => {
+    if (desktop || android) void refresh()
+  }, [desktop, android])
+
+  async function run(method: 'surface.cert.install' | 'surface.cert.uninstall') {
+    if (busy) return
+    setBusy(true)
+    setError('')
+    try {
+      setStatus(await bridge.call(method, undefined))
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '证书操作失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (!desktop && !android) return null
+  const installed = status?.installed === true
+  return <div className="lb-mt-2">
+    <p className="lb-section-heading">沉浸页本地 CA</p>
+    <p className="lb-hint">
+      「直连 + DoH + ECH」的沉浸页由本机 MITM 代理重新按浏览器指纹出站，浏览器必须信任
+      LifeBoard 生成的每设备 CA。私钥只保存在本机应用私有目录，不会上传；
+      {android
+        ? 'Android 需由用户在系统证书安装页手动确认，可在系统设置里移除。'
+        : 'Windows 私钥用 DPAPI 加密，证书只在点击「安装」时写入当前用户根证书存储，可随时卸载。'}
+    </p>
+    <p className="lb-hint" role="status">
+      {status ? (installed
+        ? android ? '已安装到系统「用户凭据」' : '已安装到「当前用户 → 受信任的根证书颁发机构」'
+        : '未安装') : '正在读取…'}
+    </p>
+    {status?.thumbprint && <p className="lb-hint">SHA-1 指纹：{status.thumbprint}</p>}
+    <div className="lb-row lb-mt-2">
+      <button className="lb-btn lb-btn-primary" disabled={busy || installed}
+        onClick={() => void run('surface.cert.install')}>{android ? '安装 CA' : '安装到当前用户'}</button>
+      {desktop && <button className="lb-btn lb-btn-ghost" disabled={busy || !installed}
+        onClick={() => void run('surface.cert.uninstall')}>卸载</button>}
+      {android && <button className="lb-btn lb-btn-ghost" disabled={busy}
+        onClick={() => void refresh()}>重新读取</button>}
+    </div>
+    <p className="lb-hint">
+      {android
+        ? '点击「安装 CA」后会打开系统证书安装确认页，请按提示确认；不安装时 ECH 方案的沉浸页会提示先安装 CA。'
+        : '点击「安装」后 Windows 会弹出「安全警告」，请点「是」；证书会出现在「当前用户 → 受信任的根证书颁发机构」，可在此随时卸载。不安装时 ECH 方案的沉浸页会提示先安装 CA。'}
+    </p>
+    {busy && <p className="lb-hint" role="status">
+      {desktop ? '正在等待系统确认…请在弹窗里点「是」。' : '正在处理…'}
+    </p>}
+    {error && <p className="lb-form-error" role="alert">{error}</p>}
+  </div>
 }
 
 /** 按入口列出当前支持情况，避免把普通 HTTP 已生效误解为沉浸页同样生效。 */
@@ -28,10 +100,12 @@ function EntryStatus({ profile }: { profile?: Profile }) {
   const browser = desktop
     ? !profile
       ? 'Windows 沉浸页：沿用旧浏览器代理（浏览数据按插件隔离）'
-      : 'Windows 沉浸页：支持（Cloudflare DoH 走本地代理；新建或重新打开页面时生效，旧页面保持原方案）'
+      : mode === 'ech'
+        ? 'Windows 沉浸页：支持（DoH + ECH 走本地 MITM 代理，需已安装本地 CA；Cloudflare 验证需手动完成；新建或重新打开页面时生效，旧页面保持原方案）'
+        : 'Windows 沉浸页：支持（使用所选浏览器代理，新建或重新打开页面时生效，旧页面保持原方案）'
     : android
-      ? mode === 'cloudflare'
-        ? 'Android 沉浸页：外站页使用本地 DoH 代理（需 WebView 支持代理设置）；插件包内页不支持该方案'
+      ? mode === 'ech'
+        ? 'Android 沉浸页：外站页使用本地 MITM 代理（需 WebView 支持代理设置并安装本地 CA）；插件包内页不支持该方案'
         : 'Android 沉浸页：外站页在独立进程使用所选方案（需 WebView 支持代理设置）；插件包内页仅沿用系统/旧设置'
       : '沉浸页：当前环境不支持'
   return <div className="lb-mt-2">
@@ -179,8 +253,8 @@ function Picker({ data, pluginId }: { data: Profiles; pluginId: string | null })
     {current && <p className="lb-hint">已选方案：{current.name} · 版本 {current.revision} · {modes[current.mode]}</p>}
     <EntryStatus profile={current} />
     <NetworkDiagnostics pluginId={pluginId} />
-    {current && current.mode !== 'cloudflare' && current.mode !== 'legacy' && (
-      <p className="lb-hint">如果插件明确要求使用 Cloudflare DoH，该请求会因方案冲突而失败。</p>
+    {current && current.mode !== 'ech' && current.mode !== 'legacy' && (
+      <p className="lb-hint">如果插件明确要求使用 ECH 解析，该请求会因方案冲突而失败。</p>
     )}
   </>
 }
@@ -203,13 +277,12 @@ function Editor({ profile, close }: { profile?: Profile; close: () => void }) {
   const [host, setHost] = useState(profile?.host ?? '')
   const [port, setPort] = useState(String(profile?.port ?? ''))
   const [dohUrl, setDohUrl] = useState(profile?.dohUrl ?? '')
-  const [upstreamHost, setUpstreamHost] = useState(profile?.upstreamHost ?? '')
-  const [upstreamPort, setUpstreamPort] = useState(String(profile?.upstreamPort ?? ''))
+  const [echQueryName, setEchQueryName] = useState(profile?.echQueryName ?? '')
   return <Card>
     <form className="lb-stack" onSubmit={event => {
       event.preventDefault()
       void save(data => putProfile(data, profile?.id ?? null, {
-        name, mode, host, port, dohUrl, upstreamHost, upstreamPort,
+        name, mode, host, port, dohUrl, echQueryName,
       }))
         .then(ok => { if (ok) close() })
     }}>
@@ -231,23 +304,18 @@ function Editor({ profile, close }: { profile?: Profile; close: () => void }) {
           <input className="lb-input" required inputMode="numeric" value={port} disabled={busy} onChange={e => setPort(e.target.value)} />
         </label>
       </>}
-      {mode === 'cloudflare' && <p className="lb-hint">通过 Cloudflare 加密查询域名，解析失败时请求会报错。Windows/Android 外站沉浸页通过本地回环代理使用该方案。</p>}
-      {mode === 'cloudflare' && <label className="lb-field"><span>DoH 地址（可选，仅兼容 Cloudflare JSON 格式；留空使用 Cloudflare 默认）</span>
-        <input className="lb-input" value={dohUrl} disabled={busy}
-          placeholder="https://787.ddd.oaifree.com/query-dns"
+      {mode === 'ech' && <p className="lb-hint">通过所选 DoH 查询 HTTPS 记录取得 ECH 配置，再按浏览器指纹重新出站，可绕开按 SNI 的 TLS 阻断。作用于本方案绑定的插件 HTTP 与沉浸页；Windows 沉浸页通过本地 MITM 代理使用该方案，需先安装本地 CA；Cloudflare 验证需在页面里手动完成。</p>}
+      {mode === 'ech' && <label className="lb-field"><span>DoH 地址（必填，RFC 8484 标准 DoH）</span>
+        <input className="lb-input" required value={dohUrl} disabled={busy}
+          placeholder="https://dns.example/dns-query"
           onChange={e => setDohUrl(e.target.value)} />
       </label>}
-      {mode === 'cloudflare' && <>
-        <p className="lb-hint">先用 DoH 解析目标地址，再连接解析出的 IP。上游 HTTP 代理可留空：留空时沿用当前「手动代理」或 Windows 系统代理作为出口（仍按 DoH 解析结果连接，不回退系统 DNS）；都没有可用代理时直连。若本机直连目标会被重置，请开启系统/手动代理或在此填写上游代理。</p>
-        <label className="lb-field"><span>上游 HTTP 代理主机（可选）</span>
-          <input className="lb-input" value={upstreamHost} disabled={busy} placeholder="127.0.0.1"
-            onChange={e => setUpstreamHost(e.target.value)} />
-        </label>
-        <label className="lb-field"><span>上游 HTTP 代理端口（可选）</span>
-          <input className="lb-input" inputMode="numeric" value={upstreamPort} disabled={busy} placeholder="7890"
-            onChange={e => setUpstreamPort(e.target.value)} />
-        </label>
-      </>}
+      {mode === 'ech' && <label className="lb-field"><span>公共 ECH 入口查询名（可选，留空查目标域名自身的 HTTPS 记录）</span>
+        <input className="lb-input" value={echQueryName} disabled={busy}
+          placeholder="cloudflare-ech.com"
+          onChange={e => setEchQueryName(e.target.value)} />
+      </label>}
+      {mode === 'ech' && <p className="lb-hint">公共 ECH 入口只替换 DNS 查询名（例如 Cloudflare 前置站点可填 cloudflare-ech.com），真实域名的 SNI 与证书校验不变。留空则查询目标域名自身。</p>}
       {profile && <p className="lb-hint">保存后，所有使用此方案的插件将在后续 HTTP 请求中采用新配置。</p>}
       <div className="lb-row">
         <button className="lb-btn lb-btn-primary" disabled={busy}>保存方案</button>
@@ -268,6 +336,7 @@ export function NetworkProfilesPanel({ onBack }: { onBack: () => void }) {
       <p className="lb-hint">在「插件详情 → 设置 → 网络与代理」单独选择方案。未单独选择的插件继承默认方案。</p>
       {data && !editor && <Picker data={data} pluginId={null} />}
     </Card>
+    <Card><SurfaceCertificate /></Card>
     {data && (editor ? <Editor profile={editor === 'new' ? undefined : editor} close={() => setEditor(null)} /> : <>
       <button className="lb-btn lb-btn-primary" disabled={busy} onClick={() => setEditor('new')}>新建方案</button>
       <Card><ReleaseSwitches /></Card>
@@ -278,7 +347,7 @@ export function NetworkProfilesPanel({ onBack }: { onBack: () => void }) {
         return <Card key={profile.id}>
           <div className="lb-section-heading">{profile.name}{isDefault && ' · 默认'}</div>
           <p className="lb-hint">{modes[profile.mode]} · 版本 {profile.revision}</p>
-          {profile.mode === 'cloudflare' && <p className="lb-hint">沉浸页：通过本地 DoH 代理支持该方案</p>}
+          {profile.mode === 'ech' && <p className="lb-hint">沉浸页：通过本地 ECH MITM 代理支持该方案（需安装本地 CA，Cloudflare 验证手动完成）</p>}
           {plugins.length > 0 && <p className="lb-hint">单独绑定：{plugins.join('、')}</p>}
           {used && <p className="lb-hint">删除前请先更换默认方案或解除插件绑定。</p>}
           <div className="lb-row lb-mt-2">

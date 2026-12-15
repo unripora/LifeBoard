@@ -2,12 +2,14 @@ import { create } from 'zustand'
 import { bridge } from '../bridge'
 
 const key = 'pluginNetworkProfiles'
+/** 旧 `cloudflare` 方案迁移为 `ech` 时补齐的公共 ECH 入口，与 Rust/Kotlin 保持一致。 */
+const MIGRATED_ECH_QUERY_NAME = 'cloudflare-ech.com'
 
 export const modes = {
   legacy: '沿用旧设置',
   system: '跟随系统代理',
   direct: '强制直连',
-  cloudflare: '直连 + Cloudflare DoH',
+  ech: '直连 + DoH + ECH',
   manual: '手动 HTTP 代理',
 } as const
 
@@ -20,8 +22,7 @@ export type Profile = {
   host?: string
   port?: number
   dohUrl?: string
-  upstreamHost?: string
-  upstreamPort?: number
+  echQueryName?: string
 }
 export type Profiles = {
   schema: 1
@@ -38,6 +39,10 @@ function validHost(host: string) {
   }
   return labels.every(x => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(x)) &&
     !/^(?:0x[0-9a-f]*|\d+)$/i.test(labels[labels.length - 1])
+}
+
+function validEchQueryName(name: string) {
+  return name.includes('.') && !/^[0-9.]+$/.test(name) && validHost(name)
 }
 
 function validate(data: Profiles) {
@@ -58,10 +63,12 @@ function validate(data: Profiles) {
         throw Error('端口必须是 1 到 65535 之间的整数')
       }
     }
+    if (p.mode !== 'ech' && (p.dohUrl !== undefined || p.echQueryName !== undefined)) {
+      throw Error('只有直连 + DoH + ECH 方案可以填写 DoH 地址或公共 ECH 入口')
+    }
     if (p.dohUrl !== undefined && typeof p.dohUrl !== 'string') throw Error('DoH 地址格式不正确')
     const dohUrl = typeof p.dohUrl === 'string' ? p.dohUrl.trim() : ''
     if (dohUrl) {
-      if (p.mode !== 'cloudflare') throw Error('只有直连 + Cloudflare DoH 方案可以填写 DoH 地址')
       if (dohUrl.length > 2048) throw Error('DoH 地址过长')
       let parsed: URL
       try {
@@ -73,16 +80,11 @@ function validate(data: Profiles) {
         throw Error('DoH 地址必须为 HTTPS 且不能包含账号密码')
       }
     }
-    const upstreamHostPresent = p.upstreamHost !== undefined
-    const upstreamPortPresent = p.upstreamPort !== undefined
-    if (upstreamHostPresent || upstreamPortPresent) {
-      if (p.mode !== 'cloudflare') throw Error('只有直连 + Cloudflare DoH 方案可以填写上游代理')
-      if (typeof p.upstreamHost !== 'string' || !validHost(p.upstreamHost)) {
-        throw Error('请输入上游代理主机名或 IPv4 地址')
-      }
-      if (typeof p.upstreamPort !== 'number' || !Number.isInteger(p.upstreamPort) ||
-        p.upstreamPort < 1 || p.upstreamPort > 65535) {
-        throw Error('上游代理端口必须是 1 到 65535 之间的整数')
+    if (p.echQueryName !== undefined) {
+      if (typeof p.echQueryName !== 'string') throw Error('公共 ECH 入口格式不正确')
+      const echQueryName = p.echQueryName.trim()
+      if (!echQueryName || !validEchQueryName(echQueryName)) {
+        throw Error('公共 ECH 入口必须是不带协议与端口的域名')
       }
     }
     ids.add(p.id)
@@ -95,12 +97,30 @@ function validate(data: Profiles) {
   return data
 }
 
+/** 读取旧配置时把 `cloudflare` 迁移为 `ech`，并丢弃已下线的上游代理字段。 */
+function migrate(data: Profiles): Profiles {
+  if (!Array.isArray(data?.profiles)) return data
+  return {
+    ...data,
+    profiles: data.profiles.map(raw => {
+      const p = { ...raw } as Profile & { upstreamHost?: unknown; upstreamPort?: unknown }
+      delete p.upstreamHost
+      delete p.upstreamPort
+      if ((p.mode as string) === 'cloudflare') {
+        p.mode = 'ech'
+        if (p.echQueryName === undefined) p.echQueryName = MIGRATED_ECH_QUERY_NAME
+      }
+      return p
+    }),
+  }
+}
+
 export function parseProfiles(raw: string | null): Profiles {
-  return raw === null ? { schema: 1, defaultId: null, profiles: [], bindings: {} } : validate(JSON.parse(raw))
+  return raw === null ? { schema: 1, defaultId: null, profiles: [], bindings: {} } : validate(migrate(JSON.parse(raw)))
 }
 
 export function putProfile(data: Profiles, id: string | null, fields: {
-  name: string; mode: Mode; host: string; port: string; dohUrl?: string; upstreamHost?: string; upstreamPort?: string
+  name: string; mode: Mode; host: string; port: string; dohUrl?: string; echQueryName?: string
 }): Profiles {
   const old = data.profiles.find(p => p.id === id)
   if (id !== null && !old) throw Error('方案已删除，请重新读取')
@@ -113,15 +133,11 @@ export function putProfile(data: Profiles, id: string | null, fields: {
     profile.host = fields.host.trim()
     profile.port = /^\d+$/.test(fields.port.trim()) ? Number(fields.port) : NaN
   }
-  if (fields.mode === 'cloudflare') {
+  if (fields.mode === 'ech') {
     const dohUrl = (fields.dohUrl ?? '').trim()
     if (dohUrl) profile.dohUrl = dohUrl
-    const upstreamHost = (fields.upstreamHost ?? '').trim()
-    const upstreamPort = (fields.upstreamPort ?? '').trim()
-    if (upstreamHost || upstreamPort) {
-      profile.upstreamHost = upstreamHost
-      profile.upstreamPort = /^\d+$/.test(upstreamPort) ? Number(upstreamPort) : NaN
-    }
+    const echQueryName = (fields.echQueryName ?? '').trim()
+    if (echQueryName) profile.echQueryName = echQueryName
   }
   return validate({ ...data, profiles: old
     ? data.profiles.map(p => p.id === id ? profile : p)

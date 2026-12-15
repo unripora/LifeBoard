@@ -98,7 +98,7 @@ fn notify(app: &AppHandle, generation: u64, minimized: bool) {
         (message, release)
     };
     if let Some(setup) = release {
-        crate::surface_network::release_doh_proxy(&setup);
+        crate::surface_network::release_browser_proxy(&setup);
     }
     if let Some(message) = message {
         if !minimized {
@@ -178,13 +178,8 @@ pub fn open(
             } else {
                 crate::plugins::skin::retire_window(app, SURFACE_LABEL);
                 if let Some(old) = existing_browser.as_ref() {
-                    let keep_doh = old.uses_doh_proxy
-                        && setup.uses_doh_proxy
-                        && old.data_dir == setup.data_dir
-                        && old.doh_endpoint == setup.doh_endpoint
-                        && old.upstream_proxy == setup.upstream_proxy;
-                    if !keep_doh {
-                        crate::surface_network::release_doh_proxy(old);
+                    if !old.keeps_browser_proxy(&setup) {
+                        crate::surface_network::release_replaced_proxy(old, &setup);
                     }
                 }
                 state().begin_rebuild();

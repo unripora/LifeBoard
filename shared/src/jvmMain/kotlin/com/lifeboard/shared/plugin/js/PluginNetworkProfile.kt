@@ -20,10 +20,11 @@ internal data class PluginNetworkProfile(
     val host: String? = null,
     val port: Int? = null,
     val dohUrl: String? = null,
-    val upstreamHost: String? = null,
-    val upstreamPort: Int? = null,
+    val echQueryName: String? = null,
 ) {
     companion object {
+        /** 旧 `cloudflare` 方案迁移为 `ech` 时补齐的公共 ECH 入口，与 Rust/TS 保持一致。 */
+        private const val MIGRATED_ECH_QUERY_NAME = "cloudflare-ech.com"
         private val label = Regex("[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?")
         private val numericSuffix = Regex("[0-9]+|0[xX][0-9A-Fa-f]*")
         private fun validDohUrl(raw: String): Boolean {
@@ -43,6 +44,11 @@ internal data class PluginNetworkProfile(
             }
             // URL 解析器可能把数字结尾的域名当成非标准 IPv4，三端统一拒绝。
             return !numericSuffix.matches(parts.last()) && parts.all(label::matches)
+        }
+
+        private fun validEchQueryName(name: String): Boolean {
+            if (!name.contains('.') || name.all { it in '0'..'9' || it == '.' }) return false
+            return validHost(name)
         }
 
         private fun JsonElement?.text(): String {
@@ -68,38 +74,36 @@ internal data class PluginNetworkProfile(
                 val revision = obj["revision"].number()
                 require(id !in profiles && revision > 0)
                 require(names.add(obj["name"].text().trim()))
-                val mode = obj["mode"].text()
+                val rawMode = obj["mode"].text()
+                // 旧 `cloudflare` 与 `ech` 等价：迁移模式名并补齐公共 ECH 入口。
+                val mode = if (rawMode == "cloudflare") "ech" else rawMode
                 val dohUrl = obj["dohUrl"]?.takeUnless { it == JsonNull }?.let { element ->
                     require(element is JsonPrimitive && element.isString)
                     element.content.trim().takeIf { it.isNotEmpty() }
                 }
-                val upstreamHostRaw = obj["upstreamHost"]?.takeUnless { it == JsonNull }
-                val upstreamPortRaw = obj["upstreamPort"]?.takeUnless { it == JsonNull }
+                val echQueryNameRaw = obj["echQueryName"]?.takeUnless { it == JsonNull }
+                val echQueryName = echQueryNameRaw?.let { element ->
+                    require(element is JsonPrimitive && element.isString)
+                    element.content.trim()
+                }?.let { name ->
+                    require(validEchQueryName(name))
+                    name
+                } ?: if (rawMode == "cloudflare") MIGRATED_ECH_QUERY_NAME else null
                 profiles[id] = when (mode) {
                     "manual" -> {
-                        require(dohUrl == null && upstreamHostRaw == null && upstreamPortRaw == null)
+                        require(dohUrl == null && echQueryNameRaw == null)
                         val host = obj["host"].text()
                         val port = obj["port"].number()
                         require(validHost(host) && port in 1..65535)
                         PluginNetworkProfile(id, revision, mode, host, port)
                     }
                     "legacy", "system", "direct" -> {
-                        require(dohUrl == null && upstreamHostRaw == null && upstreamPortRaw == null)
+                        require(dohUrl == null && echQueryNameRaw == null)
                         PluginNetworkProfile(id, revision, mode)
                     }
-                    "cloudflare" -> {
+                    "ech" -> {
                         require(dohUrl == null || validDohUrl(dohUrl))
-                        val upstreamHost = upstreamHostRaw?.text()
-                        val upstreamPort = upstreamPortRaw?.number()
-                        require((upstreamHost == null) == (upstreamPort == null))
-                        require(
-                            upstreamHost == null ||
-                                (upstreamPort != null && validHost(upstreamHost) && upstreamPort in 1..65535),
-                        )
-                        PluginNetworkProfile(
-                            id, revision, mode, dohUrl = dohUrl,
-                            upstreamHost = upstreamHost, upstreamPort = upstreamPort,
-                        )
+                        PluginNetworkProfile(id, revision, mode, dohUrl = dohUrl, echQueryName = echQueryName)
                     }
                     else -> error("不支持的网络方案")
                 }
@@ -128,7 +132,7 @@ internal class PluginNetworkClients {
         if (profile == null) return base
         val builder = base.newBuilder()
         when (profile.mode) {
-            "direct", "cloudflare" -> builder.proxy(Proxy.NO_PROXY)
+            "direct", "ech" -> builder.proxy(Proxy.NO_PROXY)
             "manual" -> builder.proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress.createUnresolved(
                 requireNotNull(profile.host), requireNotNull(profile.port),
             )))
@@ -136,10 +140,7 @@ internal class PluginNetworkClients {
             "legacy" -> Unit
             else -> error("不支持的网络方案")
         }
-        // DoH 客户端在 PluginDohRoute 中已有请求级独立池。
-        if (profile.mode != "cloudflare") {
-            builder.connectionPool(pool ?: ConnectionPool().also { pool = it })
-        }
+        builder.connectionPool(pool ?: ConnectionPool().also { pool = it })
         return builder.build()
     }
 }

@@ -131,6 +131,8 @@ internal object JsPluginLoader {
                     com.lifeboard.app.web.SurfaceJsonChannel({ httpAllowlistOf(app, pluginId) }, app)
                         .fetch(pluginId, specJson)
                 },
+                // ECH 出站经 UniFFI 调 Rust 核心（DoH + ECH + 浏览器指纹）
+                echTransport = com.lifeboard.app.rust.AndroidEchTransport,
             ).apply {
                 // 运行时生命周期开关：**默认关闭**，与改造前行为一致。
                 // 开启需要专项测试与真机验证通过（见任务 P_plan 的 B7/9.2）。

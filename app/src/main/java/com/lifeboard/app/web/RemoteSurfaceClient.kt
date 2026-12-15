@@ -99,8 +99,8 @@ object RemoteSurfaceClient {
             putString(SurfaceLaunchOptions.EXTRA_SKIN_SCRIPT, options.skinScript)
             putString(SurfaceLaunchOptions.EXTRA_SKIN_STYLE, options.skinStyle)
             putString(SurfaceLaunchOptions.EXTRA_DOH_ENDPOINT, options.dohEndpoint)
-            putString(SurfaceLaunchOptions.EXTRA_UPSTREAM_HOST, options.upstreamHost)
-            putInt(SurfaceLaunchOptions.EXTRA_UPSTREAM_PORT, options.upstreamPort ?: 0)
+            putString(SurfaceLaunchOptions.EXTRA_ECH_QUERY_NAME, options.echQueryName)
+            putStringArrayList(SurfaceLaunchOptions.EXTRA_ECH_DOMAINS, ArrayList(options.echDomains))
         }
         activePlugin = pluginId
         return send(Message.obtain(null, RemoteSurfaceService.MSG_OPEN).apply { this.data = data })
@@ -166,8 +166,8 @@ object RemoteSurfaceClient {
             putString(SurfaceLaunchOptions.EXTRA_SKIN_SCRIPT, options.skinScript)
             putString(SurfaceLaunchOptions.EXTRA_SKIN_STYLE, options.skinStyle)
             putString(SurfaceLaunchOptions.EXTRA_DOH_ENDPOINT, options.dohEndpoint)
-            putString(SurfaceLaunchOptions.EXTRA_UPSTREAM_HOST, options.upstreamHost)
-            putInt(SurfaceLaunchOptions.EXTRA_UPSTREAM_PORT, options.upstreamPort ?: 0)
+            putString(SurfaceLaunchOptions.EXTRA_ECH_QUERY_NAME, options.echQueryName)
+            putStringArrayList(SurfaceLaunchOptions.EXTRA_ECH_DOMAINS, ArrayList(options.echDomains))
         }
         val ok = send(Message.obtain(null, RemoteSurfaceService.MSG_FETCH_JSON).apply { this.data = data })
         if (!ok) {

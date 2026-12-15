@@ -1103,6 +1103,34 @@ class WebShellActivity : ComponentActivity() {
                     withContext(Dispatchers.Main) { deliver(id, response, expectedToken) }
                     return@launch
                 }
+                // 沉浸页每设备 CA（ECH 方案）：生成/状态/安装引导；协议与证书签发在 Rust 核心
+                if (method == "surface.cert.status" || method == "surface.cert.install" ||
+                    method == "surface.cert.uninstall"
+                ) {
+                    val response = withContext(Dispatchers.IO) {
+                        runCatching {
+                            when (method) {
+                                "surface.cert.status" ->
+                                    com.lifeboard.app.rust.AndroidSurfaceEch.status(applicationContext).toString()
+                                "surface.cert.install" -> {
+                                    withContext(Dispatchers.Main) {
+                                        com.lifeboard.app.rust.AndroidSurfaceEch.install(applicationContext)
+                                    }
+                                    com.lifeboard.app.rust.AndroidSurfaceEch.status(applicationContext).toString()
+                                }
+                                else -> error("Android 请在系统设置中手动移除已安装的用户 CA")
+                            }
+                        }.fold(
+                            onSuccess = { "{\"ok\":true,\"result\":$it}" },
+                            onFailure = { error ->
+                                "{\"ok\":false,\"error\":{\"code\":\"INTERNAL\",\"message\":" +
+                                    "${org.json.JSONObject.quote(error.message ?: "证书操作失败")}}}"
+                            },
+                        )
+                    }
+                    deliver(id, response, expectedToken)
+                    return@launch
+                }
                 if (method == "network.diagnose") {
                     val params = parseParams(paramsJson) as? JsonObject
                     fun param(name: String): String =
@@ -1117,10 +1145,10 @@ class WebShellActivity : ComponentActivity() {
                             val raw = if (enabled && store.contains(key)) store.getString(key) else null
                             when (kind) {
                                 "dns" -> com.lifeboard.shared.plugin.js.NetworkDiagnostics.diagnoseDns(
-                                    raw, pluginId, param("host"),
+                                    raw, pluginId, param("host"), com.lifeboard.app.rust.AndroidEchTransport,
                                 )
                                 "http" -> com.lifeboard.shared.plugin.js.NetworkDiagnostics.diagnoseHttp(
-                                    raw, pluginId, param("url"),
+                                    raw, pluginId, param("url"), com.lifeboard.app.rust.AndroidEchTransport,
                                 )
                                 else -> "{\"ok\":false,\"kind\":\"unknown\",\"durationMs\":0,\"errorKind\":\"invalid\"}"
                             }

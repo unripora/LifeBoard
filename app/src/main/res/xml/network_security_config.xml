@@ -7,5 +7,15 @@
   本配置只影响平台网络栈（含 WebView）；Rust 核心的 HTTP 客户端不走此策略。
 -->
 <network-security-config>
-    <base-config cleartextTrafficPermitted="true" />
+    <!--
+      信任系统 CA 与用户安装的 CA：ECH 方案的沉浸页经本机 MITM 代理出站，
+      需要信任 LifeBoard 生成的每设备 CA（由用户在系统证书安装确认页手动安装，
+      可在系统设置里移除）。仅信任额外用户 CA，不放开证书校验。
+    -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </base-config>
 </network-security-config>

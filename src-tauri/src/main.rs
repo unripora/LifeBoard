@@ -10,8 +10,9 @@ mod network_diag;
 mod platform;
 mod plugins;
 mod proxy_host;
+mod surface_ca;
 mod surface_network;
-mod surface_doh_proxy;
+mod surface_ech_proxy;
 mod surface_window;
 mod sync;
 

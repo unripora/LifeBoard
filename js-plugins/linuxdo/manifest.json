@@ -1,9 +1,9 @@
 {
   "id": "linuxdo",
   "name": "LINUX DO",
-  "version": "0.1.5",
-  "versionCode": 6,
-  "apiVersion": 5,
+  "version": "0.1.6",
+  "versionCode": 7,
+  "apiVersion": 6,
   "entry": "main.js",
   "lifecycle": "onDemand",
   "description": "LINUX DO 客户端：话题卡片速览 + 我的浏览统计 + 沉浸式站点承载。",

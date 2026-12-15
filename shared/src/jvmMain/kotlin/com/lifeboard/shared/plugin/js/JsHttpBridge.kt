@@ -13,6 +13,7 @@ import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -96,9 +97,17 @@ class JsHttpBridge(
     private val webCookieProvider: com.lifeboard.shared.plugin.session.WebCookieProvider? = null,
     private val dohAllowedHosts: Collection<String> = emptyList(),
     private val networkProfilesProvider: () -> String? = { null },
+    /** ECH 出站通道：Android 经 UniFFI 调 Rust 核心注入；为 null 表示不支持。 */
+    private val echTransport: PluginEchTransport? = null,
 ) : HostFunctionDispatcher {
 
     private val networkClients = PluginNetworkClients()
+
+    /** ECH 请求在独立线程池执行，避免同步网络调用占住插件线程。 */
+    private val echExecutor: java.util.concurrent.ExecutorService =
+        java.util.concurrent.Executors.newCachedThreadPool { r ->
+            Thread(r, "js-http-ech").apply { isDaemon = true }
+        }
 
     /** token → 已发出的请求，用于插件卸载时统一取消。 */
     private val inflight = ConcurrentHashMap<String, Call>()
@@ -697,28 +706,22 @@ class JsHttpBridge(
         } catch (_: Exception) {
             return HostFunctionDispatcher.error("插件网络方案配置无效")
         }
-        val explicitDoh = options?.has("doh") == true
-        if (explicitDoh && options?.opt("doh") != "cloudflare") return HostFunctionDispatcher.error("不支持的 DoH 服务")
-        if (explicitDoh && profile != null && profile.mode !in listOf("legacy", "cloudflare")) {
-            return HostFunctionDispatcher.error("插件 DoH 要求与网络方案冲突")
+        val explicitEch = options?.has("doh") == true
+        if (explicitEch && options?.opt("doh") != "ech") return HostFunctionDispatcher.error("不支持的 DoH 服务")
+        if (explicitEch && profile != null && profile.mode !in listOf("legacy", "ech")) {
+            return HostFunctionDispatcher.error("插件 ECH 要求与网络方案冲突")
         }
-        effective = networkClients.apply(effective, profile)
-        if (profile != null) request = request.newBuilder().tag(PluginNetworkProfile::class.java, profile).build()
-        val useDoh = explicitDoh || profile?.mode == "cloudflare"
-        if (useDoh) {
+        val useEch = explicitEch || profile?.mode == "ech"
+        if (useEch) {
             val target = request.url
             if (!target.isHttps || target.username.isNotEmpty() || target.password.isNotEmpty() ||
                 !hostMatchesAllowlist(target.host, dohAllowedHosts) ||
                 ':' in target.host || target.host.all { it.isDigit() || it == '.' } || '.' !in target.host
-            ) return HostFunctionDispatcher.error("DoH 仅允许白名单内的 HTTPS 域名")
-            val route = try {
-                PluginDohRoute.select(effective, target, deadlineNanos, profile?.dohUrl)
-            } catch (_: Exception) {
-                return HostFunctionDispatcher.error("DoH 代理选择失败")
-            }
-            effective = route.client
-            request = request.newBuilder().tag(PluginDohRoute::class.java, route).build()
+            ) return HostFunctionDispatcher.error("ECH 仅允许白名单内的 HTTPS 域名")
+            return launchEch(method, request, session, profile, follow, deadlineNanos)
         }
+        effective = networkClients.apply(effective, profile)
+        if (profile != null) request = request.newBuilder().tag(PluginNetworkProfile::class.java, profile).build()
         // 只有幂等方法才允许默认重试：重复 POST 可能让服务端执行两次
         // （多发一条短信、重复下单），这个锅不能由宿主的默认值来背
         val retryable = options?.optBoolean("retry", method.uppercase() in IDEMPOTENT_METHODS)
@@ -733,9 +736,181 @@ class JsHttpBridge(
             attempt = 1,
             maxAttempts = maxAttempts,
             deadlineNanos = deadlineNanos,
-            origin = origin.takeUnless { useDoh },
+            origin = origin,
         )
         return HostFunctionDispatcher.pending(token)
+    }
+
+    /** ECH 出口失败；`kind` 与 `ctx.http.lastError` 使用同一套分类。 */
+    private class EchFailure(val kind: String, override val message: String) : Exception(message)
+
+    private fun echPlaceholder(): Call = object : Call {
+        @Volatile
+        private var canceled = false
+
+        override fun request(): Request = throw UnsupportedOperationException("ech")
+        override fun execute(): Response = throw UnsupportedOperationException("ech")
+        override fun enqueue(responseCallback: Callback) = throw UnsupportedOperationException("ech")
+        override fun cancel() { canceled = true }
+        override fun isExecuted(): Boolean = true
+        override fun isCanceled(): Boolean = canceled
+        override fun timeout(): okio.Timeout = okio.Timeout.NONE
+        override fun clone(): Call = this
+    }
+
+    /**
+     * 走注入的 ECH 通道（Android 经 UniFFI 调 Rust 核心）。
+     *
+     * 协议细节不在 Kotlin 重复实现；Kotlin 只负责会话 Cookie 维护与逐跳重定向，
+     * 这样 `Set-Cookie` 与跨站凭据剥离语义和 OkHttp 路径保持一致。
+     */
+    private fun launchEch(
+        method: String,
+        initial: Request,
+        session: JsHttpSession,
+        profile: PluginNetworkProfile?,
+        follow: Boolean,
+        deadlineNanos: Long?,
+    ): String {
+        val transport = echTransport
+            ?: return HostFunctionDispatcher.error("当前宿主不支持 ECH")
+        val dohEndpoint = profile?.dohUrl?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return HostFunctionDispatcher.error("ECH 网络方案缺少 DoH 地址")
+        val token = tokenProvider()
+        val task = echPlaceholder()
+        inflight[token] = task
+        echExecutor.execute {
+            try {
+                val result = executeEch(
+                    transport, method, initial, session, profile, dohEndpoint,
+                    follow, deadlineNanos,
+                ) { task.isCanceled() }
+                if (task.isCanceled() || !inflight.remove(token, task)) return@execute
+                runtime.resolveAndDrain(token, result)
+            } catch (failure: EchFailure) {
+                if (task.isCanceled() || !inflight.remove(token, task)) return@execute
+                lastErrorKind = failure.kind
+                runtime.resolveAndDrain(token, error = failure.message)
+            } catch (error: Exception) {
+                if (task.isCanceled() || !inflight.remove(token, task)) return@execute
+                lastErrorKind = "other"
+                runtime.resolveAndDrain(token, error = error.message ?: "网络请求失败")
+            }
+        }
+        return HostFunctionDispatcher.pending(token)
+    }
+
+    internal fun executeEch(
+        transport: PluginEchTransport,
+        methodInput: String,
+        initial: Request,
+        session: JsHttpSession,
+        profile: PluginNetworkProfile?,
+        dohEndpoint: String,
+        follow: Boolean,
+        deadlineNanos: Long?,
+        canceled: () -> Boolean = { false },
+    ): String {
+        var method = methodInput.uppercase()
+        var url = initial.url
+        var body: ByteArray? = initial.body?.let { requestBody ->
+            if (method == "GET" || method == "HEAD") null
+            else okio.Buffer().also { requestBody.writeTo(it) }.readByteArray()
+        }
+        var baseHeaders: List<Pair<String, String>> = initial.headers.map { it.first to it.second }
+            .filterNot { (name, _) ->
+                name.equals("host", true) || name.equals("content-length", true) ||
+                    name.equals("connection", true) || name.equals("accept-encoding", true)
+            }
+        var retriesLeft = if (method in IDEMPOTENT_METHODS) 1 else 0
+        for (hop in 0..ECH_MAX_REDIRECTS) {
+            while (true) {
+                val remaining = remainingMillis(deadlineNanos)
+                if (remaining != null && remaining <= 0) throw EchFailure("timeout", "请求超时")
+                if (canceled()) throw EchFailure("other", "请求已取消")
+                val timeoutMs = (remaining ?: ECH_DEFAULT_TIMEOUT_MS).coerceIn(1L, MAX_TIMEOUT_MS)
+                val headers = buildEchHeaders(baseHeaders, session, url)
+                val payload = buildEchRequestJson(
+                    method, url.toString(), headers, body, dohEndpoint,
+                    profile?.echQueryName, timeoutMs, follow = false, maxBytes = ECH_MAX_RESPONSE_BYTES,
+                )
+                val raw = try {
+                    transport.send(payload)
+                } catch (error: Exception) {
+                    throw EchFailure("other", error.message ?: "ECH 通道不可用")
+                }
+                val reply = parseEchEnvelope(raw)
+                if (!reply.ok) {
+                    val kind = when (reply.kind) {
+                        "timeout", "connect", "dns", "tls" -> reply.kind
+                        else -> "other"
+                    }
+                    val canRetry = kind in setOf("timeout", "connect", "dns") && retriesLeft > 0 &&
+                        (deadlineNanos == null || (remainingMillis(deadlineNanos) ?: 0) > RETRY_BASE_DELAY_MS)
+                    if (canRetry) {
+                        retriesLeft -= 1
+                        Thread.sleep(RETRY_BASE_DELAY_MS)
+                        continue
+                    }
+                    throw EchFailure(kind, reply.message.ifBlank { "网络请求失败" })
+                }
+                if (reply.truncated) {
+                    throw EchFailure("other", "响应体超过 ${ECH_MAX_RESPONSE_BYTES / 1024 / 1024} MiB 上限，已中止读取")
+                }
+                val setCookies = reply.headers
+                    .filter { it.first.equals("set-cookie", true) }
+                    .mapNotNull { okhttp3.Cookie.parse(url, it.second) }
+                if (setCookies.isNotEmpty()) session.jar.saveAll(setCookies)
+                val location = reply.headers
+                    .firstOrNull { it.first.equals("location", true) }?.second
+                if (follow && reply.status in setOf(301, 302, 303, 307, 308) && !location.isNullOrBlank()) {
+                    val next = url.resolve(location.trim())
+                        ?: throw EchFailure("other", "重定向地址无效")
+                    if (!next.isHttps) throw EchFailure("other", "重定向到不支持的协议")
+                    if (next.host != url.host) {
+                        baseHeaders = baseHeaders.filterNot { (name, _) ->
+                            name.equals("cookie", true) || name.equals("authorization", true)
+                        }
+                    }
+                    if (reply.status == 303 ||
+                        ((reply.status == 301 || reply.status == 302) && method != "GET" && method != "HEAD")
+                    ) {
+                        method = "GET"
+                        body = null
+                        baseHeaders = baseHeaders.filterNot { (name, _) -> name.equals("content-type", true) }
+                    }
+                    url = next
+                    break
+                }
+                val responseHeaders = okhttp3.Headers.Builder().apply {
+                    reply.headers.forEach { (name, value) -> add(name, value) }
+                }.build()
+                val contentType = reply.headers
+                    .firstOrNull { it.first.equals("content-type", true) }?.second
+                return buildResponseJson(
+                    reply.status,
+                    isTextual(contentType?.toMediaTypeOrNull()),
+                    reply.body,
+                    responseHeaders,
+                    dnsMode = "ech",
+                    profile = profile,
+                    echAccepted = reply.echAccepted,
+                )
+            }
+        }
+        throw EchFailure("other", "重定向次数过多")
+    }
+
+    /** 没有显式 Cookie 头时，从会话 CookieJar 补齐当前跳的 Cookie。 */
+    private fun buildEchHeaders(
+        base: List<Pair<String, String>>,
+        session: JsHttpSession,
+        url: okhttp3.HttpUrl,
+    ): List<Pair<String, String>> {
+        if (base.any { it.first.equals("cookie", true) }) return base
+        val cookies = session.jar.load(url)
+        if (cookies.isEmpty()) return base
+        return base + ("Cookie" to cookies.joinToString("; ") { "${it.name}=${it.value}" })
     }
 
     /** 距总预算截止还剩多少毫秒；没有显式预算时返回 null */
@@ -1041,7 +1216,6 @@ class JsHttpBridge(
         val bodyBytes = readBounded(response.body)
         val isText = isTextual(response.body?.contentType())
         return buildResponseJson(response.code, isText, bodyBytes, response.headers,
-            dnsMode = response.request.tag(PluginDohRoute::class.java)?.mode,
             profile = response.request.tag(PluginNetworkProfile::class.java))
     }
 
@@ -1061,6 +1235,7 @@ class JsHttpBridge(
         errorMarker: String? = null,
         dnsMode: String? = null,
         profile: PluginNetworkProfile? = null,
+        echAccepted: Boolean? = null,
     ): String {
         val bodyText = if (isText) String(bodyBytes, Charsets.UTF_8) else ""
         val obj = PluginJsonObject()
@@ -1098,6 +1273,7 @@ class JsHttpBridge(
         headers.values("Set-Cookie").forEach { setCookie.put(it) }
         obj.put("setCookie", setCookie)
         if (dnsMode != null) obj.put("dnsMode", dnsMode)
+        if (echAccepted != null) obj.put("echAccepted", echAccepted)
         if (profile != null) {
             obj.put("networkProfileId", profile.id)
             obj.put("networkProfileRevision", profile.revision)
@@ -1159,6 +1335,7 @@ class JsHttpBridge(
         inflight.clear()
         // 停掉未执行的重试：插件都没了，重发只是往外发无主请求
         runCatching { retryScheduler.shutdownNow() }
+        runCatching { echExecutor.shutdownNow() }
     }
 
     private fun PluginJsonArray.stringOrNull(index: Int): String? {
@@ -1208,6 +1385,9 @@ class JsHttpBridge(
 
         /** 有界读取的块大小 */
         private const val CHUNK_BYTES = 8L * 1024
+
+        /** 与 reqwest 默认的 `Policy::limited(10)` 对齐 */
+        private const val ECH_MAX_REDIRECTS = 10
 
         /**
          * 把 JSON 值编成 `application/x-www-form-urlencoded` 字符串。

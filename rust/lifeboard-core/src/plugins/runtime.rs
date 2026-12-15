@@ -51,7 +51,7 @@ impl PluginRuntime {
                 package.manifest.datasets.clone(),
                 package.manifest.consumes.clone(),
             );
-        let supports_doh = async_host.as_ref().is_some_and(|host| host.supports_doh());
+        let supports_ech = async_host.as_ref().is_some_and(|host| host.supports_ech());
         if let Some(host) = async_host {
             dispatcher = dispatcher.with_async_host(host);
         }
@@ -72,8 +72,8 @@ impl PluginRuntime {
         })?;
         // 先注册再设模块：set_modules 会重建上下文并重新安装宿主函数
         engine.set_modules(&package.modules)?;
-        if supports_doh {
-            engine.evaluate("Object.defineProperty(ctx.http, 'supportsDoh', {value:true}); void 0", "lifeboard:http")?;
+        if supports_ech {
+            engine.evaluate("Object.defineProperty(ctx.http, 'supportsEch', {value:true}); void 0", "lifeboard:http")?;
         }
         let exports = engine.evaluate_module(&package.manifest.entry)?;
         let interrupt = engine.interrupt_handle();
@@ -575,7 +575,7 @@ mod tests {
             self.0.start(name, args_json, token, queue)
         }
 
-        fn supports_doh(&self) -> bool {
+        fn supports_ech(&self) -> bool {
             true
         }
     }
@@ -587,7 +587,7 @@ mod tests {
             logs: Arc::new(LogBuffer::default()),
             store: Mutex::new(Vec::new()),
         };
-        let pkg = package("export function check(){ return String(ctx.http.supportsDoh === true); }");
+        let pkg = package("export function check(){ return ctx.http.supportsEch === true; }");
         // 未声明的宿主读不到标志，插件据此隐藏入口而不是发出必然失败的请求
         let plain = PluginRuntime::start(
             &pkg,

@@ -135,6 +135,11 @@ class JsPluginLoader(
      */
     private val surfaceJsonProvider: (suspend (pluginId: String, specJson: String) -> String)? = null,
     private val networkProfilesProvider: () -> String? = { null },
+    /**
+     * ECH 出站通道：Android 经 UniFFI 调 Rust 核心注入；为 null 时宿主不声明
+     * `supportsEch`，绑定 `ech` 方案的请求明确失败而不是回退普通直连。
+     */
+    private val echTransport: PluginEchTransport? = null,
 ) {
 
     /**
@@ -1323,6 +1328,7 @@ class JsPluginLoader(
                 webCookieProvider = webCookieProvider,
                 dohAllowedHosts = manifest.httpAllowlist,
                 networkProfilesProvider = networkProfilesProvider,
+                echTransport = echTransport,
             )
             val crypto = JsCryptoBridge()
             // 数据集总线：写归属由加载器绑定，读必须命中 manifest.consumes 且已授权

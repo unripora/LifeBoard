@@ -1,0 +1,5 @@
+# 统一 Rust 工具链入口：fluxdo-net 使用 edition 2024，最低需要 1.96
+# （各 crate 的 Cargo.toml rust-version 同步标注为 1.96，避免旧版工具链误解析）。
+# 不声明 components 以免离线环境触发补装；格式/静态检查组件按需自行安装。
+[toolchain]
+channel = "stable"

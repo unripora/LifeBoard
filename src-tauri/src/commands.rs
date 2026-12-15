@@ -77,6 +77,17 @@ pub async fn bridge_call(
         }
         return Ok(value);
     }
+    // 沉浸页本地 CA 的查看/安装/卸载：与容器一样不依赖 Rust 核心，
+    // 核心未就绪时也能在设置页处理证书。
+    if method.starts_with("surface.cert.") {
+        let value = match dispatch_surface_cert(&app, &method) {
+            Ok(result) => lifeboard_core::bridge::envelope_ok(result),
+            Err(message) => lifeboard_core::bridge::envelope_err(
+                &lifeboard_core::bridge::BridgeError::new("surface_cert", message),
+            ),
+        };
+        return Ok(value);
+    }
     let result = tauri::async_runtime::spawn_blocking(move || {
         // 窗口先于核心创建：首批调用等装配结束（失败立即带原因返回），不直接报错
         let host = app
@@ -302,6 +313,19 @@ pub fn dispatch_surface_container(
         // 同一时刻只有一个沉浸窗口，实例 id 暂不参与隔离
         "surface.container.minimize" => Ok(surface_impl::minimize(app)),
         "surface.container.close" => Ok(surface_impl::close(app)),
+        other => Err(format!("未知方法：{other}")),
+    }
+}
+
+/// 桥方法 `surface.cert.*` 的桌面实现。
+///
+/// 只暴露「看状态 / 安装 / 卸载」三个动作，且安装与卸载都必须由用户在设置页
+/// 显式点击触发；宿主不会在打开沉浸页时自动信任自签根证书。
+pub fn dispatch_surface_cert(app: &AppHandle, method: &str) -> Result<Value, String> {
+    match method {
+        "surface.cert.status" => crate::surface_ca::status(app),
+        "surface.cert.install" => crate::surface_ca::install(app),
+        "surface.cert.uninstall" => crate::surface_ca::uninstall(app),
         other => Err(format!("未知方法：{other}")),
     }
 }

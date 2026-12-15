@@ -67,7 +67,9 @@ function readCache(tab: Tab): TopicSummary[] | null {
 async function loadTopics(tab: Tab): Promise<string> {
     try {
         const res = await cardGet(listUrl(tab));
-        const route = res.dnsMode === 'cloudflare' ? ' · DoH' : res.dnsMode === 'proxy' ? ' · 代理' : '';
+        const route = res.dnsMode === 'ech'
+            ? ' · ECH'
+            : res.dnsMode === 'proxy' ? ' · 代理' : '';
         if (!res.ok) return `HTTP ${res.status}${route}`;
         const topics = parseTopics(res.json ?? parseJson(res.body), PAGE_SIZE);
         if (!topics.length) return `未取得话题${route}`;

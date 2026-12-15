@@ -1260,6 +1260,16 @@ internal open class UniffiVTableCallbackInterfaceHostSyncTransport(
 
 
 
+
+
+
+
+
+
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -1275,7 +1285,17 @@ internal open class UniffiVTableCallbackInterfaceHostSyncTransport(
 // when the library is loaded.
 internal interface IntegrityCheckingUniffiLib : Library {
     // Integrity check functions only
-    fun uniffi_lifeboard_core_checksum_method_corehandle_bridge_call(
+    fun uniffi_lifeboard_core_checksum_func_device_ca_ensure(
+): Short
+fun uniffi_lifeboard_core_checksum_func_ech_http_send(
+): Short
+fun uniffi_lifeboard_core_checksum_func_ech_proxy_start(
+): Short
+fun uniffi_lifeboard_core_checksum_func_ech_proxy_stop(
+): Short
+fun uniffi_lifeboard_core_checksum_func_ech_resolve_host(
+): Short
+fun uniffi_lifeboard_core_checksum_method_corehandle_bridge_call(
 ): Short
 fun uniffi_lifeboard_core_checksum_method_corehandle_core_version(
 ): Short
@@ -1630,6 +1650,16 @@ fun uniffi_lifeboard_core_fn_method_hostsynctransport_get(`ptr`: Pointer,`url`: 
 ): RustBuffer.ByValue
 fun uniffi_lifeboard_core_fn_method_hostsynctransport_put(`ptr`: Pointer,`url`: RustBuffer.ByValue,`body`: RustBuffer.ByValue,`ifMatch`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_lifeboard_core_fn_func_device_ca_ensure(`dataDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_lifeboard_core_fn_func_ech_http_send(`requestJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_lifeboard_core_fn_func_ech_proxy_start(`dataDir`: RustBuffer.ByValue,`dohEndpoint`: RustBuffer.ByValue,`echQueryName`: RustBuffer.ByValue,`domains`: RustBuffer.ByValue,`caCertPem`: RustBuffer.ByValue,`caKeyPem`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_lifeboard_core_fn_func_ech_proxy_stop(`dataDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_lifeboard_core_fn_func_ech_resolve_host(`dohEndpoint`: RustBuffer.ByValue,`host`: RustBuffer.ByValue,`echQueryName`: RustBuffer.ByValue,`timeoutMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun ffi_lifeboard_core_rustbuffer_alloc(`size`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun ffi_lifeboard_core_rustbuffer_from_bytes(`bytes`: ForeignBytes.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1756,6 +1786,21 @@ private fun uniffiCheckContractApiVersion(lib: IntegrityCheckingUniffiLib) {
 }
 @Suppress("UNUSED_PARAMETER")
 private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
+    if (lib.uniffi_lifeboard_core_checksum_func_device_ca_ensure() != 33915.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_lifeboard_core_checksum_func_ech_http_send() != 7925.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_lifeboard_core_checksum_func_ech_proxy_start() != 53545.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_lifeboard_core_checksum_func_ech_proxy_stop() != 18803.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_lifeboard_core_checksum_func_ech_resolve_host() != 2686.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_lifeboard_core_checksum_method_corehandle_bridge_call() != 20448.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2121,6 +2166,29 @@ public object FfiConverterUInt: FfiConverter<UInt, Int> {
 
     override fun write(value: UInt, buf: ByteBuffer) {
         buf.putInt(value.toInt())
+    }
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterULong: FfiConverter<ULong, Long> {
+    override fun lift(value: Long): ULong {
+        return value.toULong()
+    }
+
+    override fun read(buf: ByteBuffer): ULong {
+        return lift(buf.getLong())
+    }
+
+    override fun lower(value: ULong): Long {
+        return value.toLong()
+    }
+
+    override fun allocationSize(value: ULong) = 8UL
+
+    override fun write(value: ULong, buf: ByteBuffer) {
+        buf.putLong(value.toLong())
     }
 }
 
@@ -7352,4 +7420,73 @@ public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.Str
         }
     }
 }
+        /**
+         * `device_ca_ensure(dataDir)`：读取或生成每设备 CA，返回证书内容、路径与指纹。
+         *
+         * 目录固定在 `<dataDir>/surface-ca/`，私钥文件只写入应用私有目录（不进入共享存储）。
+         */ fun `deviceCaEnsure`(`dataDir`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_func_device_ca_ensure(
+        FfiConverterString.lower(`dataDir`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * `ech_http_send(requestJson)`：经 DoH + ECH 指纹出口发送一次 HTTP 请求。
+         *
+         * 请求 JSON：
+         * `{method,url,headers:[[k,v]],bodyBase64?,dohEndpoint,echQueryName?,timeoutMs,follow,maxBytes?}`
+         *
+         * 返回结果与失败都使用统一信封；响应头保留重复顺序，响应体以 base64 返回。
+         */ fun `echHttpSend`(`requestJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_func_ech_http_send(
+        FfiConverterString.lower(`requestJson`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * `ech_proxy_start`：为沉浸页启动本地 ECH MITM 回环代理，返回监听端口。
+         *
+         * 同一 `dataDir` 至多一个监听；配置变化时先停旧实例再起新实例。
+         */ fun `echProxyStart`(`dataDir`: kotlin.String, `dohEndpoint`: kotlin.String, `echQueryName`: kotlin.String?, `domains`: List<kotlin.String>, `caCertPem`: kotlin.String, `caKeyPem`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_func_ech_proxy_start(
+        FfiConverterString.lower(`dataDir`),FfiConverterString.lower(`dohEndpoint`),FfiConverterOptionalString.lower(`echQueryName`),FfiConverterSequenceString.lower(`domains`),FfiConverterString.lower(`caCertPem`),FfiConverterString.lower(`caKeyPem`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * `ech_proxy_stop`：停止并释放该数据目录对应的本地代理。
+         */ fun `echProxyStop`(`dataDir`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_func_ech_proxy_stop(
+        FfiConverterString.lower(`dataDir`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * `ech_resolve_host`：通过方案 DoH（含可选公共 ECH 入口）解析主机，返回地址条数。
+         */ fun `echResolveHost`(`dohEndpoint`: kotlin.String, `host`: kotlin.String, `echQueryName`: kotlin.String?, `timeoutMs`: kotlin.ULong): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_func_ech_resolve_host(
+        FfiConverterString.lower(`dohEndpoint`),FfiConverterString.lower(`host`),FfiConverterOptionalString.lower(`echQueryName`),FfiConverterULong.lower(`timeoutMs`),_status)
+}
+    )
+    }
+    
+
 

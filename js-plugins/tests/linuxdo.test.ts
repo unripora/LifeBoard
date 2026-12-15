@@ -36,8 +36,8 @@ function setupNetwork() {
     const store = new Map<string, string>();
     const calls: any[] = [];
     const http = {
-        supportsDoh: true,
-        mode: 'cloudflare',
+        supportsEch: true,
+        mode: 'ech',
         get: async (url: string, options?: unknown) => {
             calls.push({ url, options });
             return { ok: true, dnsMode: options ? http.mode : undefined,
@@ -55,9 +55,9 @@ test('默认关闭，开启后显示真实解析或代理，关闭恢复原请�
     const {http, calls} = setupNetwork();
     await onAction('refresh');
     assert.equal(calls[0].options, undefined);
-    assert.match(JSON.stringify(await onAction('doh-toggle')), /关闭 Cloudflare DoH/);
-    assert.match(JSON.stringify(await onAction('refresh')), /最新 已更新 · DoH/);
-    assert.equal(calls[2].options.doh, 'cloudflare');
+    assert.match(JSON.stringify(await onAction('doh-toggle')), /关闭 ECH 直连/);
+    assert.match(JSON.stringify(await onAction('refresh')), /最新 已更新 · ECH/);
+    assert.equal(calls[2].options.doh, 'ech');
     assert.equal(calls[3].options.followRedirects, false);
     http.mode = 'proxy';
     assert.match(JSON.stringify(await onAction('refresh')), /最新 已更新 · 代理/);
@@ -68,9 +68,9 @@ test('默认关闭，开启后显示真实解析或代理，关闭恢复原请�
 
 test('旧宿主拒绝开启，已保存开启状态时不静默退回普通请求', async () => {
     const {http, calls, store} = setupNetwork();
-    http.supportsDoh = false;
+    http.supportsEch = false;
     assert.equal((await onAction('doh-toggle')).type, 'showMessage');
-    store.set('network.doh', 'cloudflare');
+    store.set('network.doh', 'ech');
     assert.match(JSON.stringify(await onAction('refresh')), /请求已暂停/);
     assert.equal(calls.length, 0);
     await onAction('doh-toggle');
@@ -89,5 +89,5 @@ test('未确认模式不写缓存，资料卡仅在沉浸页失败后使用 DoH'
     assert.equal(calls.length, 2);
     globalThis.ctx.surface.json = async () => {throw Error('未开窗')};
     await onAction('profile-load');
-    assert.equal(calls[2].options.doh, 'cloudflare');
+    assert.equal(calls[2].options.doh, 'ech');
 });

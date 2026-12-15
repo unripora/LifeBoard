@@ -305,6 +305,18 @@ export interface SurfaceEnterResultDto {
   state: string
 }
 
+/** 沉浸页本地 CA 状态（`surface.cert.status`，桌面端安装后返回同一结构） */
+export interface SurfaceCertStatusDto {
+  /** 当前平台是否支持安装本地 CA */
+  supported: boolean
+  /** 应用数据目录里是否已有可用 CA（首次安装/打开时生成） */
+  generated: boolean
+  /** 是否已出现在「当前用户 → 受信任的根证书颁发机构」 */
+  installed: boolean
+  /** SHA-1 指纹（大写无分隔），便于用户在证书管理器里核对 */
+  thumbprint?: string
+}
+
 /** 沉浸页地址配置（`surface.config.get/set`） */
 export interface SurfaceConfigDto {
   pluginId: string
@@ -1579,6 +1591,24 @@ export interface BridgeMethods {
   'surface.container.minimize': {
     params: undefined
     result: { minimized: boolean }
+  }
+  /**
+   * 沉浸页本地 CA 的查看 / 安装 / 卸载（仅 Windows 桌面壳实现）。
+   *
+   * ECH MITM 代理要用每设备 CA 重新签发叶子证书，浏览器必须信任它；
+   * 安装与卸载只由用户在设置页显式触发，宿主不会自动写入根证书存储。
+   */
+  'surface.cert.status': {
+    params: undefined
+    result: SurfaceCertStatusDto
+  }
+  'surface.cert.install': {
+    params: undefined
+    result: SurfaceCertStatusDto
+  }
+  'surface.cert.uninstall': {
+    params: undefined
+    result: SurfaceCertStatusDto
   }
   /**
    * 宿主读取当前站点页面的结构化信息（阶段 4）。

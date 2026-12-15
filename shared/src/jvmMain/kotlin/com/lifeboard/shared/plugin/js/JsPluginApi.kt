@@ -86,10 +86,18 @@ object JsPluginApi {
      * 「此版本暂不支持」占位」。因此发布时必须同步重新打包内置插件并递增
      * `versionCode`，并在发布说明里写明「旧插件包需重新安装」。
      *
+     * 6：**`ctx.http` ECH 契约改名**（破坏性，旧 `supportsDoh` / `doh:'cloudflare'` 不再识别）：
+     *    - 能力探测 `ctx.http.supportsDoh` → `ctx.http.supportsEch`
+     *    - `options.doh` 只接受 `'ech'`（旧值 `'cloudflare'` 明确报错）
+     *    - 响应 `dnsMode` 走 ECH 时返回 `'ech'`（原 `'cloudflare'`），`networkMode` 同理
+     *    - 响应新增 `echAccepted`：对端是否接受 ECH 配置
+     *    旧宿主对 `supportsEch` 返回 undefined，新插件不会误走 ECH 路径；
+     *    旧插件换用旧能力名时会被明确拒绝而不是静默降级。
+     *
      * 注意：[com.lifeboard.plugin.api.PluginApi.VERSION] 与这里的 [CURRENT] 是两套，
      * 不要拿来互相比较——前者描述编译期契约，后者描述宿主注入的函数集。
      */
-    const val CURRENT: Int = 5
+    const val CURRENT: Int = 6
 
     /**
      * 未声明 `apiVersion` 时按这一版处理。
@@ -177,10 +185,15 @@ object JsPluginApi {
             // 声明式读取沉浸页：只读、限流、结果限 64 KB；需 manifest.requires 声明
             "ctx.auth.ensureSession",
             "ctx.surface.json",
-            "说明：仅当 ctx.http.supportsDoh 为 true 时，白名单 HTTPS 请求可指定 doh=cloudflare，代理优先且不自动跳转",
+            "说明：仅当 ctx.http.supportsEch 为 true 时，白名单 HTTPS 请求可指定 doh=ech，代理优先且不自动跳转",
             "ctx.surface.read",
             "说明：ctx.surface.read 仅 Android 独立沉浸容器可用，需在 manifest.requires 声明 ctx.surface.read；" +
                 "只读且只接受声明式规格（选择器 + 字段映射），每分钟 30 次、结果 ≤64KB",
+        ),
+        6 to listOf(
+            "ctx.http.supportsEch（替换 supportsDoh）",
+            "options.doh 只接受 'ech'（替换 'cloudflare'）",
+            "响应 dnsMode / networkMode 走 ECH 时为 'ech'；响应新增 echAccepted",
         ),
     )
 

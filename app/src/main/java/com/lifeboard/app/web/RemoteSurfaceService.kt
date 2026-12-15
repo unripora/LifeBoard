@@ -111,8 +111,8 @@ class RemoteSurfaceService : Service() {
         skinScript = data?.getString(SurfaceLaunchOptions.EXTRA_SKIN_SCRIPT),
         skinStyle = data?.getString(SurfaceLaunchOptions.EXTRA_SKIN_STYLE),
         dohEndpoint = data?.getString(SurfaceLaunchOptions.EXTRA_DOH_ENDPOINT),
-        upstreamHost = data?.getString(SurfaceLaunchOptions.EXTRA_UPSTREAM_HOST),
-        upstreamPort = data?.getInt(SurfaceLaunchOptions.EXTRA_UPSTREAM_PORT, 0)?.takeIf { it > 0 },
+        echQueryName = data?.getString(SurfaceLaunchOptions.EXTRA_ECH_QUERY_NAME),
+        echDomains = data?.getStringArrayList(SurfaceLaunchOptions.EXTRA_ECH_DOMAINS).orEmpty(),
     )
 
     private fun handle(message: Message) {

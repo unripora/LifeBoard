@@ -3,7 +3,7 @@ name = "lifeboard-shell"
 version = "1.0.0"
 description = "LifeBoard Tauri 2 桌面外壳（Windows x64）"
 edition = "2021"
-rust-version = "1.77"
+rust-version = "1.96"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -18,6 +18,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # 桌面同进程核心（Phase 8.6 阶段 A）：与 Android/测试共用同一份 Rust 业务实现
 lifeboard-core = { path = "../rust/lifeboard-core" }
+# 路线 B：DoH + ECH + 浏览器指纹网络核心（移植自 FluxDO net_core，GPL-3.0，见 rust/fluxdo-net/LICENSE）
+fluxdo_net = { path = "../rust/fluxdo-net" }
 # 阶段 B：桌面插件宿主（HTTP / 插件包 / 凭据 / 文件选择）
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "cookies", "gzip", "json", "blocking"] }
 cookie_store = "0.21"
@@ -34,6 +36,8 @@ base64 = "0.22"
 rfd = "0.15"
 chrono = "0.4"
 sha2 = "0.10"
+# 每设备 CA 的 SHA-1 指纹（Windows 证书存储按 SHA-1 精确增删）；锁文件已有同版本，无新增传递依赖
+sha1 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"
@@ -52,8 +56,7 @@ windows-core = "0.62"
 winreg = "0.56"
 
 [features]
-default = ["immersive-m0"]
-# 仅供 Windows 同窗原型，默认发行版不开启 Tauri 的不稳定接口。
+default = ["immersive-m0"]# 仅供 Windows 同窗原型，默认发行版不开启 Tauri 的不稳定接口。
 immersive-m0 = ["tauri/unstable", "windows/Win32_UI_WindowsAndMessaging", "windows/Win32_UI_Input_KeyboardAndMouse", "windows/Win32_Graphics_Gdi", "windows/Win32_UI_Shell"]
 # 打开后从内置的 frontendDist（web/dist）加载页面；不开则是 dev 模式、加载 devUrl。
 # `cargo tauri build` 会自动打开它；直接用 cargo build/run 时必须显式 `--features custom-protocol`。
@@ -65,3 +68,11 @@ codegen-units = 1
 lto = true
 opt-level = "s"
 strip = true
+
+# `[patch]` 只对工作区根清单生效：桌面壳是独立工作区根，必须在这里重复声明
+# `rust/fluxdo-net` 用到的 rama 子 crate 裁剪版本，否则会退回未打补丁的 git 版本。
+[patch."https://github.com/plabayo/rama"]
+rama-crypto = { path = "../rust/fluxdo-net/vendor/rama-crypto" }
+rama-quic = { path = "../rust/fluxdo-net/vendor/rama-quic" }
+rama-http-types = { path = "../rust/fluxdo-net/vendor/rama-http-types" }
+rama-http-core = { path = "../rust/fluxdo-net/vendor/rama-http-core" }

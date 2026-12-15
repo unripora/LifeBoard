@@ -6,7 +6,7 @@
 //!   隔离，避免一个插件继承另一个插件的登录态。
 //! - 用户主动选择新方案：每个插件实例使用独立浏览器目录，多个插件共享同一
 //!   网络方案时仍隔离各自的浏览数据。
-//! - Cloudflare DoH 需要本地回环代理解析，浏览器路线尚未通过门禁，明确拒绝。
+//! - 绑定 `ech` 方案的插件沉浸页使用本地 ECH MITM 回环代理（每设备 CA）。
 use lifeboard_core::platform::SettingsStore;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -25,7 +25,7 @@ pub(crate) struct BrowserRoute {
     /// (方案 ID, 版本, 模式)，仅在用户主动选择方案时出现。
     pub(crate) profile: Option<(String, u64, String)>,
     pub(crate) doh_endpoint: Option<String>,
-    pub(crate) upstream_proxy: Option<(String, u16)>,
+    pub(crate) ech_query_name: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -36,10 +36,23 @@ pub(crate) struct BrowserSetup {
     pub(crate) args: String,
     /// 生效方案摘要，用于日志与复用判断。
     pub(crate) profile: Option<(String, u64, String)>,
-    /// 浏览器是否使用本地 Cloudflare DoH 回环代理。
-    pub(crate) uses_doh_proxy: bool,
+    /// 浏览器是否使用本地 ECH MITM 回环代理。
+    pub(crate) ech_mitm: bool,
     pub(crate) doh_endpoint: Option<String>,
-    pub(crate) upstream_proxy: Option<(String, u16)>,
+    pub(crate) ech_query_name: Option<String>,
+}
+
+impl BrowserSetup {
+    /// 新旧环境能否共用同一个本地代理（数据目录、端点与公共 ECH 入口一致）。
+    ///
+    /// 代理缓存按数据目录键控，方案变化时必须先释放旧代理再重建。
+    pub(crate) fn keeps_browser_proxy(&self, next: &Self) -> bool {
+        self.data_dir == next.data_dir
+            && self.doh_endpoint == next.doh_endpoint
+            && self.ech_query_name == next.ech_query_name
+            && self.ech_mitm
+            && next.ech_mitm
+    }
 }
 
 /// 把选中的方案翻译成浏览器路线。`selected` 为 None 表示未启用新方案。
@@ -55,7 +68,7 @@ pub(crate) fn decide_browser_route(
             dedicated: true,
             profile: None,
             doh_endpoint: None,
-            upstream_proxy: None,
+            ech_query_name: None,
         });
     };
     let (proxy, direct) = match profile.mode.as_str() {
@@ -67,25 +80,18 @@ pub(crate) fn decide_browser_route(
             let port = profile.port.ok_or("网络方案缺少代理端口")?;
             (Some(format!("http://{host}:{port}")), false)
         }
-        "cloudflare" => (None, false),
+        "ech" => (None, false),
         _ => return Err("不支持的插件网络方案".into()),
     };
     let doh_endpoint = profile.doh_url;
-    let upstream_proxy = if profile.mode == "cloudflare" {
-        match (profile.upstream_host, profile.upstream_port) {
-            (Some(host), Some(port)) => Some((host, port)),
-            _ => None,
-        }
-    } else {
-        None
-    };
+    let ech_query_name = profile.ech_query_name;
     Ok(BrowserRoute {
         proxy,
         direct,
         dedicated: true,
         profile: Some((profile.id, profile.revision, profile.mode)),
         doh_endpoint,
-        upstream_proxy,
+        ech_query_name,
     })
 }
 
@@ -132,45 +138,6 @@ fn normalize_proxy(value: &str) -> String {
     }
 }
 
-/// 把既有的 HTTP 代理地址（`host:port` 或带 `http://`）转成上游 (主机, 端口)。
-/// 只接受普通 HTTP 代理，SOCKS 等方案不支持作为上游。
-fn proxy_host_port(raw: &str) -> Option<(String, u16)> {
-    let text = raw.trim();
-    if text.is_empty() {
-        return None;
-    }
-    let url = reqwest::Url::parse(&normalize_proxy(text)).ok()?;
-    if url.scheme() != "http" {
-        return None;
-    }
-    let host = url
-        .host_str()?
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .to_string();
-    let port = url.port().or_else(|| Some(80))?;
-    (!host.is_empty()).then_some((host, port))
-}
-
-/// 方案未填写上游代理时，沿用既有的出口代理（手动设置或 Windows 系统代理），
-/// 避免本地 DoH 代理把原本走代理的浏览器流量强制改成直连。
-/// `proxy_mode=off` 明确直连，不继承；缺省与 `system` 行为一致。
-fn inherited_upstream(
-    settings: Option<&dyn SettingsStore>,
-    legacy_proxy: Option<&str>,
-) -> Option<(String, u16)> {
-    let mode = settings
-        .map(|store| store.get(crate::plugins::proxy::MODE_KEY))
-        .unwrap_or_default();
-    match mode.trim() {
-        crate::plugins::proxy::MODE_OFF => None,
-        crate::plugins::proxy::MODE_MANUAL => legacy_proxy.and_then(proxy_host_port),
-        _ => crate::plugins::proxy::system_proxy()
-            .as_deref()
-            .and_then(proxy_host_port),
-    }
-}
-
 /// 按插件 ID 与实例 ID 生成稳定目录，路径中不保留原始标识。
 pub(crate) fn browser_profile_dir(base: &Path, plugin_id: &str, instance_id: &str) -> PathBuf {
     let mut hasher = Sha256::new();
@@ -211,14 +178,11 @@ pub(crate) fn browser_setup(
         .as_ref()
         .map(|settings| legacy_browser_proxy(settings.as_ref()))
         .unwrap_or((None, false));
-    let mut route = decide_browser_route(selected, legacy_proxy.clone(), legacy_direct)?;
-    let uses_doh_proxy = route
+    let route = decide_browser_route(selected, legacy_proxy.clone(), legacy_direct)?;
+    let ech_mitm = route
         .profile
         .as_ref()
-        .is_some_and(|(_, _, mode)| mode == "cloudflare");
-    if uses_doh_proxy && route.upstream_proxy.is_none() {
-        route.upstream_proxy = inherited_upstream(settings.as_deref(), legacy_proxy.as_deref());
-    }
+        .is_some_and(|(_, _, mode)| mode == "ech");
     let data_dir = if route.dedicated {
         let base = app
             .path()
@@ -228,14 +192,28 @@ pub(crate) fn browser_setup(
     } else {
         None
     };
-    let args = if uses_doh_proxy {
+    let args = if ech_mitm {
         let dir = data_dir
             .as_deref()
-            .ok_or("DoH 代理缺少浏览器数据目录")?;
-        let port = crate::surface_doh_proxy::ensure(
+            .ok_or("ECH 代理缺少浏览器数据目录")?;
+        let endpoint = route
+            .doh_endpoint
+            .as_deref()
+            .ok_or("ECH 网络方案需要配置 DoH 地址")?;
+        let ca = crate::surface_ca::ensure(app)?;
+        if !crate::surface_ca::installed(&ca)? {
+            return Err("沉浸页 ECH 代理需要先安装本地 CA：请到「设置 → 插件 HTTP 网络方案」安装".into());
+        }
+        let domains = ech_domains(app, plugin_id);
+        if domains.is_empty() {
+            return Err("插件 manifest 没有可用的 httpAllowlist 域名，无法应用 ECH".into());
+        }
+        let port = crate::surface_ech_proxy::ensure(
             dir,
-            route.doh_endpoint.as_deref(),
-            route.upstream_proxy.clone(),
+            endpoint,
+            route.ech_query_name.as_deref(),
+            &domains,
+            &ca,
         )?;
         surface_browser_args(Some(&format!("http://127.0.0.1:{port}")), false)
     } else {
@@ -245,20 +223,59 @@ pub(crate) fn browser_setup(
         args,
         data_dir,
         profile: route.profile,
-        uses_doh_proxy,
+        ech_mitm,
         doh_endpoint: route.doh_endpoint,
-        upstream_proxy: route.upstream_proxy,
+        ech_query_name: route.ech_query_name,
     })
 }
 
-/// 浏览器环境销毁或重建时释放对应数据目录的 DoH 回环监听。
-pub(crate) fn release_doh_proxy(setup: &BrowserSetup) {
-    if let (true, Some(dir)) = (setup.uses_doh_proxy, setup.data_dir.as_deref()) {
-        crate::surface_doh_proxy::release(
-            dir,
-            setup.doh_endpoint.as_deref(),
-            setup.upstream_proxy.clone(),
-        );
+/// 插件 manifest 的 `httpAllowlist` 转成 ECH 域名表。
+///
+/// 通配写法（`*.example.com`）在 ECH 策略里按后缀匹配，需要先去掉 `*.` 前缀；
+/// 非法条目交给策略层过滤，这里只做大小写与空白归一。
+fn ech_domains(app: &AppHandle, plugin_id: &str) -> Vec<String> {
+    app.state::<crate::core_host::HostState>()
+        .wait_ready(std::time::Duration::from_millis(500))
+        .ok()
+        .and_then(|core| core.plugin_registry())
+        .and_then(|registry| registry.find(plugin_id))
+        .map(|loaded| {
+            loaded
+                .package
+                .manifest
+                .http_allowlist
+                .iter()
+                .map(|entry| {
+                    entry
+                        .trim()
+                        .trim_start_matches("*.")
+                        .trim_end_matches('.')
+                        .to_ascii_lowercase()
+                })
+                .filter(|entry| !entry.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 浏览器环境销毁或重建时释放对应数据目录的本地回环监听。
+pub(crate) fn release_browser_proxy(setup: &BrowserSetup) {
+    let Some(dir) = setup.data_dir.as_deref() else {
+        return;
+    };
+    if setup.ech_mitm {
+        crate::surface_ech_proxy::release(dir);
+    }
+}
+
+/// 重建环境后处理旧代理。
+///
+/// ECH 代理按数据目录键控：同一目录的新 `ensure` 已经替换并停掉旧实例，
+/// 这里再释放会把刚建好的监听一起关掉，所以同目录 ECH→ECH 直接跳过。
+pub(crate) fn release_replaced_proxy(previous: &BrowserSetup, next: &BrowserSetup) {
+    let same_ech_dir = previous.ech_mitm && next.ech_mitm && previous.data_dir == next.data_dir;
+    if !same_ech_dir {
+        release_browser_proxy(previous);
     }
 }
 
@@ -274,8 +291,7 @@ mod tests {
             host: Some("127.0.0.1".into()),
             port: Some(3128),
             doh_url: None,
-            upstream_host: None,
-            upstream_port: None,
+            ech_query_name: None,
         }
     }
 
@@ -320,14 +336,14 @@ mod tests {
     }
 
     #[test]
-    fn cloudflare_方案使用本地回环代理且保持直连标记() {
-        let route = decide_browser_route(Some(profile("cloudflare")), Some("http://old:8080".into()), true).unwrap();
+    fn ech_方案使用本地回环代理且保持直连标记() {
+        let route = decide_browser_route(Some(profile("ech")), Some("http://old:8080".into()), true).unwrap();
         assert_eq!(route.proxy, None);
         assert!(!route.direct);
         assert!(route.dedicated);
         assert_eq!(
             route.profile.unwrap(),
-            ("p".to_string(), 2, "cloudflare".to_string())
+            ("p".to_string(), 2, "ech".to_string())
         );
     }
 
@@ -356,53 +372,6 @@ mod tests {
             "surface-browser"
         );
         assert!(!a.to_string_lossy().contains("plugin-a"));
-    }
-
-    #[test]
-    fn 上游代理地址解析只接受普通_http() {
-        assert_eq!(
-            proxy_host_port("127.0.0.1:7890"),
-            Some(("127.0.0.1".to_string(), 7890))
-        );
-        assert_eq!(
-            proxy_host_port("http://proxy.example:8080"),
-            Some(("proxy.example".to_string(), 8080))
-        );
-        assert_eq!(
-            proxy_host_port("http://[::1]:7890"),
-            Some(("::1".to_string(), 7890))
-        );
-        assert_eq!(proxy_host_port("http://proxy.example"), Some(("proxy.example".to_string(), 80)));
-        assert!(proxy_host_port("socks5://127.0.0.1:1080").is_none());
-        assert!(proxy_host_port("  ").is_none());
-    }
-
-    struct FakeSettings(std::collections::BTreeMap<String, String>);
-
-    impl SettingsStore for FakeSettings {
-        fn get(&self, key: &str) -> String {
-            self.0.get(key).cloned().unwrap_or_default()
-        }
-        fn put(&self, _key: &str, _value: &str) {}
-        fn contains(&self, key: &str) -> bool {
-            self.0.contains_key(key)
-        }
-    }
-
-    #[test]
-    fn 未填上游代理时按既有手动或系统代理继承并尊重关闭() {
-        let mut values = std::collections::BTreeMap::new();
-        values.insert("proxy_mode".to_string(), "manual".to_string());
-        let manual = FakeSettings(values);
-        assert_eq!(
-            inherited_upstream(Some(&manual), Some("http://127.0.0.1:7890")),
-            Some(("127.0.0.1".to_string(), 7890))
-        );
-
-        let mut values = std::collections::BTreeMap::new();
-        values.insert("proxy_mode".to_string(), "off".to_string());
-        let off = FakeSettings(values);
-        assert_eq!(inherited_upstream(Some(&off), Some("http://127.0.0.1:7890")), None);
     }
 
     #[test]

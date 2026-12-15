@@ -82,15 +82,19 @@ foreach ($abi in $requested) {
     }
 
     $clang = Join-Path $toolchain ("{0}{1}-clang.cmd" -f $abiMap[$abi].Clang, $minApi)
+    $clangxx = Join-Path $toolchain ("{0}{1}-clang++.cmd" -f $abiMap[$abi].Clang, $minApi)
     if (-not (Test-Path $clang)) {
         throw "找不到 NDK 链接器：$clang（检查 NDK 版本是否包含 API $minApi）"
     }
 
     $envVar = "CARGO_TARGET_" + ($triple.ToUpper() -replace "-", "_") + "_LINKER"
     Set-Item -Path "Env:$envVar" -Value $clang
-    # rusqlite 的 bundled SQLite 由 cc crate 编译，必须同时给出目标编译器与归档器，
-    # 否则它会退回宿主 cl.exe，交叉编译在 C 阶段就失败。
+    # rusqlite 的 bundled SQLite / BoringSSL 的 C/C++ 由 cc crate 编译，必须同时给出目标
+    # 编译器与归档器，否则它会退回宿主 cl.exe，交叉编译在 C/C++ 阶段就失败。
     Set-Item -Path "Env:CC_$triple" -Value $clang
+    if (Test-Path $clangxx) {
+        Set-Item -Path "Env:CXX_$triple" -Value $clangxx
+    }
     Set-Item -Path "Env:AR_$triple" -Value (Join-Path $toolchain "llvm-ar.exe")
     $env:RUSTFLAGS = "-C link-arg=-Wl,-z,max-page-size=16384"
 
