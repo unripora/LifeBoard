@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { bridge } from '../../bridge'
 import type { PluginProxyAllowlistDto } from '../../bridge/types'
 import { HintTip } from './HintTip'
+import { PluginProfilePicker } from './NetworkProfilesPanel'
 
 /**
  * 插件详情页的「网络与代理」块（M7b）。
@@ -95,6 +96,8 @@ export function PluginNetworkBlock({ pluginId }: { pluginId: string }) {
       onToggle={(event) => setOpen(event.currentTarget.open)}
     >
       <summary>网络与代理</summary>
+
+      {open && <PluginProfilePicker key={pluginId} pluginId={pluginId} />}
 
       <div className="lb-kv">
         <div>

@@ -22,6 +22,7 @@
 
 /// <reference path="../types/index.d.ts" />
 
+import { cardGet } from './network.js';
 import type { FeedItem, UiNode } from '../types/plugin-contract.js';
 import type { CurrentUser, ReadStats, ReadTopic, SiteTotals, TrustRequirement } from './forum.js';
 import {
@@ -249,15 +250,15 @@ async function fetchSiteJson(url: string): Promise<unknown | null> {
     try {
         // 同源请求带真实浏览器指纹，能过 Cloudflare
         return await ctx.surface.json({ url });
-    } catch (error) {
-        ctx.log.w('LinuxDo', `沉浸页取数失败，回退 ctx.http：${messageOf(error)}`);
+    } catch {
+        ctx.log.w('LinuxDo', '沉浸页取数失败，回退卡片 HTTP');
     }
     try {
-        const res = await ctx.http.get(url);
+        const res = await cardGet(url);
         if (res.ok) return res.json ?? parseJson(res.body);
-        ctx.log.w('LinuxDo', `接口 HTTP ${res.status}，正文前 300 字：${res.body.slice(0, 300)}`);
-    } catch (error) {
-        ctx.log.w('LinuxDo', `ctx.http 取数失败：${messageOf(error)}`);
+        ctx.log.w('LinuxDo', `资料卡 HTTP ${res.status}`);
+    } catch {
+        ctx.log.w('LinuxDo', '资料卡 HTTP 请求失败');
     }
     return null;
 }

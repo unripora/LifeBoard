@@ -56,7 +56,7 @@ impl SecretCodec for PlainCodec {
 fn test_registry(root: &Path) -> (Arc<PluginRegistry>, PluginRepository) {
     let db = Arc::new(lifeboard_core::db::Db::open(root.join("lifeboard.db")).unwrap());
     let settings: Arc<dyn SettingsStore> = Arc::new(MemorySettings::default());
-    let registry = PluginRegistry::new(db, settings, Arc::new(PlainCodec));
+    let registry = PluginRegistry::with_app(db, settings, Arc::new(PlainCodec), None);
     let repo = PluginRepository::new(registry.clone());
     (registry, repo)
 }

@@ -1,3 +1,36 @@
+// linuxdo/network.ts
+var KEY = "network.doh";
+var TOGGLE = "doh-toggle";
+function enabled() {
+  return ctx.storage.get(KEY) === "cloudflare";
+}
+function toggle() {
+  const next = !enabled();
+  if (next && ctx.http.supportsDoh !== true) return "\u8BF7\u5347\u7EA7 LifeBoard \u540E\u518D\u5F00\u542F\u52A0\u5BC6\u89E3\u6790";
+  try {
+    ctx.storage.set(KEY, next ? "cloudflare" : "off");
+    if (enabled() === next) return null;
+  } catch {
+  }
+  return "\u7F51\u7EDC\u8BBE\u7F6E\u4FDD\u5B58\u5931\u8D25\uFF0C\u8BF7\u91CD\u8BD5";
+}
+function networkPanel() {
+  const active = enabled();
+  const available = ctx.http.supportsDoh === true;
+  const hint = available ? "\u4EC5\u5361\u7247 HTTP \u76F4\u8FDE\u65F6\u5411 Cloudflare \u67E5\u8BE2\u57DF\u540D\uFF0C\u4EE3\u7406\u4F18\u5148\u3002\u4E0B\u6B21\u5237\u65B0\u751F\u6548\uFF0C\u6C89\u6D78\u9875\u548C\u767B\u5F55\u4FDD\u6301\u539F\u8BBE\u7F6E\u3002" : active ? "\u5BBF\u4E3B\u4E0D\u652F\u6301 DoH\uFF0C\u5361\u7247 HTTP \u8BF7\u6C42\u5DF2\u6682\u505C\u3002\u8BF7\u5347\u7EA7\u5BBF\u4E3B\u6216\u5173\u95ED DoH\u3002" : "\u5347\u7EA7 LifeBoard \u540E\u53EF\u4E3A\u5361\u7247\u5F00\u542F\u52A0\u5BC6\u89E3\u6790\u3002";
+  return { type: "column", card: false, children: [
+    { type: "text", body: hint, emphasis: "caption", card: false },
+    ...available || active ? [{ type: "button", label: active ? "\u5173\u95ED Cloudflare DoH" : "\u5F00\u542F Cloudflare DoH", actionId: TOGGLE }] : []
+  ] };
+}
+async function cardGet(url) {
+  if (!enabled()) return ctx.http.get(url);
+  if (ctx.http.supportsDoh !== true) throw new Error("\u5F53\u524D\u5BBF\u4E3B\u4E0D\u652F\u6301 DoH");
+  const response = await ctx.http.get(url, { doh: "cloudflare", followRedirects: false, timeoutMs: 12e3, retry: false });
+  if (response.dnsMode !== "proxy" && response.dnsMode !== "cloudflare") throw new Error("\u5BBF\u4E3B\u672A\u786E\u8BA4\u89E3\u6790\u65B9\u5F0F");
+  return response;
+}
+
 // linuxdo/forum.ts
 var SITE_URL = "https://linux.do";
 var TRUST_RULES = {
@@ -323,15 +356,15 @@ function saveMe(payload) {
 async function fetchSiteJson(url) {
   try {
     return await ctx.surface.json({ url });
-  } catch (error) {
-    ctx.log.w("LinuxDo", `\u6C89\u6D78\u9875\u53D6\u6570\u5931\u8D25\uFF0C\u56DE\u9000 ctx.http\uFF1A${messageOf(error)}`);
+  } catch {
+    ctx.log.w("LinuxDo", "\u6C89\u6D78\u9875\u53D6\u6570\u5931\u8D25\uFF0C\u56DE\u9000\u5361\u7247 HTTP");
   }
   try {
-    const res = await ctx.http.get(url);
+    const res = await cardGet(url);
     if (res.ok) return res.json ?? parseJson(res.body);
-    ctx.log.w("LinuxDo", `\u63A5\u53E3 HTTP ${res.status}\uFF0C\u6B63\u6587\u524D 300 \u5B57\uFF1A${res.body.slice(0, 300)}`);
-  } catch (error) {
-    ctx.log.w("LinuxDo", `ctx.http \u53D6\u6570\u5931\u8D25\uFF1A${messageOf(error)}`);
+    ctx.log.w("LinuxDo", `\u8D44\u6599\u5361 HTTP ${res.status}`);
+  } catch {
+    ctx.log.w("LinuxDo", "\u8D44\u6599\u5361 HTTP \u8BF7\u6C42\u5931\u8D25");
   }
   return null;
 }
@@ -517,6 +550,7 @@ var TOPIC_KEY_PREFIX = "cache.topics.";
 var ACTIONS = [
   { id: ACTION_OPEN, name: "\u67E5\u770B\u8BDD\u9898" },
   { id: ACTION_TAB, name: "\u5207\u6362\u5217\u8868" },
+  { id: TOGGLE, name: "\u5207\u6362\u5361\u7247\u52A0\u5BC6\u89E3\u6790" },
   { id: ACTION_REFRESH, name: "\u5237\u65B0" },
   { id: ACTION_PROFILE_LOAD, name: "\u5237\u65B0\u6211\u7684\u8D44\u6599" },
   { id: ACTION_PROFILE_SYNC, name: "\u540C\u6B65\u6211\u7684\u8D44\u6599" }
@@ -534,27 +568,22 @@ function readCache2(tab) {
     return null;
   }
 }
-function writeCache(tab, topics) {
-  try {
-    ctx.storage.set(TOPIC_KEY_PREFIX + tab, JSON.stringify(topics));
-  } catch (error) {
-    ctx.log.w("LinuxDo", `\u8BDD\u9898\u7F13\u5B58\u5199\u5165\u5931\u8D25\uFF1A${messageOf(error)}`);
-  }
-}
 async function loadTopics(tab) {
   try {
-    const res = await ctx.http.get(listUrl(tab));
-    if (!res.ok) {
-      ctx.log.w("LinuxDo", `\u5217\u8868\u8BF7\u6C42\u5931\u8D25\uFF1AHTTP ${res.status}`);
-      return null;
-    }
+    const res = await cardGet(listUrl(tab));
+    const route = res.dnsMode === "cloudflare" ? " \xB7 DoH" : res.dnsMode === "proxy" ? " \xB7 \u4EE3\u7406" : "";
+    if (!res.ok) return `HTTP ${res.status}${route}`;
     const topics = parseTopics(res.json ?? parseJson(res.body), PAGE_SIZE);
-    if (topics.length > 0) writeCache(tab, topics);
-    return topics;
-  } catch (error) {
-    const kind = ctx.http.lastError();
-    ctx.log.w("LinuxDo", `\u5217\u8868\u8BF7\u6C42\u5F02\u5E38${kind === null ? "" : `\uFF08${kind}\uFF09`}\uFF1A${messageOf(error)}`);
-    return null;
+    if (!topics.length) return `\u672A\u53D6\u5F97\u8BDD\u9898${route}`;
+    try {
+      ctx.storage.set(TOPIC_KEY_PREFIX + tab, JSON.stringify(topics));
+    } catch {
+      return "\u7F13\u5B58\u5199\u5165\u5931\u8D25";
+    }
+    return `\u5DF2\u66F4\u65B0${route}`;
+  } catch {
+    const kind = ctx.http.lastError?.();
+    return kind === "dns" ? "\u89E3\u6790\u5931\u8D25" : kind === "timeout" ? "\u8D85\u65F6" : kind === "tls" ? "TLS \u5931\u8D25" : "\u8BF7\u6C42\u5931\u8D25";
   }
 }
 function feedOf(topics) {
@@ -582,7 +611,7 @@ function tabsOf(latest, top) {
   ];
   return { type: "tabs", children };
 }
-function buildRoot() {
+function buildRoot(status) {
   const latest = readCache2("latest");
   const top = readCache2("top");
   return {
@@ -605,8 +634,18 @@ function buildRoot() {
         title: "\u793E\u533A\u8BDD\u9898",
         // 带 widget 的卡片可直接加到主界面页签，与详情页共用同一棵子树
         widget: { id: "linuxdo-topics", title: "\u793E\u533A\u8BDD\u9898", size: "large" },
-        children: [tabsOf(latest, top)]
-      }
+        children: [tabsOf(latest, top), {
+          type: "text",
+          emphasis: "caption",
+          card: false,
+          body: status ? ["\u6700\u65B0", "\u70ED\u95E8"].map((name, i) => {
+            const cached = i === 0 ? latest : top;
+            const hint = !status[i].startsWith("\u5DF2\u66F4\u65B0") && cached?.length ? "\uFF08\u7F13\u5B58\uFF09" : "";
+            return `${name} ${status[i]}${hint}`;
+          }).join(" / ") : latest || top ? "\u663E\u793A\u4E0A\u6B21\u7F13\u5B58\uFF0C\u70B9\u5237\u65B0\u83B7\u53D6\u6700\u65B0\u6570\u636E" : "\u70B9\u5237\u65B0\u52A0\u8F7D\u8BDD\u9898"
+        }]
+      },
+      networkPanel()
     ]
   };
 }
@@ -614,10 +653,14 @@ function detailUi() {
   return buildRoot();
 }
 async function onAction(actionId, value) {
+  if (actionId === TOGGLE) {
+    const error = toggle();
+    return error ? { type: "showMessage", text: error } : { type: "refreshUi", root: buildRoot() };
+  }
   if (actionId === ACTION_REFRESH) {
-    await Promise.all([loadTopics("latest"), loadTopics("top")]);
+    const status = await Promise.all([loadTopics("latest"), loadTopics("top")]);
     await loadMe();
-    return { type: "refreshUi", root: buildRoot() };
+    return { type: "refreshUi", root: buildRoot(status) };
   }
   if (actionId === ACTION_PROFILE_LOAD) {
     const result = await loadMe();

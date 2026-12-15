@@ -1,8 +1,8 @@
 {
   "id": "linuxdo",
   "name": "LINUX DO",
-  "version": "0.1.4",
-  "versionCode": 5,
+  "version": "0.1.5",
+  "versionCode": 6,
   "apiVersion": 5,
   "entry": "main.js",
   "lifecycle": "onDemand",
@@ -15,6 +15,7 @@
   "actions": [
     { "id": "open", "name": "查看话题" },
     { "id": "tab", "name": "切换列表" },
+    { "id": "doh-toggle", "name": "切换卡片加密解析" },
     { "id": "refresh", "name": "刷新" },
     { "id": "profile-load", "name": "刷新我的资料" },
     { "id": "profile-sync", "name": "同步我的资料" }

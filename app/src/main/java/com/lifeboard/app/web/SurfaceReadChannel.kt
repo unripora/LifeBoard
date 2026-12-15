@@ -23,18 +23,35 @@ object SurfaceReadChannel {
         val spec = runCatching {
             Json.parseToJsonElement(specJson) as? JsonObject
         }.getOrNull() ?: return failure("INVALID_SPEC", "读取规格不是合法的 JSON 对象")
+        return readInternal(pluginId, spec)
+    }
 
+    suspend fun hostRead(specJson: String): String {
+        val spec = runCatching {
+            Json.parseToJsonElement(specJson) as? JsonObject
+        }.getOrNull() ?: return failure("INVALID_SPEC", "读取规格不是合法的 JSON 对象")
+        return readInternal(null, spec)
+    }
+
+    private suspend fun readInternal(expectPluginId: String?, spec: JsonObject): String {
         // WebView 的脚本执行与回调都必须在主线程；await 不阻塞主线程
         return withContext(Dispatchers.Main) {
             val deferred = CompletableDeferred<String>()
-            val started = SiteSurfaceActivity.readActive(spec, pluginId) { result ->
+            val started = SiteSurfaceActivity.readActive(spec, expectPluginId) { result ->
                 deferred.complete(result)
             }
-            if (!started) {
-                failure("READ_UNAVAILABLE", "没有可读取的沉浸页，或已触发限流")
-            } else {
-                deferred.await()
+            if (started) return@withContext deferred.await()
+
+            val remote = CompletableDeferred<Pair<Boolean, String?>>()
+            val accepted = RemoteSurfaceClient.readActive(expectPluginId, spec.toString()) { ok, payload ->
+                remote.complete(ok to payload)
             }
+            if (!accepted) {
+                return@withContext failure("READ_UNAVAILABLE", "没有可读取的沉浸页，或已触发限流")
+            }
+            val (ok, payload) = remote.await()
+            if (ok && payload != null) payload
+            else failure("READ_UNAVAILABLE", "没有可读取的沉浸页，或已触发限流")
         }
     }
 

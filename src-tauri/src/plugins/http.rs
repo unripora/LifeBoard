@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 
 use super::http_codec::{classify_error, form_encode, is_textual_content, quote, string_at};
 use super::proxy::ProxyPolicy;
+use super::http_profile::Route;
 
 const DEFAULT_TIMEOUT_MS: u64 = 15_000;
 const MIN_TIMEOUT_MS: u64 = 1_000;
@@ -53,12 +54,21 @@ impl Session {
     }
 }
 
+#[derive(Default)]
+struct ClientPool {
+    route: Option<Route>,
+    clients: BTreeMap<String, reqwest::blocking::Client>,
+}
+
 /// 单个插件的 HTTP 会话集合。
 ///
 /// 各字段共享同一份状态（Arc），以便把阻塞请求丢到独立线程执行；
 /// 插件线程只负责发起，不负责等待。
 #[derive(Clone)]
 pub struct ReqwestHost {
+    plugin_id: String,
+    /// 仅显式选择 DoH 时要求授权目标域，兼容旧插件的普通 HTTP 请求。
+    doh_allowlist: Arc<[String]>,
     /// manifest 的 `pinnedCaSha256`：`None` 表示不允许信任自签 CA，
     /// `runtime` 表示指纹由 `ctx.http.trustCa` 第二个参数在运行时给出。
     pinned_ca_declared: Option<String>,
@@ -70,7 +80,7 @@ pub struct ReqwestHost {
     last_error: Arc<Mutex<String>>,
     /// 按 (超时, 重定向, CA) 复用的 HTTP 客户端：内部连接池可复用，
     /// 避免回补时每个请求都新建客户端、重做 TLS 握手。
-    clients: Arc<Mutex<BTreeMap<String, reqwest::blocking::Client>>>,
+    pool: Arc<Mutex<ClientPool>>,
     /// 出站代理策略：跟随系统 / 直连 / 手动，每次请求现算
     proxy: ProxyPolicy,
     ws: Arc<crate::plugins::ws::WsHub>,
@@ -84,12 +94,14 @@ impl ReqwestHost {
         proxy: ProxyPolicy,
     ) -> Self {
         Self {
+            plugin_id: package.manifest.id.clone(),
+            doh_allowlist: package.manifest.http_allowlist.clone().into(),
             pinned_ca_declared: package.manifest.pinned_ca_sha256.clone(),
             pinned_ca,
             sessions: Arc::new(Mutex::new(BTreeMap::new())),
             default_session: Arc::new(Mutex::new("__default__".to_string())),
             last_error: Arc::new(Mutex::new(String::new())),
-            clients: Arc::new(Mutex::new(BTreeMap::new())),
+            pool: Arc::default(),
             proxy,
             ws,
         }
@@ -125,29 +137,64 @@ impl ReqwestHost {
     }
 
     /// 取（必要时创建）共享 HTTP 客户端。
-    fn client_for(&self, timeout: u64, follow: bool) -> Result<reqwest::blocking::Client, String> {
+    fn client_for(
+        &self,
+        timeout: u64,
+        follow: bool,
+        route: &Route,
+        mode: &super::http_doh::Mode<'_>,
+    ) -> Result<reqwest::blocking::Client, String> {
+        let proxy = route.proxy.as_deref();
+        {
+            let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
+            if pool.route.as_ref() != Some(route) {
+                // 已发出的请求保留客户端克隆，更换方案后不再复用旧连接。
+                pool.clients.clear();
+                pool.route = Some(route.clone());
+            }
+        }
         let ca = self
             .pinned_ca
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .clone();
-        // 代理也进缓存 key：设置在设置页切换后，下一次请求就会用新客户端
-        let proxy = self.proxy.current();
+        // 单次解析不复用普通连接池，地址随该次请求释放。
+        if let super::http_doh::Mode::Cloudflare(host) = mode {
+            let (addresses, remaining) = super::http_doh::resolve_with_endpoint(
+                host, std::time::Duration::from_millis(timeout), route.doh_endpoint(),
+            ).inspect_err(|_| self.record_error("dns"))?;
+            let mut builder = reqwest::blocking::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(remaining)
+                .resolve_to_addrs(host, &addresses);
+            if let Some(der) = ca {
+                let cert = reqwest::Certificate::from_der(&der).map_err(|_| "已授权的 CA 证书无效")?;
+                builder = builder.add_root_certificate(cert);
+            }
+            return builder.build().map_err(|_| "DoH 目标客户端创建失败".into());
+        }
+        let follow = follow && matches!(mode, super::http_doh::Mode::Normal);
+        let mode_key = match mode {
+            super::http_doh::Mode::Normal => "normal",
+            super::http_doh::Mode::Proxy => "doh-proxy",
+            super::http_doh::Mode::Cloudflare(_) => unreachable!("DoH 直连已单独创建客户端"),
+        };
         let key = format!(
-            "{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}",
             timeout,
             follow,
             ca.as_deref().map(fingerprint_of).unwrap_or_default(),
-            proxy.as_deref().unwrap_or("-")
+            proxy.unwrap_or("-"),
+            mode_key
         );
-        if let Some(client) = self
-            .clients
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .get(&key)
-            .cloned()
         {
-            return Ok(client);
+            let pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
+            if pool.route.as_ref() == Some(route) {
+                if let Some(client) = pool.clients.get(&key) {
+                    return Ok(client.clone());
+                }
+            }
         }
         let mut builder = reqwest::blocking::Client::builder()
             .timeout(std::time::Duration::from_millis(timeout))
@@ -176,10 +223,10 @@ impl ReqwestHost {
         let client = builder
             .build()
             .map_err(|error| format!("创建 HTTP 客户端失败：{error}"))?;
-        self.clients
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .insert(key, client.clone());
+        let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
+        if pool.route.as_ref() == Some(route) {
+            pool.clients.insert(key, client.clone());
+        }
         Ok(client)
     }
 
@@ -226,6 +273,8 @@ impl ReqwestHost {
 }
 
 impl AsyncHost for ReqwestHost {
+    fn supports_doh(&self) -> bool { true }
+
     fn start(
         &self,
         name: &str,
@@ -459,9 +508,10 @@ impl ReqwestHost {
         }
         *self.pinned_ca.lock().unwrap_or_else(|error| error.into_inner()) = Some(der);
         // CA 变了，之前按旧信任根构建的客户端不能再用
-        self.clients
+        self.pool
             .lock()
             .unwrap_or_else(|error| error.into_inner())
+            .clients
             .clear();
         Ok("null".to_string())
     }
@@ -602,7 +652,14 @@ impl ReqwestHost {
             .and_then(Value::as_bool)
             .unwrap_or(follow);
 
-        let client = self.client_for(timeout, follow)?;
+        // 只读一次代理配置，实际路由和响应标识使用同一份快照。
+        let route = self.proxy.http_route(&self.plugin_id)?;
+        let mode = route.dns(
+            options.and_then(|map| map.get("doh")),
+            &parsed,
+            &self.doh_allowlist,
+        )?;
+        let client = self.client_for(timeout, follow, &route, &mode)?;
 
         let method = reqwest::Method::from_bytes(method.as_bytes())
             .map_err(|_| format!("请求方法不合法：{method}"))?;
@@ -666,7 +723,7 @@ impl ReqwestHost {
                         &bytes
                     ))
                 };
-                Ok(json!({
+                let mut result = json!({
                     "status": status,
                     "ok": ok,
                     "body": body_text,
@@ -674,8 +731,10 @@ impl ReqwestHost {
                     "json": parsed_json,
                     "headers": header_object,
                     "setCookie": set_cookie,
-                })
-                .to_string())
+                });
+                mode.annotate(&mut result);
+                route.annotate(&mut result);
+                Ok(result.to_string())
             }
             Err(error) => {
                 let kind = classify_error(&error);
@@ -778,5 +837,179 @@ fn cookie_header_for(session: &Session, url: &reqwest::Url) -> Option<String> {
         None
     } else {
         Some(pairs.join("; "))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lifeboard_core::plugins::package::PluginManifest;
+    use lifeboard_core::platform::SettingsStore;
+    use std::collections::BTreeMap;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct MemorySettings(Mutex<BTreeMap<String, String>>);
+
+    impl MemorySettings {
+        fn new(pairs: &[(&str, String)]) -> Self {
+            Self(Mutex::new(
+                pairs.iter().map(|(key, value)| (key.to_string(), value.clone())).collect(),
+            ))
+        }
+
+        fn set(&self, key: &str, value: &str) {
+            self.0.lock().unwrap().insert(key.to_string(), value.to_string());
+        }
+    }
+
+    impl SettingsStore for MemorySettings {
+        fn get(&self, key: &str) -> String {
+            self.0.lock().unwrap().get(key).cloned().unwrap_or_default()
+        }
+
+        fn put(&self, key: &str, value: &str) {
+            self.0.lock().unwrap().insert(key.to_string(), value.to_string());
+        }
+
+        fn contains(&self, key: &str) -> bool {
+            self.0.lock().unwrap().contains_key(key)
+        }
+    }
+
+    /// 最小本机 HTTP 应答器：只返回固定正文，用来区分直连和代理路线。
+    fn responder(body: &'static str, limit: usize) -> (u16, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = hits.clone();
+        std::thread::spawn(move || {
+            for _ in 0..limit {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut raw = Vec::new();
+                let mut buffer = [0u8; 1024];
+                while !raw.windows(4).any(|window| window == b"\r\n\r\n") {
+                    match stream.read(&mut buffer) {
+                        Ok(0) | Err(_) => break,
+                        Ok(read) => raw.extend_from_slice(&buffer[..read]),
+                    }
+                }
+                counter.fetch_add(1, Ordering::SeqCst);
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        (port, hits)
+    }
+
+    fn build_host(settings: Arc<MemorySettings>) -> ReqwestHost {
+        let manifest = PluginManifest::parse(
+            r#"{"id":"demo","name":"Demo","version":"1.0.0","versionCode":1,"entry":"main.js","apiVersion":1,"lifecycle":"onDemand","httpAllowlist":["127.0.0.1"]}"#,
+        )
+        .unwrap();
+        let package = Arc::new(PluginPackage {
+            manifest,
+            modules: Vec::new(),
+            content_hash: String::new(),
+            logo_data_uri: None,
+        });
+        let pinned_ca = Arc::new(Mutex::new(None));
+        ReqwestHost::new(
+            package,
+            pinned_ca.clone(),
+            crate::plugins::ws::WsHub::new("demo", pinned_ca),
+            ProxyPolicy::new(settings),
+        )
+    }
+
+    fn body_of(response: &str) -> Value {
+        serde_json::from_str(response).unwrap()
+    }
+
+    #[test]
+    fn 端到端旧设置沿用并支持绑定与换方案() {
+        let (origin_port, origin_hits) = responder("直连", 1);
+        let (proxy_port, proxy_hits) = responder("代理", 2);
+        let legacy_url = format!("127.0.0.1:{proxy_port}");
+        let settings = Arc::new(MemorySettings::new(&[
+            (super::super::proxy::MODE_KEY, super::super::proxy::MODE_MANUAL.to_string()),
+            (super::super::proxy::URL_KEY, legacy_url),
+        ]));
+        let host = build_host(settings.clone());
+        let target = format!("http://127.0.0.1:{origin_port}/check");
+        let args = [json!(target)];
+
+        // 未配置新方案：完全沿用旧设置的手动代理，响应不带方案字段。
+        let response = body_of(&host.request("ctx.http.get", &args).unwrap());
+        assert_eq!(response["body"], "代理");
+        assert!(response.get("networkProfileId").is_none());
+        assert_eq!(proxy_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(origin_hits.load(Ordering::SeqCst), 0);
+
+        // 用户主动绑定直连方案：覆盖旧代理，并输出方案与版本。
+        settings.set(
+            "pluginNetworkProfiles",
+            r#"{"schema":1,"defaultId":"d","bindings":{"demo":"d"},"profiles":[{"id":"d","revision":1,"name":"直连","mode":"direct"}]}"#,
+        );
+        let response = body_of(&host.request("ctx.http.get", &args).unwrap());
+        assert_eq!(response["body"], "直连");
+        assert_eq!(response["networkProfileId"], "d");
+        assert_eq!(response["networkProfileRevision"], 1);
+        assert_eq!(response["networkMode"], "direct");
+        assert_eq!(origin_hits.load(Ordering::SeqCst), 1);
+
+        // 换到手动代理方案并提升版本：后续请求立即改用新路线。
+        let manual = format!(
+            r#"{{"schema":1,"defaultId":"m","bindings":{{}},"profiles":[{{"id":"m","revision":2,"name":"手动","mode":"manual","host":"127.0.0.1","port":{proxy_port}}}]}}"#
+        );
+        settings.set("pluginNetworkProfiles", &manual);
+        let response = body_of(&host.request("ctx.http.get", &args).unwrap());
+        assert_eq!(response["body"], "代理");
+        assert_eq!(response["networkProfileId"], "m");
+        assert_eq!(response["networkProfileRevision"], 2);
+        assert_eq!(response["networkMode"], "manual");
+        assert_eq!(proxy_hits.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn 端到端代理离线不回退冲突报错且换直连恢复() {
+        let (origin_port, origin_hits) = responder("恢复", 1);
+        let dead_port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let settings = Arc::new(MemorySettings::new(&[]));
+        let host = build_host(settings.clone());
+        let target = format!("http://127.0.0.1:{origin_port}/recover");
+
+        let manual = format!(
+            r#"{{"schema":1,"defaultId":"m","bindings":{{}},"profiles":[{{"id":"m","revision":1,"name":"离线代理","mode":"manual","host":"127.0.0.1","port":{dead_port}}}]}}"#
+        );
+        settings.set("pluginNetworkProfiles", &manual);
+        assert!(host.request("ctx.http.get", &[json!(target)]).is_err());
+        assert_eq!(origin_hits.load(Ordering::SeqCst), 0, "代理不可达时不能悄悄直连");
+
+        let conflict = host.request(
+            "ctx.http.get",
+            &[json!(target), json!({"doh":"cloudflare"})],
+        );
+        assert!(conflict.unwrap_err().contains("冲突"));
+        assert_eq!(origin_hits.load(Ordering::SeqCst), 0);
+
+        settings.set("pluginNetworkProfiles", "{");
+        assert!(host.request("ctx.http.get", &[json!(target)]).unwrap_err().contains("配置无效"));
+        assert_eq!(origin_hits.load(Ordering::SeqCst), 0);
+
+        settings.set(
+            "pluginNetworkProfiles",
+            r#"{"schema":1,"defaultId":"d","bindings":{},"profiles":[{"id":"d","revision":2,"name":"直连","mode":"direct"}]}"#,
+        );
+        let response = body_of(&host.request("ctx.http.get", &[json!(target)]).unwrap());
+        assert_eq!(response["body"], "恢复");
+        assert_eq!(response["networkMode"], "direct");
+        assert_eq!(origin_hits.load(Ordering::SeqCst), 1);
     }
 }

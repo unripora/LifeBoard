@@ -97,3 +97,19 @@
 
 提交前用 `git status` 自查：根目录不应出现 `*.log`、`*.tsbuildinfo`、`vite.config.js/.d.ts`、`target/` 等生成物。
 
+## 启动与测试：用脚本拉起应用，不构建安装包
+
+测试一律用项目自带脚本启动应用，由用户或 AI 直接操作界面验收；**不要为了测试去构建 MSI / 安装包**。
+
+| 场景 | 命令 |
+|------|------|
+| 桌面（首次或改过 Rust/Web） | `run.bat` |
+| 桌面（已有构建，跳过编译） | `run.bat -NoBuild` |
+| 桌面开发态（改前端走 vite HMR，不重编壳） | `scripts\desktop-dev.ps1` |
+| 实验特性构建（如 M0 原型） | `cargo run --manifest-path src-tauri/Cargo.toml --features custom-protocol,immersive-m0` |
+| Android 调试 | `adb install -r app\build\outputs\apk\debug\app-debug.apk`，再 `adb shell am start ...` |
+
+- `run-desktop.bat`、`run.ps1` 只是兼容转发，统一走 `run.bat`；`run.bat -BuildOnly` 只构建不启动
+- 不要用 `cargo tauri build` / `npm run tauri build` 生成 MSI 再安装验收
+- 启动脚本会自动结束旧的 `lifeboard-shell.exe`；测试结束仍应确认没有遗留进程
+

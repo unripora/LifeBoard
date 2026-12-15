@@ -42,12 +42,19 @@ windows = { version = "0.62", features = [
     "Media",
     "Win32_Foundation",
     "Win32_System_WinRT",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking_WinSock",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Threading",
 ] }
 windows-core = "0.62"
 # 读取/写入 java.util.prefs 同款注册表节点（设置与插件信任），也用于读系统代理
 winreg = "0.56"
 
 [features]
+default = ["immersive-m0"]
+# 仅供 Windows 同窗原型，默认发行版不开启 Tauri 的不稳定接口。
+immersive-m0 = ["tauri/unstable", "windows/Win32_UI_WindowsAndMessaging", "windows/Win32_UI_Input_KeyboardAndMouse", "windows/Win32_Graphics_Gdi", "windows/Win32_UI_Shell"]
 # 打开后从内置的 frontendDist（web/dist）加载页面；不开则是 dev 模式、加载 devUrl。
 # `cargo tauri build` 会自动打开它；直接用 cargo build/run 时必须显式 `--features custom-protocol`。
 custom-protocol = ["tauri/custom-protocol"]

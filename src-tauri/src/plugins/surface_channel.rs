@@ -12,7 +12,10 @@
 
 use lifeboard_core::plugins::ctx::SurfaceChannel;
 use serde_json::Value;
-use std::sync::mpsc;
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    mpsc,
+};
 use std::time::Duration;
 use tauri::{AppHandle, Manager};
 use webview2_com::{
@@ -28,6 +31,7 @@ const SURFACE_LABEL: &str = "surface";
 /// 等原生回调的上限：页面取数要比皮肤注册宽松得多，仍小于插件运行时预算。
 const FETCH_BUDGET: Duration = Duration::from_millis(20_000);
 const COOKIE_BUDGET: Duration = Duration::from_millis(5_000);
+static NEXT_FETCH_ID: AtomicU64 = AtomicU64::new(1);
 
 pub struct DesktopSurfaceChannel {
     app: AppHandle,
@@ -81,9 +85,14 @@ impl DesktopSurfaceChannel {
     }
 
     /// 在沉浸页执行一段脚本，返回解包后的结果文本。
-    fn exec_script(&self, script: &str) -> Result<String, String> {
-        let script = script.to_string();
-        self.with_surface(FETCH_BUDGET, move |core, tx| {
+    fn exec_script(&self, script: String, plugin: &str, session: u64, deadline: std::time::Instant) -> Result<String, String> {
+        let budget = deadline.saturating_duration_since(std::time::Instant::now());
+        if budget.is_zero() { return Err("等待沉浸页取数超时".into()); }
+        let owner = plugin.to_owned();
+        let result = self.with_surface(budget, move |core, tx| {
+            if crate::surface_window::fetch_session(&owner) != Some(session) || std::time::Instant::now() >= deadline {
+                return Err("沉浸页已切换或取数超时".into());
+            }
             let handler = ExecuteScriptCompletedHandler::create(Box::new(move |error, result| {
                 if error.is_err() {
                     let _ = tx.send(Err(format!("执行页面脚本失败：{error:?}")));
@@ -95,69 +104,61 @@ impl DesktopSurfaceChannel {
             let js = CoTaskMemPWSTR::from(script.as_str());
             unsafe { core.ExecuteScript(*js.as_ref().as_pcwstr(), &handler) }
                 .map_err(|error| format!("执行页面脚本失败：{error}"))
-        })
+        })?;
+        if crate::surface_window::fetch_session(plugin) != Some(session) {
+            return Err("沉浸页已切换".into());
+        }
+        Ok(result)
     }
 }
 
 impl SurfaceChannel for DesktopSurfaceChannel {
     fn fetch_json(
         &self,
-        _plugin_id: &str,
+        plugin_id: &str,
         url: &str,
         _allowlist: &[String],
     ) -> Result<String, String> {
+        let session = crate::surface_window::fetch_session(plugin_id).ok_or("当前插件的沉浸页未打开")?;
+        let deadline = std::time::Instant::now() + FETCH_BUDGET;
+        let id = NEXT_FETCH_ID.fetch_add(1, Ordering::Relaxed);
         let quoted = serde_json::to_string(url).map_err(|error| error.to_string())?;
         // WebView2 的 ExecuteScript 不会等待 Promise resolve（脚本返回的是 async 函数，
         // 宿主收到的是 null），因此不能把结果从返回值带出来。改成两段式：
         // 先发起请求把状态挂在页面全局，再轮询该全局，等价于 Android 的回调模型。
-        let start = format!(
-            r#"window.__lbSurfaceJson = {{ state: 'pending' }};
-(function () {{
-  fetch({quoted}, {{ method: 'GET', credentials: 'include', headers: {{ Accept: 'application/json' }} }})
-    .then(function (r) {{
-      return r.text().then(function (text) {{
-        var data = null;
-        try {{ data = JSON.parse(text); }}
-        catch (e) {{ window.__lbSurfaceJson = {{ state: 'error', error: '响应不是 JSON' }}; return; }}
-        window.__lbSurfaceJson = {{ state: 'ok', data: data }};
-      }});
-    }})
-    .catch(function (e) {{
-      window.__lbSurfaceJson = {{ state: 'error', error: String((e && e.message) || e) }};
-    }});
-}})();"#
+        let run = |args: &str| self.exec_script(
+            format!("{}(\"{id}\"{args})", include_str!("surface_fetch.js")), plugin_id, session, deadline,
         );
-        self.exec_script(&start)?;
-
-        // 轮询页面里挂的结果：总预算与单次脚本调用预算对齐，避免无限等待
-        let deadline = std::time::Instant::now() + FETCH_BUDGET;
-        loop {
-            if std::time::Instant::now() >= deadline {
-                return Err("等待沉浸页取数超时".to_string());
-            }
-            std::thread::sleep(Duration::from_millis(200));
-            let raw = self.exec_script(
-                "JSON.stringify(window.__lbSurfaceJson || { state: 'pending' })",
-            )?;
-            let Ok(state) = serde_json::from_str::<Value>(&raw) else {
-                continue;
-            };
-            match state.get("state").and_then(Value::as_str) {
-                Some("ok") => {
-                    let data = state.get("data").cloned().unwrap_or(Value::Null);
-                    // 仍按信封返回：核心的 decode_json_envelope 统一解包
-                    return Ok(serde_json::json!({ "ok": true, "data": data }).to_string());
-                }
-                Some("error") => {
-                    let message = state
-                        .get("error")
-                        .and_then(Value::as_str)
-                        .unwrap_or("页面取数失败");
-                    return Ok(serde_json::json!({ "ok": false, "error": message }).to_string());
-                }
-                _ => continue,
-            }
+        if run(&format!(",{quoted},{}", FETCH_BUDGET.as_millis()))? != "started" {
+            return Err("沉浸页取数启动失败".into());
         }
+
+        // 每个请求使用唯一槽位，允许同页并发；无论完成、超时或 WebView 错误都清理槽位。
+            loop {
+                if std::time::Instant::now() >= deadline {
+                    return Err("等待沉浸页取数超时".to_string());
+                }
+                std::thread::sleep(Duration::from_millis(200));
+                let raw = run("")?;
+                let Ok(state) = serde_json::from_str::<Value>(&raw) else {
+                    return Err("沉浸页取数返回异常".into());
+                };
+                match state.get("state").and_then(Value::as_str) {
+                    Some("ok") => {
+                        let data = state.get("data").cloned().unwrap_or(Value::Null);
+                        return Ok(serde_json::json!({ "ok": true, "data": data }).to_string());
+                    }
+                    Some("error") => {
+                        let message = state
+                            .get("error")
+                            .and_then(Value::as_str)
+                            .unwrap_or("页面取数失败");
+                        return Ok(serde_json::json!({ "ok": false, "error": message }).to_string());
+                    }
+                    Some("pending") => continue,
+                    _ => return Err("沉浸页已重载或取数已过期".into()),
+                }
+            }
     }
 
     fn cookie_of(&self, origin: &str) -> Result<Option<String>, String> {

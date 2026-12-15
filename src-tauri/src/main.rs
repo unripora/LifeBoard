@@ -3,10 +3,15 @@
 
 mod commands;
 mod core_host;
+#[cfg(all(windows, feature = "immersive-m0"))]
+mod immersive_m0;
 mod media;
+mod network_diag;
 mod platform;
 mod plugins;
 mod proxy_host;
+mod surface_network;
+mod surface_doh_proxy;
 mod surface_window;
 mod sync;
 
@@ -91,7 +96,10 @@ fn main() {
         log_error(&format!("PANIC: {info}"));
     }));
 
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(all(windows, feature = "immersive-m0"))]
+    let builder = immersive_m0::register_sample(builder);
+    let app = builder
         // 单实例：第二次启动只把已有窗口唤到前台
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             log_line("single-instance: 已有实例，唤起主窗口");
@@ -132,6 +140,9 @@ fn main() {
             if let Err(error) = setup_tray(app.handle()) {
                 log_error(&format!("setup: 托盘创建失败，关窗将直接退出：{error}"));
             }
+            #[cfg(all(windows, feature = "immersive-m0"))]
+            immersive_m0::create_main_window(app)?;
+            #[cfg(not(all(windows, feature = "immersive-m0")))]
             create_main_window(app);
             // 系统媒体集成（Windows SMTC）：必须排在窗口创建之后才能拿到 HWND
             #[cfg(windows)]
@@ -260,11 +271,21 @@ pub(crate) fn emit_core_ready(app: &AppHandle) {
         "event": "core.ready",
         "payload": { "coreVersion": lifeboard_core::CORE_VERSION },
     });
-    let _ = app.emit_to("main", "lifeboard:bridge", payload);
+    let _ = app.emit_to(tauri::EventTarget::webview("main"), "lifeboard:bridge", payload);
+}
+
+#[cfg(all(windows, feature = "immersive-m0"))]
+fn main_window(app: &AppHandle) -> Option<tauri::Window> {
+    app.get_window("main")
+}
+
+#[cfg(not(all(windows, feature = "immersive-m0")))]
+fn main_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
+    app.get_webview_window("main")
 }
 
 pub fn show_main(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
+    if let Some(window) = main_window(app) {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
@@ -281,7 +302,11 @@ fn set_webview_memory_low(app: &AppHandle, low: bool) {
         COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
     };
     use windows_core::Interface;
-    if let Some(window) = app.get_webview_window("main") {
+    #[cfg(feature = "immersive-m0")]
+    let view = app.get_webview("main");
+    #[cfg(not(feature = "immersive-m0"))]
+    let view = app.get_webview_window("main");
+    if let Some(window) = view {
         let _ = window.with_webview(move |webview| {
             let controller = webview.controller();
             let core = unsafe { controller.CoreWebView2() };
@@ -310,8 +335,13 @@ fn set_webview_memory_low(_app: &AppHandle, _low: bool) {}
 ///
 /// 这是浏览器外壳自带的能力，不属于应用功能；在主文档和插件 iframe 内一并生效。
 /// 输入框需要粘贴时用快捷键。
+#[cfg(all(windows, feature = "immersive-m0"))]
+type MainView = tauri::Webview;
+#[cfg(all(windows, not(feature = "immersive-m0")))]
+type MainView = tauri::WebviewWindow;
+
 #[cfg(windows)]
-fn disable_default_context_menu(window: &tauri::WebviewWindow) {
+fn disable_default_context_menu(window: &MainView) {
     let _ = window.with_webview(|webview| {
         let controller = webview.controller();
         let core = unsafe { controller.CoreWebView2() };
@@ -340,7 +370,7 @@ fn disable_default_context_menu(window: &tauri::WebviewWindow) {
 #[cfg(not(windows))]
 fn disable_default_context_menu(_window: &tauri::WebviewWindow) {}
 
-fn create_main_window(app: &tauri::App) {
+fn main_data_dir() -> std::path::PathBuf {
     let data_dir = std::env::var_os("USERPROFILE")
         .map(|home| {
             std::path::PathBuf::from(home)
@@ -354,22 +384,27 @@ fn create_main_window(app: &tauri::App) {
             data_dir.display()
         ));
     }
+    data_dir
+}
+
+const MAIN_BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,OptimizationHints,CalculateNativeWinOcclusion \
+             --enable-features=msWebView2SimulateMemoryPressureWhenInactive \
+             --disable-extensions --disable-component-update --disable-background-networking --disable-sync \
+             --no-first-run --no-default-browser-check --disable-breakpad \
+             --js-flags=--max-old-space-size=256";
+
+#[cfg(not(all(windows, feature = "immersive-m0")))]
+fn create_main_window(app: &tauri::App) {
     match tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App("index.html".into()))
         .title("LifeBoard")
         // 标题栏由前端自绘：去掉系统装饰，窗口按钮与拖拽区都在 Web 顶栏里
         .decorations(false)
         .inner_size(1280.0, 800.0)
         .min_inner_size(960.0, 640.0)
-        .data_directory(data_dir)
+        .data_directory(main_data_dir())
         // 关掉本应用用不到的 Chromium 常驻组件，并限制渲染进程 JS 堆。
         // 注意：显式传参后必须自己带上 wry 默认的三个 disable-features。
-        .additional_browser_args(
-            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,OptimizationHints,CalculateNativeWinOcclusion \
-             --enable-features=msWebView2SimulateMemoryPressureWhenInactive \
-             --disable-extensions --disable-component-update --disable-background-networking --disable-sync \
-             --no-first-run --no-default-browser-check --disable-breakpad \
-             --js-flags=--max-old-space-size=256",
-        )
+        .additional_browser_args(MAIN_BROWSER_ARGS)
         .build()
     {
         Ok(window) => {

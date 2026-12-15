@@ -27,6 +27,8 @@ import {
  * 首次进入先弹确认、按插件记忆到宿主设置，详情页可撤销。
  */
 export type SurfacePhase = 'closed' | 'foreground' | 'collapsed'
+/** 前台的两种形态：大窗（主界面内嵌）与桌面小窗（独立窗口）。 */
+export type SurfaceMode = 'large' | 'mini'
 
 /**
  * 本次 surface 解析的皮肤门状态（M3）。
@@ -80,6 +82,11 @@ export interface SurfaceMetrics {
 
 interface SurfaceStore {
   phase: SurfacePhase
+  /** 前台形态；折叠/关闭时保持上次值，重新打开默认 large */
+  mode: SurfaceMode
+  /** 小窗固定态（置顶、不可拖动、移出淡出） */
+  pinned: boolean
+  sessionId: string
   pluginId: string | null
   /** 入口卡带来的展示名与图标，供浮标与顶栏复用；缺失时按 pluginId 兜底 */
   pluginLabel: string | null
@@ -135,6 +142,10 @@ interface SurfaceStore {
   stop: () => Promise<void>
   /** 关闭：释放 iframe、trim、采样落回 */
   close: () => Promise<void>
+  /** 切换大窗/小窗；只改形态，不动会话 */
+  setMode: (mode: SurfaceMode) => void
+  /** 切换小窗固定；关闭与折叠时复位 */
+  setPinned: (pinned: boolean) => void
 }
 
 const EMPTY_METRICS: SurfaceMetrics = {
@@ -312,6 +323,9 @@ async function applySkin(
 
 export const useSurface = create<SurfaceStore>((set, get) => ({
   phase: 'closed',
+  mode: 'large',
+  pinned: false,
+  sessionId: '',
   pluginId: null,
   pluginLabel: null,
   pluginIcon: null,
@@ -331,9 +345,8 @@ export const useSurface = create<SurfaceStore>((set, get) => ({
     // 抢占（P2 策略 A）：必须同步发生，不能等授权读写和内存采样——
     // 那两步都是 await，晚一步就会出现「画面已经切到 B、A 还在响」的空窗。
     // 被暂停的会话记住位置，回到原插件时由 restoreMedia 续播。
-    const previous = get().pluginId
-    if (previous && previous !== pluginId) {
-      // 换插件：先清掉上一个会话的皮肤注册，再切状态
+    if (get().resolutionId) {
+      // 关闭后两帧内重开时 pluginId 已清空，旧注册仍需释放。
       void get().releaseSkin()
     }
     suspendMediaOwner(pluginId)
@@ -345,6 +358,7 @@ export const useSurface = create<SurfaceStore>((set, get) => ({
       // 首次进入：先停在确认面板，不采样、不加载，避免白占内存
       set({
         phase: 'foreground',
+        sessionId: String(ticket),
         pluginId,
         pluginLabel: meta?.label ?? null,
         pluginIcon: meta?.icon ?? null,
@@ -364,6 +378,7 @@ export const useSurface = create<SurfaceStore>((set, get) => ({
     if (ticket !== operation) return
     set({
       phase: 'foreground',
+      sessionId: String(ticket),
       pluginId,
       pluginLabel: meta?.label ?? null,
       pluginIcon: meta?.icon ?? null,
@@ -400,11 +415,12 @@ export const useSurface = create<SurfaceStore>((set, get) => ({
     if (get().phase !== 'foreground' || get().needsAuth) return
     const ticket = ++operation
     // 先切状态让 SurfaceHost 卸载 iframe，再等卸载完成
-    set({ phase: 'collapsed', skinPrompt: null })
+    set({ phase: 'collapsed', skinPrompt: null, pinned: false })
+    const resolutionId = get().resolutionId
     await afterUnmount()
     // iframe 已卸载，再请求移除未来注册；不阻塞折叠后的内存采样
-    void get().releaseSkin()
     if (ticket !== operation) return
+    if (resolutionId === get().resolutionId) void get().releaseSkin()
     const trimFreedMb = await trimOnce()
     const afterCollapseMb = await sampleMb()
     if (ticket !== operation) return
@@ -426,7 +442,8 @@ export const useSurface = create<SurfaceStore>((set, get) => ({
     if (get().phase !== 'collapsed') return
     operation += 1
     // 重建 iframe，不 trim：页面马上又会分配内存
-    set({ phase: 'foreground' })
+    void get().releaseSkin()
+    set({ phase: 'foreground', sessionId: String(operation), skinGate: 'idle' })
   },
 
   setBadgePos(pos) {
@@ -521,6 +538,17 @@ export const useSurface = create<SurfaceStore>((set, get) => ({
     await get().close()
   },
 
+  setMode(mode) {
+    if (get().mode === mode) return
+    // 形态切换只影响布局；固定态只在小窗有效。
+    set({ mode, pinned: mode === 'mini' ? get().pinned : false })
+  },
+
+  setPinned(pinned) {
+    if (get().mode !== 'mini') return
+    set({ pinned })
+  },
+
   async close() {
     if (get().phase === 'closed') return
     const ticket = ++operation
@@ -530,6 +558,9 @@ export const useSurface = create<SurfaceStore>((set, get) => ({
     if (playing) stopMedia(playing)
     set({
       phase: 'closed',
+      mode: 'large',
+      pinned: false,
+      sessionId: '',
       pluginId: null,
       pluginLabel: null,
       pluginIcon: null,
@@ -540,8 +571,8 @@ export const useSurface = create<SurfaceStore>((set, get) => ({
     })
     await afterUnmount()
     // iframe 已卸载后再失效注册；不等待其完成，用户不必等清理 Promise
-    void get().releaseSkin()
     if (ticket !== operation) return
+    void get().releaseSkin()
     await trimOnce()
     const afterClose = await sampleMb()
     if (ticket !== operation) return

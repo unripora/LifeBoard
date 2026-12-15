@@ -8,6 +8,7 @@ import { AboutPanel } from '../components/settings/AboutPanel'
 import { CollectionPanel } from '../components/settings/CollectionPanel'
 import { CustomThemePanel } from '../components/settings/CustomThemePanel'
 import { LogPanel } from '../components/settings/LogPanel'
+import { NetworkProfilesPanel } from '../components/settings/NetworkProfilesPanel'
 import { ProxyPanel } from '../components/settings/ProxyPanel'
 import { SyncPanel } from '../components/settings/SyncPanel'
 import { SystemPanel } from '../components/settings/SystemPanel'
@@ -19,7 +20,7 @@ const MODE_LABELS: Record<ThemeMode, string> = {
   DARK: '黑夜',
 }
 
-type SettingsSubPage = 'root' | 'collection' | 'system' | 'proxy' | 'sync' | 'about' | 'logs' | 'theme'
+type SettingsSubPage = 'root' | 'collection' | 'system' | 'proxy' | 'sync' | 'about' | 'logs' | 'theme' | 'profiles'
 
 /**
  * 设置页（M5d）。
@@ -153,6 +154,7 @@ export function SettingsPage() {
 
   if (subPage === 'collection') return <CollectionPanel onBack={() => setSubPage('root')} />
   if (subPage === 'system') return <SystemPanel onBack={() => setSubPage('root')} />
+  if (subPage === 'profiles') return <NetworkProfilesPanel onBack={() => setSubPage('root')} />
   if (subPage === 'proxy') return <ProxyPanel onBack={() => setSubPage('root')} />
   if (subPage === 'sync') return <SyncPanel onBack={() => setSubPage('root')} />
   if (subPage === 'about') return <AboutPanel onBack={() => setSubPage('root')} />
@@ -190,6 +192,11 @@ export function SettingsPage() {
           onClick={() => setSubPage('system')}
         />
         <Entry
+          title="插件 HTTP 网络方案"
+          hint="管理直连、Cloudflare DoH 和代理方案。可指定默认方案，也可在插件设置中单独选择。"
+          onClick={() => setSubPage('profiles')}
+        />
+        <Entry
           title="插件网络代理"
           hint="插件网页直连本机端口的入口；默认只允许本机，可改绑局域网。"
           onClick={() => setSubPage('proxy')}
@@ -216,7 +223,7 @@ export function SettingsPage() {
       <Card>
         <SectionTitle>网络代理</SectionTitle>
         <p className="lb-hint">
-          插件采集数据时的出站代理（桌面端生效）。选择后<strong>下一个请求</strong>即生效，不用重启。
+          桌面端的旧出站代理设置。插件 HTTP 请求未指定方案或选择「沿用旧设置」时使用。
         </p>
         <Chips>
           <Chip selected={proxyMode === 'system'} onClick={() => void chooseProxyMode('system')}>

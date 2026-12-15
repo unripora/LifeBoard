@@ -89,6 +89,16 @@ internal object JsPluginLoader {
             val pluginNotifier = com.lifeboard.server.platform.AndroidNotifier(app)
             SharedJsPluginLoader(
                 fileSystem = AndroidPluginFileSystem(app.filesDir),
+                networkProfilesProvider = {
+                    val key = "pluginNetworkProfiles"
+                    if (!settings.getBoolean("pluginNetworkHttpEnabled", true)) {
+                        null
+                    } else if (settings.contains(key)) {
+                        settings.getString(key)
+                    } else {
+                        null
+                    }
+                },
                 trustStore = com.lifeboard.shared.plugin.PluginTrustStore(
                     AndroidSettingsStore(app, "plugin_trust"),
                 ),
@@ -118,7 +128,7 @@ internal object JsPluginLoader {
                 // 同源 GET 取 JSON（ctx.surface.json）：被 Cloudflare 挡住的站点接口
                 // 改由插件沉浸页发请求；白名单在调用时按插件 manifest 现取
                 surfaceJsonProvider = { pluginId, specJson ->
-                    com.lifeboard.app.web.SurfaceJsonChannel { httpAllowlistOf(app, pluginId) }
+                    com.lifeboard.app.web.SurfaceJsonChannel({ httpAllowlistOf(app, pluginId) }, app)
                         .fetch(pluginId, specJson)
                 },
             ).apply {

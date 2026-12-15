@@ -3,6 +3,8 @@ package com.lifeboard.app
 import android.app.Application
 import android.content.Context
 import com.lifeboard.app.platform.AppForegroundGate
+import com.lifeboard.app.platform.AppProcess
+import com.lifeboard.app.web.RemoteSurfaceClient
 import com.lifeboard.app.rust.RustCoreRuntime
 import com.lifeboard.server.collect.DailyAggregateWorker
 import com.lifeboard.server.log.AndroidAppLogger
@@ -31,6 +33,9 @@ class LifeBoardApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // 后续的沉浸页等辅助进程不重复启动核心、扫描、迁移与调度
+        if (!AppProcess.isMainProcess(Application.getProcessName(), packageName)) return
+        RemoteSurfaceClient.init(this)
 
         // 日志通道必须最先起来：后面的初始化即使失败，原因也得留在库里，
         // 否则用户遇到的只有「打不开」，没有任何可查的线索

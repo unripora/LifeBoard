@@ -64,6 +64,7 @@ class JsHostFunctionContractTest {
             "DatasetApi" to "ctx.dataset",
             "TaskApi" to "ctx.task",
             "StorageApi" to "ctx.storage",
+            "AuthApi" to "ctx.auth",
             "SurfaceApi" to "ctx.surface",
         )
 

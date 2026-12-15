@@ -103,10 +103,16 @@ try {
 
         $zip = [System.IO.Compression.ZipFile]::Open($zipPath, 'Create')
         try {
-            # 只收 .js 与 manifest.json：宿主安装时也只保留这两类，
-            # 其余（截图、笔记）打进去只是白占体积
+            # 收三类：manifest.json、所有 .js（模块图按 .js 注册），以及 web/ 下的
+            # 静态资源（自绘详情页的 html/css/图片）。漏收 web/ 会导致插件界面缺文件。
+            # web-src/ 是构建 web/ 的源码，打进去只会占体积并污染模块图，必须排除。
             $files = Get-ChildItem -Path $dir.FullName -Recurse -File |
-                Where-Object { $_.Extension -eq '.js' -or $_.Name -eq 'manifest.json' }
+                Where-Object {
+                    $rel = $_.FullName.Substring($dir.FullName.Length + 1)
+                    $_.Name -eq 'manifest.json' -or
+                    $rel -match '^web[\\/]' -or
+                    ($_.Extension -eq '.js' -and $rel -notmatch '^web-src[\\/]')
+                }
 
             foreach ($file in $files) {
                 # 相对路径统一用 / 分隔：ZIP 规范要求，且宿主按 / 拼模块名

@@ -1,6 +1,7 @@
 package com.lifeboard.app.web
 
 import android.net.Uri
+import android.content.Context
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -28,7 +29,10 @@ import kotlinx.serialization.builtins.serializer
  *
  * @param allowlist 该插件 manifest 声明的主机白名单，由加载器在装配时绑定
  */
-class SurfaceJsonChannel(private val allowlist: () -> List<String>) {
+class SurfaceJsonChannel(
+    private val allowlist: () -> List<String>,
+    private val context: Context,
+) {
 
     suspend fun fetch(pluginId: String, specJson: String): String {
         if (pluginId.isBlank()) return failure("缺少插件 id")
@@ -51,11 +55,15 @@ class SurfaceJsonChannel(private val allowlist: () -> List<String>) {
             return failure("目标站点 $host 不在插件声明的 httpAllowlist 内")
         }
 
-        // 回调来自 WebView 线程，await 会切回当前协程
+        val options = withContext(Dispatchers.IO) {
+            SurfaceNetworkOptions.forPlugin(context, pluginId, "")
+        }
+        if (options.isFailure) {
+            return failure(options.exceptionOrNull()?.message ?: "当前网络方案不支持页面取数")
+        }
+        // 外站取数统一经 :surface 进程的浏览器 Profile，避免回落到主进程共享数据目录
         return withContext(Dispatchers.Main) {
-            val deferred = CompletableDeferred<String>()
-            SiteSurfaceActivity.fetchJson(url, pluginId) { result -> deferred.complete(result) }
-            deferred.await()
+            RemoteSurfaceClient.fetchJsonSuspend(pluginId, url, options.getOrThrow())
         }
     }
 

@@ -645,7 +645,7 @@ class WebShellActivity : ComponentActivity() {
         // 全屏铺满：容器不加系统栏内边距，WebView 一直延伸到状态栏与手势条下方。
         // 需要避让的安全区由下面的监听换算成 CSS 变量推给页面，
         // 页面据此给页签和内容留白，系统栏区域仍是页面自己的背景色（不再是黑块）。
-        val container = FrameLayout(this)
+        val container = viewportContainer()
         container.addView(
             web,
             FrameLayout.LayoutParams(
@@ -690,6 +690,7 @@ class WebShellActivity : ComponentActivity() {
             "$START_URL#$route"
         } ?: START_URL
         web.loadUrl(startUrl)
+        attachViewportProbe(container)
     }
 
     /**
@@ -1102,6 +1103,35 @@ class WebShellActivity : ComponentActivity() {
                     withContext(Dispatchers.Main) { deliver(id, response, expectedToken) }
                     return@launch
                 }
+                if (method == "network.diagnose") {
+                    val params = parseParams(paramsJson) as? JsonObject
+                    fun param(name: String): String =
+                        (params?.get(name) as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
+                    val kind = param("kind")
+                    val pluginId = param("pluginId")
+                    val response = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val store = com.lifeboard.server.platform.AndroidSettingsStore(applicationContext)
+                            val key = "pluginNetworkProfiles"
+                            val enabled = store.getBoolean("pluginNetworkHttpEnabled", true)
+                            val raw = if (enabled && store.contains(key)) store.getString(key) else null
+                            when (kind) {
+                                "dns" -> com.lifeboard.shared.plugin.js.NetworkDiagnostics.diagnoseDns(
+                                    raw, pluginId, param("host"),
+                                )
+                                "http" -> com.lifeboard.shared.plugin.js.NetworkDiagnostics.diagnoseHttp(
+                                    raw, pluginId, param("url"),
+                                )
+                                else -> "{\"ok\":false,\"kind\":\"unknown\",\"durationMs\":0,\"errorKind\":\"invalid\"}"
+                            }
+                        }.getOrElse {
+                            val safeKind = if (kind == "dns") "dns" else "http"
+                            "{\"ok\":false,\"kind\":\"$safeKind\",\"durationMs\":0,\"errorKind\":\"other\"}"
+                        }
+                    }
+                    deliver(id, "{\"ok\":true,\"result\":$response}", expectedToken)
+                    return@launch
+                }
                 // 独立站点容器（阶段 1）：第三方站点带 X-Frame-Options，主 WebView 的
                 // iframe 加载不了，只能另开 Activity 顶层加载。地址由 Rust
                 // `plugin.web.page` 解析并校验过一次，这里再按插件 manifest 的白名单复核，
@@ -1127,14 +1157,58 @@ class WebShellActivity : ComponentActivity() {
                         )
                         return@launch
                     }
-                    val launched = withContext(Dispatchers.Main) {
-                        com.lifeboard.app.web.SiteSurfaceActivity.launch(
-                            this@WebShellActivity,
-                            pluginId,
-                            instanceId,
-                            url,
-                            resolutionId,
+                    val host = android.net.Uri.parse(url).host?.lowercase()?.trimEnd('.') ?: ""
+                    val pluginHost = com.lifeboard.app.web.PluginWebPath.isPluginHost(host)
+                    val optionsResult = withContext(Dispatchers.Main) {
+                        com.lifeboard.app.web.SurfaceNetworkOptions.forPlugin(applicationContext, pluginId, instanceId)
+                    }
+                    if (optionsResult.isFailure) {
+                        val message = optionsResult.exceptionOrNull()?.message ?: "当前网络方案不支持沉浸页"
+                        deliver(
+                            id,
+                            "{\"ok\":false,\"error\":{\"code\":\"UNSUPPORTED_NETWORK\"," +
+                                "\"message\":${org.json.JSONObject.quote(message)}}}",
+                            expectedToken,
                         )
+                        return@launch
+                    }
+                    val options = optionsResult.getOrThrow()
+                    // 插件包内页需要主进程 Rust 核心，暂不迁移到独立进程，因此拒绝独立代理方案
+                    if (pluginHost && options.proxyMode != "system") {
+                        deliver(
+                            id,
+                            "{\"ok\":false,\"error\":{\"code\":\"UNSUPPORTED_NETWORK\"," +
+                                "\"message\":\"Android 插件页沉浸视图暂不支持独立代理方案，请改用跟随系统或沿用旧设置\"}}",
+                            expectedToken,
+                        )
+                        return@launch
+                    }
+                    val launched = withContext(Dispatchers.Main) {
+                        if (pluginHost) {
+                            com.lifeboard.app.web.SiteSurfaceActivity.launch(
+                                this@WebShellActivity,
+                                pluginId,
+                                instanceId,
+                                url,
+                                resolutionId,
+                            )
+                        } else {
+                            val skin = if (resolutionId.isBlank()) null else withContext(Dispatchers.IO) {
+                                remoteSkinPayload(resolutionId, pluginId)
+                            }
+                            val launchOptions = if (skin == null) options else options.copy(
+                                skinOrigin = skin.first,
+                                skinScript = skin.second,
+                                skinStyle = skin.third,
+                            )
+                            com.lifeboard.app.web.RemoteSurfaceClient.open(
+                                pluginId,
+                                instanceId,
+                                url,
+                                resolutionId,
+                                launchOptions,
+                            )
+                        }
                     }
                     deliver(
                         id,
@@ -1151,7 +1225,8 @@ class WebShellActivity : ComponentActivity() {
                 // 宿主主动关闭站点容器：折叠/关闭时 Web 层发来，幂等
                 if (method == "surface.container.close") {
                     val finished = withContext(Dispatchers.Main) {
-                        com.lifeboard.app.web.SiteSurfaceActivity.finishCurrent()
+                        com.lifeboard.app.web.SiteSurfaceActivity.finishCurrent() ||
+                            com.lifeboard.app.web.RemoteSurfaceClient.close()
                     }
                     deliver(
                         id,
@@ -1163,7 +1238,8 @@ class WebShellActivity : ComponentActivity() {
                 // 折叠：收起前台页、保留会话；没有容器时幂等
                 if (method == "surface.container.minimize") {
                     val minimized = withContext(Dispatchers.Main) {
-                        com.lifeboard.app.web.SiteSurfaceActivity.minimizeCurrent()
+                        com.lifeboard.app.web.SiteSurfaceActivity.minimizeCurrent() ||
+                            com.lifeboard.app.web.RemoteSurfaceClient.minimize()
                     }
                     deliver(
                         id,
@@ -1185,17 +1261,8 @@ class WebShellActivity : ComponentActivity() {
                         )
                         return@launch
                     }
-                    val deferred = kotlinx.coroutines.CompletableDeferred<String>()
-                    val started = withContext(Dispatchers.Main) {
-                        com.lifeboard.app.web.SiteSurfaceActivity.readActive(spec) { result ->
-                            deferred.complete(result)
-                        }
-                    }
-                    val payload = if (started) {
-                        deferred.await()
-                    } else {
-                        "{\"ok\":false,\"error\":{\"code\":\"READ_UNAVAILABLE\"," +
-                            "\"message\":\"没有可读取的沉浸页，或已触发限流\"}}"
+                    val payload = withContext(Dispatchers.Main) {
+                        com.lifeboard.app.web.SurfaceReadChannel.hostRead(spec.toString())
                     }
                     deliver(id, payload, expectedToken)
                     return@launch
@@ -1366,6 +1433,27 @@ class WebShellActivity : ComponentActivity() {
 
         private fun skinInactive(reason: String): String =
             skinSetResult(AndroidSkinInjector.SetOutcome("inactive", true, reason))
+
+        /** 为主进程之外的外站沉浸页准备只读皮肤快照；失败时按无皮肤打开。 */
+        private suspend fun remoteSkinPayload(
+            resolutionId: String,
+            pluginId: String,
+        ): Triple<String, String, String>? {
+            if (!rustCoreEnabled.await()) return null
+            val envelope = RustCoreRuntime.call(
+                "surface.skin.plan",
+                buildJsonObject { put("resolutionId", resolutionId) }.toString(),
+            ) ?: return null
+            val plan = (runCatching { Json.parseToJsonElement(envelope) }.getOrNull() as? JsonObject)
+                ?.get("result") as? JsonObject ?: return null
+            if ((plan["state"] as? JsonPrimitive)?.contentOrNull != "ready") return null
+            val owner = (plan["pluginId"] as? JsonPrimitive)?.contentOrNull ?: pluginId
+            val origin = (plan["origin"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val digest = (plan["skinDeclarationDigest"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val assets = skinBackend?.surfaceSkin(owner) ?: return null
+            if (origin.isEmpty() || assets.digest != digest) return null
+            return Triple(origin, assets.script ?: return null, assets.style ?: return null)
+        }
 
         private fun skinError(code: String, message: String): String =
             buildJsonObject {

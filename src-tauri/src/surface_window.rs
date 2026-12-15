@@ -30,12 +30,18 @@ struct Target {
 #[derive(Default)]
 struct WindowState {
     generation: u64,
+    session: u64,
     target: Option<Target>,
     minimized: bool,
+    /// 当前窗口实际使用的浏览环境，用于判断能否安全复用同一 WebView2 环境。
+    browser: Option<crate::surface_network::BrowserSetup>,
 }
 
 impl WindowState {
     fn opened(&mut self, target: Target, created: bool) -> u64 {
+        if created || self.target.as_ref() != Some(&target) {
+            self.session += 1;
+        }
         if created {
             self.generation += 1;
         }
@@ -56,8 +62,17 @@ impl WindowState {
         self.minimized = minimized;
         if !minimized {
             self.target = None;
+            self.browser = None;
         }
         Some(message)
+    }
+
+    /// 主动重建窗口前先作废旧代次，避免旧窗口销毁事件误报为「用户关闭」。
+    fn begin_rebuild(&mut self) {
+        self.generation += 1;
+        self.target = None;
+        self.browser = None;
+        self.minimized = false;
     }
 }
 
@@ -68,72 +83,30 @@ fn state() -> std::sync::MutexGuard<'static, WindowState> {
     WINDOW.lock().unwrap_or_else(|error| error.into_inner())
 }
 
+/// 折叠保留会话，切换插件、实例、入口或重建窗口时令旧取数失效。
+pub(crate) fn fetch_session(plugin: &str) -> Option<u64> {
+    let current = state();
+    (current.target.as_ref()?.plugin == plugin).then_some(current.session)
+}
+
 fn notify(app: &AppHandle, generation: u64, minimized: bool) {
-    let message = state().event(generation, minimized);
+    let (message, release) = {
+        let mut current = state();
+        let browser = current.browser.clone();
+        let message = current.event(generation, minimized);
+        let release = if message.is_some() && !minimized { browser } else { None };
+        (message, release)
+    };
+    if let Some(setup) = release {
+        crate::surface_network::release_doh_proxy(&setup);
+    }
     if let Some(message) = message {
         if !minimized {
             crate::plugins::skin::drop_window(SURFACE_LABEL);
         }
-        if let Err(error) = app.emit_to(MAIN_LABEL, crate::commands::BRIDGE_EVENT, message) {
+        if let Err(error) = app.emit_to(tauri::EventTarget::webview(MAIN_LABEL), crate::commands::BRIDGE_EVENT, message) {
             crate::log_error(&format!("沉浸窗口事件发送失败：{error}"));
         }
-    }
-}
-
-/// WebView2 启动参数：代理部分严格对齐设置页的三档（`proxy_mode`）。
-///
-/// | 档 | 参数 | 说明 |
-/// |---|---|---|
-/// | `system` | 不加代理标志 | WebView2 原生读 WinINET（ProxyEnable / ProxyServer / ProxyOverride / PAC） |
-/// | `off` | `--no-proxy-server` | 强制直连，覆盖系统代理 |
-/// | `manual` | `--proxy-server=<proxy_url>` | 手动指定，支持 http / socks5 |
-///
-/// ⚠️ 必须保留 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` 里的原有参数（如调试端口），
-/// 这个设置会**整段替换**环境变量而不是追加。
-fn surface_browser_args(proxy: Option<&str>, direct: bool) -> String {
-    let mut args: Vec<String> = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")
-        .map(|value| value.split_whitespace().map(str::to_string).collect())
-        .unwrap_or_default();
-    if !args.iter().any(|arg| arg == "--no-sandbox") {
-        args.push("--no-sandbox".to_string());
-    }
-    args.retain(|arg| !arg.starts_with("--proxy-server") && arg != "--no-proxy-server");
-    if direct {
-        // 用户明确选「直连」：连系统代理也不用
-        args.push("--no-proxy-server".to_string());
-    } else if let Some(proxy) = proxy {
-        args.push(format!("--proxy-server={proxy}"));
-    }
-    // proxy 为 None 且非 direct：跟随系统，不传任何代理标志
-    args.join(" ")
-}
-
-/// 把 `proxy_mode` 解析成 WebView2 的代理参数（`None, false` = 原生跟随系统）。
-fn browser_proxy(settings: &dyn lifeboard_core::platform::SettingsStore) -> (Option<String>, bool) {
-    match settings.get(crate::plugins::proxy::MODE_KEY).trim() {
-        crate::plugins::proxy::MODE_OFF => (None, true),
-        crate::plugins::proxy::MODE_MANUAL => {
-            let url = settings.get(crate::plugins::proxy::URL_KEY);
-            let url = url.trim();
-            // 手动但没填地址：按直连处理，避免拼出非法代理把请求全打死
-            if url.is_empty() {
-                (None, true)
-            } else {
-                (Some(normalize_proxy(url)), false)
-            }
-        }
-        // 缺省、system 与未知值都交给 WebView2 原生跟随系统
-        _ => (None, false),
-    }
-}
-
-/// 补全协议头：设置里可能只写 `127.0.0.1:7890`，WebView2 需要带 scheme。
-fn normalize_proxy(value: &str) -> String {
-    let value = value.trim();
-    if value.contains("://") {
-        value.to_string()
-    } else {
-        format!("http://{value}")
     }
 }
 
@@ -167,24 +140,57 @@ pub fn open(
     app: &AppHandle,
     raw_url: &str,
     plugin_id: &str,
+    instance_id: &str,
     resolution_id: Option<&str>,
     title: Option<&str>,
+    _session_id: &str,
 ) -> Result<Value, String> {
     if plugin_id.trim().is_empty() {
         return Err("缺少插件 id".into());
     }
     let url = sanitize_url(raw_url)?;
-    set_owner(plugin_id);
+    let target = Target { plugin: plugin_id.into(), instance: instance_id.into(), entry: url.clone() };
+    let blank = || tauri::Url::parse("about:blank").map_err(|error| error.to_string());
     if let Some(window) = app.get_webview_window(SURFACE_LABEL) {
-        // 复用窗口：地址没变（折叠后恢复）就只显示，保留原页面的浏览状态；
-        // 换了插件/地址才重新导航，并先补皮肤注册（只对未来文档生效）。
-        let same = window
-            .url()
-            .map(|current| current.as_str() == url.as_str())
-            .unwrap_or(false);
-        if !same {
-            inject_skin(app, resolution_id, plugin_id);
-            window.navigate(url.clone()).map_err(|error| format!("沉浸页导航失败：{error}"))?;
+        let (same_target, same_owner, existing_browser) = {
+            let current = state();
+            (
+                current.target.as_ref() == Some(&target),
+                current.target.as_ref().is_some_and(|t| t.plugin == target.plugin && t.instance == target.instance),
+                current.browser.clone(),
+            )
+        };
+        // 同一目标（折叠后恢复）：保留当前页面的浏览状态与打开时的网络方案。
+        if !same_target {
+            // 目标不同：读取新方案。同一插件实例的旧页面继续使用打开时的环境；
+            // 不同插件实例需要各自的数据目录，环境不同则重建窗口。
+            let setup = crate::surface_network::browser_setup(app, plugin_id, instance_id)?;
+            let same_setup = existing_browser.as_ref() == Some(&setup);
+            if same_owner || same_setup {
+                if !same_setup {
+                    crate::log_line(&format!(
+                        "surface_window: 网络方案已变化，旧沉浸页保持原方案 plugin={}",
+                        target.plugin
+                    ));
+                }
+                inject_skin(app, resolution_id, plugin_id);
+                window.navigate(url.clone()).map_err(|error| format!("沉浸页导航失败：{error}"))?;
+            } else {
+                crate::plugins::skin::retire_window(app, SURFACE_LABEL);
+                if let Some(old) = existing_browser.as_ref() {
+                    let keep_doh = old.uses_doh_proxy
+                        && setup.uses_doh_proxy
+                        && old.data_dir == setup.data_dir
+                        && old.doh_endpoint == setup.doh_endpoint
+                        && old.upstream_proxy == setup.upstream_proxy;
+                    if !keep_doh {
+                        crate::surface_network::release_doh_proxy(old);
+                    }
+                }
+                state().begin_rebuild();
+                let _ = window.destroy();
+                return open_new(app, target, resolution_id, title, blank()?, &setup);
+            }
         }
         // 恢复必须真的可见：窗口被隐藏时 `unminimize` 对隐藏窗口无效，
         // 只 `show` 才把它拉回屏幕。show 成功但窗口仍不可见（WebView2 留下
@@ -195,18 +201,23 @@ pub fn open(
             // 隐藏句柄已无法救回：先卸载旧 WebView（带皮肤注册与 DOM），
             // 再按新建路径重建，保证点一次就有界面
             crate::plugins::skin::retire_window(app, SURFACE_LABEL);
+            state().begin_rebuild();
             let _ = window.destroy();
-            let blank = tauri::Url::parse("about:blank").map_err(|error| error.to_string())?;
-            return open_new(app, url, plugin_id, resolution_id, title, blank);
+            let setup = match existing_browser {
+                Some(setup) => setup,
+                None => crate::surface_network::browser_setup(app, plugin_id, instance_id)?,
+            };
+            return open_new(app, target, resolution_id, title, blank()?, &setup);
         }
+        state().opened(target, false);
         // 宿主可能在折叠期间被移动/缩放过，恢复时重新贴齐客户区
         sync_to_main(app);
         let _ = window.set_focus();
         return Ok(json!({ "accepted": true, "reused": true }));
     }
 
-    let blank = tauri::Url::parse("about:blank").map_err(|error| error.to_string())?;
-    let result = open_new(app, url, plugin_id, resolution_id, title, blank);
+    let setup = crate::surface_network::browser_setup(app, plugin_id, instance_id)?;
+    let result = open_new(app, target, resolution_id, title, blank()?, &setup);
     if result.is_err() {
         // 打开失败时清掉可能残留的窗口：WebView2 已建出来的隐藏窗口不销毁，
         // 下次打开会命中「复用但不可见」的死路。
@@ -223,7 +234,7 @@ pub fn open(
 /// 拒绝被嵌入），系统不会让它自动跟随父窗口，只能由主窗口的 move/resize 事件
 /// 主动推送边界。坐标都用**物理像素**，避免 DPI 缩放时两次换算引入误差。
 pub fn sync_to_main(app: &AppHandle) {
-    let Some(main) = app.get_webview_window(MAIN_LABEL) else {
+    let Some(main) = crate::main_window(app) else {
         return;
     };
     let Some(surface) = app.get_webview_window(SURFACE_LABEL) else {
@@ -245,11 +256,8 @@ pub fn sync_to_main(app: &AppHandle) {
     let logical_w = f64::from(size.width) / scale;
     let logical_h = f64::from(size.height) / scale;
     if logical_w < MIN_WIDTH || logical_h < MIN_HEIGHT {
-        emit_bridge_event(
-            app,
-            EVENT_MINIMIZED,
-            json!({ "pluginId": owner().unwrap_or_default(), "minimized": true }),
-        );
+        let generation = state().generation;
+        notify(app, generation, true);
         let _ = surface.hide();
         return;
     }
@@ -266,39 +274,74 @@ pub fn sync_to_main(app: &AppHandle) {
 /// 新建 surface 窗口并导航；调用方保证此刻没有可复用的窗口。
 fn open_new(
     app: &AppHandle,
-    url: tauri::Url,
-    plugin_id: &str,
+    target: Target,
     resolution_id: Option<&str>,
     title: Option<&str>,
     blank: tauri::Url,
+    browser: &crate::surface_network::BrowserSetup,
 ) -> Result<Value, String> {
-    let settings = app
-        .state::<crate::core_host::HostState>()
-        .wait_ready(std::time::Duration::from_millis(500))
-        .ok()
-        .and_then(|core| core.plugin_registry())
-        .map(|registry| registry.settings());
-    let (proxy, direct) = match &settings {
-        Some(settings) => browser_proxy(&**settings),
-        None => (None, false),
+    let plugin_id = &target.plugin.clone();
+    let url = target.entry.clone();
+    crate::log_line(&format!(
+        "surface_window: 浏览器参数 {} 方案 {:?}",
+        browser.args, browser.profile
+    ));
+    if let Some(dir) = &browser.data_dir {
+        std::fs::create_dir_all(dir)
+            .map_err(|error| format!("创建沉浸页数据目录失败：{error}"))?;
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut attempts = 0u32;
+    let window = loop {
+        attempts += 1;
+        if let Some(stale) = app.get_webview_window(SURFACE_LABEL) {
+            state().begin_rebuild();
+            let _ = stale.destroy();
+        }
+        let mut builder = WebviewWindowBuilder::new(app, SURFACE_LABEL, WebviewUrl::External(blank.clone()))
+            .title(title.filter(|value| !value.trim().is_empty()).unwrap_or("沉浸页"))
+            // 外观对齐 Android：无系统边框与标题栏、不占任务栏，铺满宿主客户区。
+            // 折叠/关闭入口沿用宿主覆盖层右上角的按钮（与 Android 悬浮控件一致）。
+            .decorations(false)
+            .skip_taskbar(true)
+            .position(0.0, 0.0)
+            .inner_size(430.0, 780.0)
+            .min_inner_size(MIN_WIDTH, MIN_HEIGHT)
+            // 沉浸页要能真正走到外网：WebView2 对系统代理开关的读取不可靠（代理软件
+            // 切开关后已创建的 WebView 不会刷新），这里显式声明代理，与主窗口一致。
+            .additional_browser_args(&browser.args);
+        if let Some(dir) = &browser.data_dir {
+            builder = builder.data_directory(dir.clone());
+        }
+        match builder.build() {
+            Ok(window) => break window,
+            Err(error) => {
+                let message = error.to_string();
+                if !crate::surface_network::retryable_browser_start_error(&message) {
+                    return Err(format!("沉浸窗口创建失败：{message}"));
+                }
+                if std::time::Instant::now() >= deadline {
+                    if let Some(stale) = app.get_webview_window(SURFACE_LABEL) {
+                        let _ = stale.destroy();
+                    }
+                    return Err(format!(
+                        "沉浸窗口创建失败：{message}（旧浏览器环境尚未释放，请稍后重新打开）"
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+        }
     };
-    let args = surface_browser_args(proxy.as_deref(), direct);
-    crate::log_line(&format!("surface_window: 浏览器参数 {args}"));
-    let window = WebviewWindowBuilder::new(app, SURFACE_LABEL, WebviewUrl::External(blank))
-        .title(title.filter(|value| !value.trim().is_empty()).unwrap_or("沉浸页"))
-        // 外观对齐 Android：无系统边框与标题栏、不占任务栏，铺满宿主客户区。
-        // 折叠/关闭入口沿用宿主覆盖层右上角的按钮（与 Android 悬浮控件一致）。
-        .decorations(false)
-        .skip_taskbar(true)
-        .position(0.0, 0.0)
-        .inner_size(430.0, 780.0)
-        .min_inner_size(MIN_WIDTH, MIN_HEIGHT)
-        // 沉浸页要能真正走到外网：WebView2 对系统代理开关的读取不可靠（代理软件
-        // 切开关后已创建的 WebView 不会刷新），这里显式声明代理，与主窗口一致。
-        .additional_browser_args(&args)
-        .build()
-        .map_err(|error| format!("沉浸窗口创建失败：{error}"))?;
+    if attempts > 1 {
+        crate::log_line(&format!("surface_window: 等待旧浏览器环境释放后第 {attempts} 次重建成功"));
+    }
 
+    let generation = {
+        let mut current = state();
+        let generation = current.opened(target, true);
+        current.browser = Some(browser.clone());
+        generation
+    };
     // webview 子窗口不跟随父窗口移动：由父窗口的 move/resize 主动推过去。
     // 这里先对齐一次，避免首帧出现在屏幕左上角。
     sync_to_main(app);
@@ -309,28 +352,14 @@ fn open_new(
 
     // 关闭窗口时通知主窗口收口覆盖层
     let handle = app.clone();
-    let owner = plugin_id.to_string();
-    let owner_resized = owner.clone();
     window.on_window_event(move |event| match event {
-        tauri::WindowEvent::Destroyed => {
-            // 用户点窗口关闭：会话表里的 surface 注册已随窗口一起消失，直接丢弃记录
-            crate::plugins::skin::drop_window(SURFACE_LABEL);
-            emit_bridge_event(
-                &handle,
-                EVENT_CLOSED,
-                json!({ "pluginId": owner, "minimized": false }),
-            );
-        }
+        tauri::WindowEvent::Destroyed => notify(&handle, generation, false),
         // 无边框窗口没有系统「最小化」按钮，折叠统一走 `surface.container.minimize`；
         // 这里只在窗口真的被外部最小化时补发事件（任务栏/系统快捷键仍可能触发）。
         tauri::WindowEvent::Resized(_) => {
             if let Some(window) = handle.get_webview_window(SURFACE_LABEL) {
                 if window.is_minimized().unwrap_or(false) {
-                    emit_bridge_event(
-                        &handle,
-                        EVENT_MINIMIZED,
-                        json!({ "pluginId": owner_resized, "minimized": true }),
-                    );
+                    notify(&handle, generation, true);
                 }
             }
         }
@@ -370,12 +399,8 @@ pub fn minimize(app: &AppHandle) -> Value {
     if window.minimize().is_err() {
         return json!({ "minimized": false });
     }
-    if let Some(plugin_id) = owner() {
-        let _ = app.emit(
-            EVENT_MINIMIZED,
-            json!({ "pluginId": plugin_id, "minimized": true }),
-        );
-    }
+    let generation = state().generation;
+    notify(app, generation, true);
     json!({ "minimized": true })
 }
 

@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>沉浸页 M0 · 视口与焦点</title>
+<style>
+  body { margin: 0; background: #f4f7fa; color: #172e40; font: 15px/1.6 system-ui }
+  header { position: sticky; top: 0; background: #124859; color: white; padding: 8px 16px }
+  strong { font-size: 20px; font-variant-numeric: tabular-nums }
+  main { padding: 12px 16px; display: grid; gap: 12px }
+  textarea { box-sizing: border-box; width: 100%; font: inherit; padding: 8px }
+  section { min-height: 105vh; border-top: 2px solid #148277 }
+  @media (min-width: 540px) { main { grid-template-columns: 1fr 1fr } }
+</style>
+<header><strong id="size"></strong> · <span id="focusState"></span><br>
+  <span id="identity"></span><br><span id="pointer">等待指针</span></header>
+<main>
+  <div><label>草稿<textarea id="draft" rows="2" placeholder="切换大小或显隐后应保留"></textarea></label>
+    <a href="#end">跳到页尾，再测试返回</a></div>
+  <section>拖选这段文字，检查正文选取与窗口拖动是否冲突。宽度达到 540 像素时改为两列。
+    <ol id="events"></ol></section>
+  <div id="end">页尾 · <a href="#draft">回到输入框</a></div>
+</main>
+<script>
+  const byId = id => document.getElementById(id)
+  let loads = '不可用'
+  try {
+    loads = Number(sessionStorage.getItem('m0.loads')) + 1
+    sessionStorage.setItem('m0.loads', String(loads))
+  } catch { /* 独立数据地址可能没有存储权限 */ }
+  byId('identity').textContent = `文档 ${Math.round(performance.timeOrigin)} · 加载 ${loads} · ${self === top ? '顶层' : '嵌套'}`
+  function report(event) {
+    byId('size').textContent = `${innerWidth} × ${innerHeight}`
+    byId('focusState').textContent = `${document.hasFocus() ? '有焦点' : '无焦点'} · ${document.visibilityState}`
+    const item = document.createElement('li')
+    item.textContent = `${Math.round(performance.now())} ms · ${event.type} · ${location.hash || '首页'}`
+    const list = byId('events')
+    list.prepend(item)
+    if (list.children.length > 8) list.lastChild.remove()
+  }
+  for (const name of ['load', 'resize', 'focus', 'blur', 'hashchange', 'visibilitychange', 'compositionstart', 'compositionend']) {
+    addEventListener(name, report, true)
+  }
+  for (const name of ['pointermove', 'pointerdown', 'pointerup', 'pointerout']) {
+    addEventListener(name, event => {
+      byId('pointer').textContent = `${event.pointerType} · ${event.type} · ${event.target.id || event.target.tagName} · 按键 ${event.buttons}`
+    })
+  }
+</script>
+</html>

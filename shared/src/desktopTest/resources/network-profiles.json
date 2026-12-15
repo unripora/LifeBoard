@@ -1,0 +1,22 @@
+[
+  {"label":"未绑定","plugin":"a","expected":null,"config":{"schema":1,"defaultId":null,"bindings":{},"profiles":[]}},
+  {"label":"继承系统","plugin":"b","expected":"s","config":{"schema":1,"defaultId":"s","bindings":{"a":"c"},"profiles":[{"id":"s","revision":2,"name":"系统","mode":"system"},{"id":"c","revision":1,"name":"解析","mode":"cloudflare"}]}},
+  {"label":"显式绑定覆盖默认","plugin":"a","expected":"c","config":{"schema":1,"defaultId":"s","bindings":{"a":"c"},"profiles":[{"id":"s","revision":2,"name":"系统","mode":"system"},{"id":"c","revision":1,"name":"解析","mode":"cloudflare"}]}},
+  {"label":"主动沿用旧逻辑","plugin":"a","expected":"l","config":{"schema":1,"defaultId":"d","bindings":{"a":"l"},"profiles":[{"id":"l","revision":1,"name":"旧","mode":"legacy"},{"id":"d","revision":1,"name":"直连","mode":"direct"}]}},
+  {"label":"手动代理上界","plugin":"a","expected":"m","config":{"schema":1,"defaultId":"m","bindings":{},"profiles":[{"id":"m","revision":2147483647,"name":"代理","mode":"manual","host":"127.0.0.1","port":65535}]}},
+  {"label":"非法旧式数字地址","plugin":"a","expected":"!invalid","config":{"schema":1,"defaultId":"m","bindings":{},"profiles":[{"id":"m","revision":1,"name":"代理","mode":"manual","host":"0x7f000001","port":80}]}},
+  {"label":"域名末段为数字","plugin":"a","expected":"!invalid","config":{"schema":1,"defaultId":"m","bindings":{},"profiles":[{"id":"m","revision":1,"name":"代理","mode":"manual","host":"proxy.123","port":80}]}},
+  {"label":"版本溢出","plugin":"a","expected":"!invalid","config":{"schema":1,"defaultId":"d","bindings":{},"profiles":[{"id":"d","revision":2147483648,"name":"直连","mode":"direct"}]}},
+  {"label":"缺少默认字段","plugin":"a","expected":"!invalid","config":{"schema":1,"bindings":{},"profiles":[]}},
+  {"label":"其他插件悬空绑定","plugin":"a","expected":"!invalid","config":{"schema":1,"defaultId":null,"bindings":{"b":"gone"},"profiles":[]}},
+  {"label":"重名方案","plugin":"a","expected":"!invalid","config":{"schema":1,"defaultId":"d","bindings":{},"profiles":[{"id":"d","revision":1,"name":"直连","mode":"direct"},{"id":"b","revision":1,"name":" 直连","mode":"system"}]}},
+  {"label":"未知模式","plugin":"a","expected":"!invalid","config":{"schema":1,"defaultId":"d","bindings":{},"profiles":[{"id":"d","revision":1,"name":"未知","mode":"other"}]}},
+  {"label":"自定义 DoH 端点","plugin":"a","expected":"d","config":{"schema":1,"defaultId":"d","bindings":{},"profiles":[{"id":"d","revision":1,"name":"DoH","mode":"cloudflare","dohUrl":"https://787.ddd.oaifree.com/query-dns"}]}},
+  {"label":"DoH 必须 HTTPS","plugin":"a","expected":"!invalid","config":{"schema":1,"defaultId":"d","bindings":{},"profiles":[{"id":"d","revision":1,"name":"DoH","mode":"cloudflare","dohUrl":"http://787.ddd.oaifree.com/query-dns"}]}},
+  {"label":"DoH 地址禁止凭据","plugin":"a","expected":"!invalid","config":{"schema":1,"defaultId":"d","bindings":{},"profiles":[{"id":"d","revision":1,"name":"DoH","mode":"cloudflare","dohUrl":"https://user:pass@787.ddd.oaifree.com/query-dns"}]}},
+  {"label":"仅 DoH 方案可填地址","plugin":"a","expected":"!invalid","config":{"schema":1,"defaultId":"d","bindings":{},"profiles":[{"id":"d","revision":1,"name":"直连","mode":"direct","dohUrl":"https://787.ddd.oaifree.com/query-dns"}]}},
+  {"label":"DoH 加可选上游代理","plugin":"a","expected":"d","config":{"schema":1,"defaultId":"d","bindings":{},"profiles":[{"id":"d","revision":1,"name":"DoH","mode":"cloudflare","dohUrl":"https://787.ddd.oaifree.com/query-dns","upstreamHost":"127.0.0.1","upstreamPort":7890}]}},
+  {"label":"上游代理必须同时填写","plugin":"a","expected":"!invalid","config":{"schema":1,"defaultId":"d","bindings":{},"profiles":[{"id":"d","revision":1,"name":"DoH","mode":"cloudflare","upstreamHost":"127.0.0.1"}]}},
+  {"label":"上游代理端口必须合法","plugin":"a","expected":"!invalid","config":{"schema":1,"defaultId":"d","bindings":{},"profiles":[{"id":"d","revision":1,"name":"DoH","mode":"cloudflare","upstreamHost":"127.0.0.1","upstreamPort":0}]}},
+  {"label":"仅 DoH 方案可填上游代理","plugin":"a","expected":"!invalid","config":{"schema":1,"defaultId":"d","bindings":{},"profiles":[{"id":"d","revision":1,"name":"直连","mode":"direct","upstreamHost":"127.0.0.1","upstreamPort":7890}]}}
+]

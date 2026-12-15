@@ -1530,6 +1530,10 @@ const mockBridge: NativeBridge = {
         }
         return undefined
       }
+      case 'network.diagnose': {
+        const kind = (params as { kind?: string } | undefined)?.kind === 'dns' ? 'dns' : 'http'
+        return { ok: false, kind, durationMs: 0, errorKind: 'unavailable' }
+      }
       case 'panel.list': {
         const result: PanelListDto = { tabs: mockTabs, cardsByTab: mockCardsByTab }
         return result
@@ -2610,7 +2614,7 @@ function ensureTauriEventChannel(): void {
         const data = event.payload
         if (!data || typeof data.event !== 'string') return
         eventHandlers.get(data.event)?.forEach((handler) => handler(data.payload))
-      })
+      }, { target: { kind: 'Webview', label: 'main' } })
       // 管理命令，不进 bridge_call 白名单
       await invoke('shell_frontend_ready')
     } catch (error) {

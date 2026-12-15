@@ -11,7 +11,7 @@
 use std::sync::OnceLock;
 
 use serde_json::json;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 use windows::core::{factory, Result as WinResult};
 use windows::Foundation::TypedEventHandler;
 use windows::Media::{
@@ -29,7 +29,7 @@ static APP: OnceLock<AppHandle> = OnceLock::new();
 
 /// 在窗口创建之后调用：SMTC 必须绑定到一个真实 HWND。
 pub fn init(app: &AppHandle) {
-    let Some(window) = app.get_webview_window("main") else {
+    let Some(window) = crate::main_window(app) else {
         return;
     };
     let Ok(hwnd) = window.hwnd() else {
@@ -91,7 +91,7 @@ fn emit(command: &str) {
         return;
     };
     let _ = app.emit_to(
-        "main",
+        tauri::EventTarget::webview("main"),
         BRIDGE_EVENT,
         json!({
             "event": "media.command",

@@ -32,6 +32,10 @@ impl ProxyPolicy {
         Self { settings }
     }
 
+    pub(super) fn http_route(&self, plugin_id: &str) -> Result<super::http_profile::Route, String> {
+        super::http_profile::Route::load(self.settings.as_ref(), plugin_id, || self.current(), system_proxy)
+    }
+
     /// 当前应使用的代理地址；`None` 表示直连。
     pub fn current(&self) -> Option<String> {
         match self.settings.get(MODE_KEY).trim() {
@@ -68,7 +72,7 @@ fn with_scheme(value: &str) -> String {
 /// 解析 PAC 需要执行脚本，风险与收益不成比例。系统代理关闭时返回 `None`，
 /// **不用环境变量兜底**：代理软件残留的环境变量正是本问题的来源。
 #[cfg(windows)]
-fn system_proxy() -> Option<String> {
+pub(crate) fn system_proxy() -> Option<String> {
     use winreg::enums::HKEY_CURRENT_USER;
     use winreg::RegKey;
 
@@ -85,7 +89,7 @@ fn system_proxy() -> Option<String> {
 }
 
 #[cfg(not(windows))]
-fn system_proxy() -> Option<String> {
+pub(crate) fn system_proxy() -> Option<String> {
     None
 }
 

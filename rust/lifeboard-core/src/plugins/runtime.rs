@@ -51,6 +51,7 @@ impl PluginRuntime {
                 package.manifest.datasets.clone(),
                 package.manifest.consumes.clone(),
             );
+        let supports_doh = async_host.as_ref().is_some_and(|host| host.supports_doh());
         if let Some(host) = async_host {
             dispatcher = dispatcher.with_async_host(host);
         }
@@ -71,6 +72,9 @@ impl PluginRuntime {
         })?;
         // 先注册再设模块：set_modules 会重建上下文并重新安装宿主函数
         engine.set_modules(&package.modules)?;
+        if supports_doh {
+            engine.evaluate("Object.defineProperty(ctx.http, 'supportsDoh', {value:true}); void 0", "lifeboard:http")?;
+        }
         let exports = engine.evaluate_module(&package.manifest.entry)?;
         let interrupt = engine.interrupt_handle();
         let runtime = Self {
@@ -555,6 +559,58 @@ mod tests {
             let output = runtime.call("authState", "[]", "mi#auth").unwrap();
             assert!(output.contains("loggedOut"), "mihealth authState 实际：{output}");
         }
+    }
+
+    /// 声明支持加密解析的宿主替身：只改能力标志，其余按 ImmediateAsyncHost 立即完成。
+    struct DohHost(ImmediateAsyncHost);
+
+    impl AsyncHost for DohHost {
+        fn start(
+            &self,
+            name: &str,
+            args_json: &str,
+            token: String,
+            queue: AsyncQueue,
+        ) -> Result<(), String> {
+            self.0.start(name, args_json, token, queue)
+        }
+
+        fn supports_doh(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn 能力标志随宿主声明写入_ctx_http() {
+        let backend = TestBackend {
+            root: temp_root("doh-flag"),
+            logs: Arc::new(LogBuffer::default()),
+            store: Mutex::new(Vec::new()),
+        };
+        let pkg = package("export function check(){ return String(ctx.http.supportsDoh === true); }");
+        // 未声明的宿主读不到标志，插件据此隐藏入口而不是发出必然失败的请求
+        let plain = PluginRuntime::start(
+            &pkg,
+            Box::new(backend),
+            Some(Box::new(ImmediateAsyncHost::new(|_, _| Ok("null".into())))),
+            PluginRuntimePolicy::declared(PluginLifecycle::OnDemand),
+        )
+        .expect("加载失败");
+        assert_eq!(plain.call("check", "[]", "t#a").unwrap(), "false");
+
+        let backend = TestBackend {
+            root: temp_root("doh-flag-2"),
+            logs: Arc::new(LogBuffer::default()),
+            store: Mutex::new(Vec::new()),
+        };
+        let doh = PluginRuntime::start(
+            &pkg,
+            Box::new(backend),
+            Some(Box::new(DohHost(ImmediateAsyncHost::new(|_, _| Ok("null".into()))))),
+            PluginRuntimePolicy::declared(PluginLifecycle::OnDemand),
+        )
+        .expect("加载失败");
+        assert_eq!(doh.call("check", "[]", "t#b").unwrap(), "true");
     }
 
     #[test]

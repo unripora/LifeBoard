@@ -134,6 +134,7 @@ class JsPluginLoader(
      * 为 null 时不提供该能力，声明了 `ctx.surface.json` 的插件在能力协商阶段被拒载。
      */
     private val surfaceJsonProvider: (suspend (pluginId: String, specJson: String) -> String)? = null,
+    private val networkProfilesProvider: () -> String? = { null },
 ) {
 
     /**
@@ -1320,6 +1321,8 @@ class JsPluginLoader(
                 originSessions = originSessions ?: OriginSessionStore("js"),
                 // 沉浸页 Cookie 通道：ctx.auth.ensureSession 靠它把登录态搬到本插件会话
                 webCookieProvider = webCookieProvider,
+                dohAllowedHosts = manifest.httpAllowlist,
+                networkProfilesProvider = networkProfilesProvider,
             )
             val crypto = JsCryptoBridge()
             // 数据集总线：写归属由加载器绑定，读必须命中 manifest.consumes 且已授权

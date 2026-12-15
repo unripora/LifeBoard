@@ -12,6 +12,7 @@
 /// <reference path="../types/index.d.ts" />
 
 import type { ActionResult, FetchResult, FeedItem, PluginHealth, UiNode, WebPageOptions, WebPageResult } from '../types/plugin-contract.js';
+import { cardGet, networkPanel, toggle, TOGGLE } from './network.js';
 import type { TopicSummary } from './forum.js';
 import { SITE_URL, messageOf, parseJson, parseTopics } from './forum.js';
 import { ACTION_PROFILE_LOAD, loadMe, profileCard, saveMe } from './profile.js';
@@ -37,6 +38,7 @@ const TOPIC_KEY_PREFIX = 'cache.topics.';
 export const ACTIONS = [
     { id: ACTION_OPEN, name: '查看话题' },
     { id: ACTION_TAB, name: '切换列表' },
+    { id: TOGGLE, name: '切换卡片加密解析' },
     { id: ACTION_REFRESH, name: '刷新' },
     { id: ACTION_PROFILE_LOAD, name: '刷新我的资料' },
     { id: ACTION_PROFILE_SYNC, name: '同步我的资料' },
@@ -61,34 +63,23 @@ function readCache(tab: Tab): TopicSummary[] | null {
     }
 }
 
-function writeCache(tab: Tab, topics: TopicSummary[]): void {
+/** 刷新结果随本次界面返回，重开详情时只显示缓存状态。 */
+async function loadTopics(tab: Tab): Promise<string> {
     try {
-        ctx.storage.set(TOPIC_KEY_PREFIX + tab, JSON.stringify(topics));
-    } catch (error) {
-        ctx.log.w('LinuxDo', `话题缓存写入失败：${messageOf(error)}`);
-    }
-}
-
-/**
- * 拉一次列表并落缓存。
- *
- * 失败返回 null 而不是抛错：调用方会退回缓存或展示引导文案，
- * 抛出去会让整页刷新失败，用户连入口按钮都看不到。
- */
-async function loadTopics(tab: Tab): Promise<TopicSummary[] | null> {
-    try {
-        const res = await ctx.http.get(listUrl(tab));
-        if (!res.ok) {
-            ctx.log.w('LinuxDo', `列表请求失败：HTTP ${res.status}`);
-            return null;
-        }
+        const res = await cardGet(listUrl(tab));
+        const route = res.dnsMode === 'cloudflare' ? ' · DoH' : res.dnsMode === 'proxy' ? ' · 代理' : '';
+        if (!res.ok) return `HTTP ${res.status}${route}`;
         const topics = parseTopics(res.json ?? parseJson(res.body), PAGE_SIZE);
-        if (topics.length > 0) writeCache(tab, topics);
-        return topics;
-    } catch (error) {
-        const kind = ctx.http.lastError();
-        ctx.log.w('LinuxDo', `列表请求异常${kind === null ? '' : `（${kind}）`}：${messageOf(error)}`);
-        return null;
+        if (!topics.length) return `未取得话题${route}`;
+        try {
+            ctx.storage.set(TOPIC_KEY_PREFIX + tab, JSON.stringify(topics));
+        } catch {
+            return '缓存写入失败';
+        }
+        return `已更新${route}`;
+    } catch {
+        const kind = ctx.http.lastError?.();
+        return kind === 'dns' ? '解析失败' : kind === 'timeout' ? '超时' : kind === 'tls' ? 'TLS 失败' : '请求失败';
     }
 }
 
@@ -122,7 +113,7 @@ function tabsOf(latest: TopicSummary[] | null, top: TopicSummary[] | null): UiNo
 }
 
 /** 详情页节点树：入口按钮 + 资料卡 + 话题卡片 */
-function buildRoot(): UiNode {
+function buildRoot(status?: string[]): UiNode {
     const latest = readCache('latest');
     const top = readCache('top');
     return {
@@ -145,8 +136,16 @@ function buildRoot(): UiNode {
                 title: '社区话题',
                 // 带 widget 的卡片可直接加到主界面页签，与详情页共用同一棵子树
                 widget: { id: 'linuxdo-topics', title: '社区话题', size: 'large' },
-                children: [tabsOf(latest, top)],
+                children: [tabsOf(latest, top), {
+                    type: 'text', emphasis: 'caption', card: false,
+                    body: status ? ['最新', '热门'].map((name, i) => {
+                        const cached = i === 0 ? latest : top;
+                        const hint = !status[i].startsWith('已更新') && cached?.length ? '（缓存）' : '';
+                        return `${name} ${status[i]}${hint}`;
+                    }).join(' / ') : latest || top ? '显示上次缓存，点刷新获取最新数据' : '点刷新加载话题',
+                }],
             },
+            networkPanel(),
         ],
     };
 }
@@ -158,12 +157,16 @@ export function detailUi(): UiNode {
 
 /** 动作入口：切 tab、刷新、资料卡；话题点击由 `launchRoute` 交给宿主，不进这里 */
 export async function onAction(actionId: string, value?: string): Promise<ActionResult> {
+    if (actionId === TOGGLE) {
+        const error = toggle();
+        return error ? { type: 'showMessage', text: error } : { type: 'refreshUi', root: buildRoot() };
+    }
     if (actionId === ACTION_REFRESH) {
         // 卡片内的 tabs 由宿主就地切换，不会自动发 tab 动作。两栏分别保留失败前的缓存。
-        await Promise.all([loadTopics('latest'), loadTopics('top')]);
+        const status = await Promise.all([loadTopics('latest'), loadTopics('top')]);
         // 资料卡与话题卡共用这个刷新：用户点一次就该看到两边的变化
         await loadMe();
-        return { type: 'refreshUi', root: buildRoot() };
+        return { type: 'refreshUi', root: buildRoot(status) };
     }
     if (actionId === ACTION_PROFILE_LOAD) {
         const result = await loadMe();

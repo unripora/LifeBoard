@@ -13,7 +13,7 @@ use crate::core_host::{self, HostState};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State, Webview};
 
-const BRIDGE_EVENT: &str = "lifeboard:bridge";
+pub(crate) const BRIDGE_EVENT: &str = "lifeboard:bridge";
 /// 核心未就绪时 `bridge_call` 最多等待的时长。
 const CORE_READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -93,6 +93,18 @@ pub async fn bridge_call(
         let value = if crate::plugins::skin::handles(&method) {
             let registry = host.plugin_registry();
             crate::plugins::skin::dispatch(&app, registry.as_deref(), &method, params.as_ref())
+        } else if method == "network.diagnose" {
+            match host.plugin_registry() {
+                Some(registry) => match crate::network_diag::diagnose(registry.settings(), params.as_ref()) {
+                    Ok(payload) => lifeboard_core::bridge::envelope_ok(payload),
+                    Err(message) => lifeboard_core::bridge::envelope_err(
+                        &lifeboard_core::bridge::BridgeError::new("network_diag", message),
+                    ),
+                },
+                None => lifeboard_core::bridge::envelope_err(
+                    &lifeboard_core::bridge::BridgeError::new("network_diag", "插件设置不可用"),
+                ),
+            }
         } else {
             host.call(&method, params.as_ref())
         };
@@ -242,9 +254,9 @@ pub fn emit_core_failed(app: &AppHandle, message: &str) {
         "event": "core.failed",
         "payload": { "message": message },
     });
-    let _ = app.emit_to("main", BRIDGE_EVENT, payload);
+    let _ = app.emit_to(tauri::EventTarget::webview("main"), BRIDGE_EVENT, payload);
     // 同时保留窗口可操作（不因核心失败而白屏不可见）
-    if let Some(window) = app.get_webview_window("main") {
+    if let Some(window) = crate::main_window(app) {
         let _ = window.show();
     }
 }
@@ -259,6 +271,11 @@ pub fn dispatch_surface_container(
     method: &str,
     params: Option<&Value>,
 ) -> Result<Value, String> {
+    // 同窗实验构建把容器换成主窗口子视图；默认构建仍走独立窗口。
+    #[cfg(feature = "immersive-m0")]
+    use crate::immersive_m0 as surface_impl;
+    #[cfg(not(feature = "immersive-m0"))]
+    use crate::surface_window as surface_impl;
     let params = params.cloned().unwrap_or(Value::Null);
     let text = |key: &str| -> Option<String> {
         params
@@ -272,18 +289,19 @@ pub fn dispatch_surface_container(
         "surface.container.open" => {
             let url = text("url").ok_or("缺少 url")?;
             let plugin_id = text("pluginId").ok_or("缺少 pluginId")?;
-            crate::surface_window::open(
+            surface_impl::open(
                 app,
                 &url,
                 &plugin_id,
                 text("instanceId").as_deref().unwrap_or_default(),
                 text("resolutionId").as_deref(),
                 text("title").as_deref(),
+                text("sessionId").as_deref().unwrap_or_default(),
             )
         }
         // 同一时刻只有一个沉浸窗口，实例 id 暂不参与隔离
-        "surface.container.minimize" => Ok(crate::surface_window::minimize(app)),
-        "surface.container.close" => Ok(crate::surface_window::close(app)),
+        "surface.container.minimize" => Ok(surface_impl::minimize(app)),
+        "surface.container.close" => Ok(surface_impl::close(app)),
         other => Err(format!("未知方法：{other}")),
     }
 }

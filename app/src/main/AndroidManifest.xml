@@ -112,6 +112,20 @@
             android:theme="@style/Theme.LifeBoard"
             android:configChanges="orientation|screenSize|keyboardHidden|uiMode" />
 
+        <!-- 外站沉浸页独立进程：代理覆盖是进程级能力，避免影响主界面与插件 HTTP -->
+        <activity
+            android:name="com.lifeboard.app.web.RemoteSiteSurfaceActivity"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:process=":surface"
+            android:theme="@style/Theme.LifeBoard"
+            android:configChanges="orientation|screenSize|keyboardHidden|uiMode" />
+
+        <service
+            android:name="com.lifeboard.app.web.RemoteSurfaceService"
+            android:exported="false"
+            android:process=":surface" />
+
         <!-- 日志导出：把 cache/logs 下的 .log 以 content:// 交给分享目标。
              只暴露这一个子目录，避免整个缓存目录被任意读取 -->
         <provider

@@ -94,7 +94,11 @@ class JsHttpBridge(
      * `ctx.http` 请求就带上了与沉浸页一致的登录态。
      */
     private val webCookieProvider: com.lifeboard.shared.plugin.session.WebCookieProvider? = null,
+    private val dohAllowedHosts: Collection<String> = emptyList(),
+    private val networkProfilesProvider: () -> String? = { null },
 ) : HostFunctionDispatcher {
+
+    private val networkClients = PluginNetworkClients()
 
     /** token → 已发出的请求，用于插件卸载时统一取消。 */
     private val inflight = ConcurrentHashMap<String, Call>()
@@ -688,6 +692,33 @@ class JsHttpBridge(
         val deadlineNanos = explicitTimeoutMs?.let {
             System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(it)
         }
+        val profile = try {
+            PluginNetworkProfile.select(networkProfilesProvider(), runtime.pluginId)
+        } catch (_: Exception) {
+            return HostFunctionDispatcher.error("插件网络方案配置无效")
+        }
+        val explicitDoh = options?.has("doh") == true
+        if (explicitDoh && options?.opt("doh") != "cloudflare") return HostFunctionDispatcher.error("不支持的 DoH 服务")
+        if (explicitDoh && profile != null && profile.mode !in listOf("legacy", "cloudflare")) {
+            return HostFunctionDispatcher.error("插件 DoH 要求与网络方案冲突")
+        }
+        effective = networkClients.apply(effective, profile)
+        if (profile != null) request = request.newBuilder().tag(PluginNetworkProfile::class.java, profile).build()
+        val useDoh = explicitDoh || profile?.mode == "cloudflare"
+        if (useDoh) {
+            val target = request.url
+            if (!target.isHttps || target.username.isNotEmpty() || target.password.isNotEmpty() ||
+                !hostMatchesAllowlist(target.host, dohAllowedHosts) ||
+                ':' in target.host || target.host.all { it.isDigit() || it == '.' } || '.' !in target.host
+            ) return HostFunctionDispatcher.error("DoH 仅允许白名单内的 HTTPS 域名")
+            val route = try {
+                PluginDohRoute.select(effective, target, deadlineNanos, profile?.dohUrl)
+            } catch (_: Exception) {
+                return HostFunctionDispatcher.error("DoH 代理选择失败")
+            }
+            effective = route.client
+            request = request.newBuilder().tag(PluginDohRoute::class.java, route).build()
+        }
         // 只有幂等方法才允许默认重试：重复 POST 可能让服务端执行两次
         // （多发一条短信、重复下单），这个锅不能由宿主的默认值来背
         val retryable = options?.optBoolean("retry", method.uppercase() in IDEMPOTENT_METHODS)
@@ -702,7 +733,7 @@ class JsHttpBridge(
             attempt = 1,
             maxAttempts = maxAttempts,
             deadlineNanos = deadlineNanos,
-            origin = origin,
+            origin = origin.takeUnless { useDoh },
         )
         return HostFunctionDispatcher.pending(token)
     }
@@ -851,7 +882,7 @@ class JsHttpBridge(
                     val result = try {
                         responseToJson(it)
                     } catch (e: Exception) {
-                        lastErrorKind = "other"
+                        lastErrorKind = if (e is IOException) classify(e) else "other"
                         runtime.resolveAndDrain(token, error = e.message ?: "响应读取失败")
                         return
                     }
@@ -901,7 +932,8 @@ class JsHttpBridge(
             }.getOrNull()
             if (session == null) {
                 // 用户取消/过盾失败：交出原始 403，附错误标记供插件识别
-                val json = buildResponseJson(status, isText, bodyBytes, headers, CHALLENGE_FAILED_MARKER)
+                val json = buildResponseJson(status, isText, bodyBytes, headers, CHALLENGE_FAILED_MARKER,
+                    profile = request.tag(PluginNetworkProfile::class.java))
                 runtime.resolveAndDrain(token, json)
                 return@launch
             }
@@ -1008,7 +1040,9 @@ class JsHttpBridge(
         // 再拒绝，限额就失去意义了。超过上限直接抛错，由调用方翻译成 JS 异常。
         val bodyBytes = readBounded(response.body)
         val isText = isTextual(response.body?.contentType())
-        return buildResponseJson(response.code, isText, bodyBytes, response.headers)
+        return buildResponseJson(response.code, isText, bodyBytes, response.headers,
+            dnsMode = response.request.tag(PluginDohRoute::class.java)?.mode,
+            profile = response.request.tag(PluginNetworkProfile::class.java))
     }
 
     /**
@@ -1025,6 +1059,8 @@ class JsHttpBridge(
         bodyBytes: ByteArray,
         headers: okhttp3.Headers,
         errorMarker: String? = null,
+        dnsMode: String? = null,
+        profile: PluginNetworkProfile? = null,
     ): String {
         val bodyText = if (isText) String(bodyBytes, Charsets.UTF_8) else ""
         val obj = PluginJsonObject()
@@ -1061,6 +1097,12 @@ class JsHttpBridge(
         val setCookie = PluginJsonArray()
         headers.values("Set-Cookie").forEach { setCookie.put(it) }
         obj.put("setCookie", setCookie)
+        if (dnsMode != null) obj.put("dnsMode", dnsMode)
+        if (profile != null) {
+            obj.put("networkProfileId", profile.id)
+            obj.put("networkProfileRevision", profile.revision)
+            obj.put("networkMode", profile.mode)
+        }
         if (errorMarker != null) obj.put("error", errorMarker)
         return obj.toString()
     }

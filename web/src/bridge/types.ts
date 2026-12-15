@@ -1405,6 +1405,25 @@ export interface BridgeMethods {
   'app.task.cancel': { params: { taskId: number }; result: { ok: boolean } }
   'settings.get': { params: { key: string }; result: string | null }
   'settings.set': { params: { key: string; value: string }; result: void }
+  'network.diagnose': {
+    params: {
+      kind: 'dns' | 'http'
+      pluginId: string
+      host?: string
+      url?: string
+    }
+    result: {
+      ok: boolean
+      kind: 'dns' | 'http'
+      durationMs: number
+      status?: number
+      addressCount?: number
+      errorKind?: string
+      profileId?: string
+      profileRevision?: number
+      mode?: string
+    }
+  }
   /**
    * 系统级后台音频（Android）：播放真源在原生 Media3 前台服务。
    *
@@ -1548,8 +1567,8 @@ export interface BridgeMethods {
    * `httpAllowlist` 复核一遍；桌面端与浏览器返回「未知桥方法」，调用方回退 iframe。
    */
   'surface.container.open': {
-    params: { pluginId: string; instanceId?: string; url: string; resolutionId?: string }
-    result: { accepted: boolean }
+    params: { pluginId: string; instanceId?: string; url: string; resolutionId?: string; sessionId?: string }
+    result: { accepted: boolean; sessionId?: string; embedded?: boolean }
   }
   /** 宿主主动关闭独立站点容器（折叠/关闭）；没有容器时幂等 */
   'surface.container.close': {

@@ -147,6 +147,9 @@ class JsPluginRuntime private constructor(
                     )
 
                     rt.setModules(modules)
+                    if ("ctx.http.get" in bridges.allFunctionNames) {
+                        rt.evaluate("Object.defineProperty(ctx.http, 'supportsDoh', {value:true}); void 0")
+                    }
                     rt.evaluateModule(entry)
 
                     // 模块装载完再起泵：顶层代码还没跑之前推进 job queue 没有意义

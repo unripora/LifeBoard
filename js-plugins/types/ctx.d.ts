@@ -43,6 +43,8 @@ export type HeaderMap = Record<string, string>;
 
 /** 单次请求的可选项。 */
 export interface HttpOptions {
+    /** 仅对白名单 HTTPS 域名。代理优先，禁用自动重定向。使用前检查 supportsDoh。 */
+    doh?: 'cloudflare';
     /** 额外请求头，会覆盖会话默认头。 */
     headers?: HeaderMap;
 
@@ -82,6 +84,18 @@ export interface HttpOptions {
  * 只有网络层失败（超时、DNS、证书）才抛异常。
  */
 export interface HttpResponse {
+    /** 显式请求 DoH 时返回实际路由。 */
+    dnsMode?: 'cloudflare' | 'proxy';
+
+    /** 生效的网络方案。未选择方案、沿用旧设置时不返回这三个字段。 */
+    networkProfileId?: string;
+
+    /** 本次请求使用的方案版本。 */
+    networkProfileRevision?: number;
+
+    /** 生效的连接方式。 */
+    networkMode?: 'legacy' | 'system' | 'direct' | 'cloudflare' | 'manual';
+
     /** HTTP 状态码（数字，可直接与 400 比较）。 */
     status: number;
 
@@ -120,6 +134,8 @@ export type HttpErrorKind = 'timeout' | 'connect' | 'dns' | 'tls' | 'other';
 export type FormParams = Record<string, string | number | boolean | null> | Array<[string, string | number | boolean | null]>;
 
 export interface HttpApi {
+    /** 为 true 时支持显式 Cloudflare DoH 和响应路由标识。 */
+    readonly supportsDoh?: boolean;
     /** GET 请求。`session` 缺省落到当前默认会话。 */
     get(url: string, options?: HttpOptions, session?: string): Promise<HttpResponse>;
 

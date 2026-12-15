@@ -175,6 +175,9 @@ object JsPluginApi {
             "ctx.storage.get/set/remove/clear/quota",
             "说明：ctx.storage 落在插件私有目录 storage.json，单条 64 KiB、总量 1 MiB，超限抛错",
             // 声明式读取沉浸页：只读、限流、结果限 64 KB；需 manifest.requires 声明
+            "ctx.auth.ensureSession",
+            "ctx.surface.json",
+            "说明：仅当 ctx.http.supportsDoh 为 true 时，白名单 HTTPS 请求可指定 doh=cloudflare，代理优先且不自动跳转",
             "ctx.surface.read",
             "说明：ctx.surface.read 仅 Android 独立沉浸容器可用，需在 manifest.requires 声明 ctx.surface.read；" +
                 "只读且只接受声明式规格（选择器 + 字段映射），每分钟 30 次、结果 ≤64KB",

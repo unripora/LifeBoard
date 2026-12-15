@@ -13,6 +13,8 @@
 pub mod context;
 pub mod http;
 mod http_codec;
+pub(crate) mod http_doh;
+pub(crate) mod http_profile;
 pub mod invoker;
 pub mod protocol;
 pub mod proxy;
@@ -157,7 +159,7 @@ pub struct PluginRegistry {
     /// 自引用弱指针：数据集授权校验要按 provider 的**当前** manifest 重算声明摘要。
     this: std::sync::Weak<PluginRegistry>,
     /// 桌面应用句柄：沉浸页通道要按 label 找到 surface 窗口。
-    app: AppHandle,
+    app: Option<AppHandle>,
 }
 
 impl PluginRegistry {
@@ -166,6 +168,13 @@ impl PluginRegistry {
         settings: Arc<dyn SettingsStore>,
         secret: Arc<dyn SecretCodec>,
         app: &AppHandle,
+    ) -> Arc<Self> {
+        Self::with_app(db, settings, secret, Some(app.clone()))
+    }
+
+    // 离线仓库测试不创建窗口，生产构造仍要求传入应用句柄。
+    fn with_app(
+        db: Arc<Db>, settings: Arc<dyn SettingsStore>, secret: Arc<dyn SecretCodec>, app: Option<AppHandle>,
     ) -> Arc<Self> {
         // 会话中心反过来要拿 registry 起插件线程，用 Weak 打断循环引用
         let trust = PluginTrustStore::new(settings.clone());
@@ -182,7 +191,7 @@ impl PluginRegistry {
             invoker: Mutex::new(None),
             this: weak.clone(),
             // 直接持有句柄：AppHandle 是廉价克隆的引用，不会与 registry 形成环
-            app: app.clone(),
+            app,
         })
     }
 
@@ -317,7 +326,7 @@ impl PluginRegistry {
         // HTTP 与 WS 共用同一份钉扎 CA：`trustCa` 装一次，两边都生效。
         let pinned_ca = Arc::new(Mutex::new(None));
         let ws_hub = ws::WsHub::new(plugin_id, pinned_ca.clone());
-        let app_handle = self.app.clone();
+        let app_handle = self.app.clone().ok_or("缺少桌面应用句柄")?;
         let http_host = std::sync::Arc::new(http::ReqwestHost::new(
             entry.package.clone(),
             pinned_ca,

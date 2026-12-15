@@ -81,7 +81,7 @@ import kotlinx.serialization.json.put
  * 使用 WebView 默认 CookieStore：登录态随应用重启保留，
  * 与 `WebChallengeActivity` 过盾拿到的 `cf_clearance` 同源同存储。
  */
-class SiteSurfaceActivity : Activity() {
+open class SiteSurfaceActivity : Activity() {
 
     companion object {
         const val EXTRA_URL = "site.url"
@@ -173,6 +173,13 @@ class SiteSurfaceActivity : Activity() {
             url: String,
             expectPluginId: String,
             callback: (String) -> Unit,
+        ) = fetchJsonWithOptions(url, expectPluginId, null, callback)
+
+        fun fetchJsonWithOptions(
+            url: String,
+            expectPluginId: String,
+            options: SurfaceLaunchOptions?,
+            callback: (String) -> Unit,
         ) {
             val now = System.currentTimeMillis()
             synchronized(readStamps) {
@@ -206,7 +213,14 @@ class SiteSurfaceActivity : Activity() {
                 return
             }
             pendingBoots += expectPluginId
-            val ok = launch(context, expectPluginId, "", "https://${Uri.parse(url).host}")
+            val ok = launch(
+                context,
+                expectPluginId,
+                "",
+                "https://${Uri.parse(url).host}",
+                options = options,
+                target = RemoteSiteSurfaceActivity::class.java,
+            )
             if (!ok) {
                 pendingBoots -= expectPluginId
                 transientRequests.removeAll { it.pluginId == expectPluginId }
@@ -289,13 +303,16 @@ class SiteSurfaceActivity : Activity() {
             instanceId: String,
             url: String,
             resolutionId: String = "",
+            options: SurfaceLaunchOptions? = null,
+            target: Class<out Activity> = SiteSurfaceActivity::class.java,
         ): Boolean {
             if (pluginId.isBlank() || !isLoadableUrl(url)) return false
-            val intent = Intent(context, SiteSurfaceActivity::class.java).apply {
+            val intent = Intent(context, target).apply {
                 putExtra(EXTRA_URL, url)
                 putExtra(EXTRA_PLUGIN_ID, pluginId)
                 putExtra(EXTRA_INSTANCE_ID, instanceId)
                 putExtra(EXTRA_RESOLUTION_ID, resolutionId)
+                options?.writeTo(this)
                 if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             return runCatching { context.startActivity(intent) }.isSuccess
@@ -319,9 +336,23 @@ class SiteSurfaceActivity : Activity() {
             return { minimizedListeners.remove(listener) }
         }
 
+        internal fun dispatchClosed(pluginId: String) {
+            closedListeners.forEach { listener -> runCatching { listener(pluginId) } }
+        }
+
+        internal fun dispatchMinimized(pluginId: String) {
+            minimizedListeners.forEach { listener -> runCatching { listener(pluginId) } }
+        }
+
+        internal fun setAppContext(context: Context) {
+            appContext = context.applicationContext
+        }
+
         /** 当前前台容器；关闭按钮、返回键与宿主「折叠/关闭」共用同一个出口 */
         @Volatile
         private var current: java.lang.ref.WeakReference<SiteSurfaceActivity>? = null
+
+        internal fun hasActive(): Boolean = current?.get() != null
 
         /** 宿主主动关闭当前容器（折叠/关闭）；没有容器时返回 false，幂等 */
         fun finishCurrent(): Boolean {
@@ -357,7 +388,13 @@ class SiteSurfaceActivity : Activity() {
     /** 皮肤注入与资源读取都异步进行；随 Activity 销毁取消 */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val navigation = SurfaceNavigation()
-    private var skinInjector: AndroidSkinInjector? = null
+    protected var skinInjector: AndroidSkinInjector? = null
+
+    /** WebView 创建前的进程级准备（子类可设置数据目录后缀）。 */
+    protected open fun beforeWebViewCreated() {}
+
+    /** WebView 已创建但尚未加载页面（子类可设置多 Profile）。 */
+    protected open fun onWebViewCreated(view: WebView) {}
 
     /**
      * **不改写 WebView 的 UA。**
@@ -390,6 +427,7 @@ class SiteSurfaceActivity : Activity() {
         instanceId = intent.getStringExtra(EXTRA_INSTANCE_ID).orEmpty()
         pluginPage = PluginWebPath.isPluginHost(siteHost)
         current = java.lang.ref.WeakReference(this)
+        beforeWebViewCreated()
 
         setupEdgeToEdge()
         setContentView(buildContentView(url))
@@ -471,6 +509,7 @@ class SiteSurfaceActivity : Activity() {
                     overrideNavigation(Uri.parse(url))
             }
         }
+        onWebViewCreated(webView)
         // 登录态依赖 Cookie；第三方 Cookie 在跨站响应里出现，必须开启
         CookieManager.getInstance().apply {
             setAcceptCookie(true)
@@ -1035,7 +1074,7 @@ class SiteSurfaceActivity : Activity() {
      * document-start 脚本必须在 `loadUrl` 之前注册，否则首个文档赶不上注入；
      * 皮肤失败不影响页面打开（与 iframe 路径的「安全降级」一致）。
      */
-    private fun loadWithSkin(url: String) {
+    protected open fun loadWithSkin(url: String) {
         navigation.navigate(SurfaceTarget(pluginId, instanceId, url)) {
             val resolutionId = intent.getStringExtra(EXTRA_RESOLUTION_ID).orEmpty().trim()
             if (resolutionId.isEmpty()) {
@@ -1050,7 +1089,7 @@ class SiteSurfaceActivity : Activity() {
     }
 
     /** 只读校验 + 读包内资源 + 注册 document-start；任何一步失败都按无皮肤打开 */
-    private suspend fun applySkin(resolutionId: String) {
+    protected open suspend fun applySkin(resolutionId: String) {
         if (!RustCoreRuntime.available) return
         val envelope = RustCoreRuntime.call(
             "surface.skin.plan",
@@ -1152,10 +1191,7 @@ class SiteSurfaceActivity : Activity() {
         // 最小化与关闭用不同事件：前者保留浮标，后者收起覆盖层。
         if (!closedNotified && pluginId.isNotEmpty()) {
             closedNotified = true
-            val listeners = if (minimizedNotified) minimizedListeners else closedListeners
-            listeners.forEach { listener ->
-                runCatching { listener(pluginId) }
-            }
+            if (minimizedNotified) dispatchMinimized(pluginId) else dispatchClosed(pluginId)
         }
         super.onDestroy()
     }

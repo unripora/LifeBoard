@@ -111,6 +111,16 @@ android.sourceSets.getByName("main").assets.srcDir(
     layout.buildDirectory.dir("generated/web-assets"),
 )
 
+// 仅将双端共用的视口样本打入调试包，避免附带测试脚本和录屏。
+val copyViewportSample = tasks.register<Sync>("copyViewportSample") {
+    from(rootProject.layout.projectDirectory.file("web/tests/fixtures/immersive/viewport.html"))
+    into(layout.buildDirectory.dir("generated/viewport-assets"))
+}
+android.sourceSets.getByName("debug").assets.srcDir(layout.buildDirectory.dir("generated/viewport-assets"))
+tasks.matching { it.name == "mergeDebugAssets" || it.name.contains("Debug") && it.name.contains("lint", true) }.configureEach {
+    dependsOn(copyViewportSample)
+}
+
 // ───────── Phase 6：Rust 核心产物 ─────────
 //
 // - `build/rust-jni/<abi>/liblifeboard_core.so`：由 `scripts/build-rust-android.ps1`
@@ -126,6 +136,13 @@ android.sourceSets.getByName("main").java.srcDir(
 )
 
 tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach {
+    dependsOn(copyWebDistToAssets)
+}
+
+// Lint 的模型/报告任务会读取 assets（包含上面 Sync 出来的 web-assets）。
+// Gradle 8.14+ 会对「读取了未声明依赖的任务输出」直接报错，assembleRelease 里的
+// lintVital 首当其冲：不显式声明就会构建失败，而不是只给个警告。
+tasks.matching { it.name.startsWith("lint") || it.name.contains("Lint") }.configureEach {
     dependsOn(copyWebDistToAssets)
 }
 
