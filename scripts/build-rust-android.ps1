@@ -61,10 +61,10 @@ function Resolve-Ndk {
 
 # ABI → Rust target + NDK clang 前缀
 $abiMap = @{
-    "arm64-v8a"   = @{ Triple = "aarch64-linux-android"; Clang = "aarch64-linux-android" }
-    "armeabi-v7a" = @{ Triple = "armv7-linux-androideabi"; Clang = "armv7a-linux-androideabi" }
+    "arm64-v8a"   = @{ Triple = "aarch64-linux-android"; Clang = "aarch64-linux-android"; SysrootLib = "aarch64-linux-android" }
+    "armeabi-v7a" = @{ Triple = "armv7-linux-androideabi"; Clang = "armv7a-linux-androideabi"; SysrootLib = "arm-linux-androideabi" }
     # x86_64 只用于模拟器/真机测试镜像，不进内测分发
-    "x86_64"      = @{ Triple = "x86_64-linux-android"; Clang = "x86_64-linux-android" }
+    "x86_64"      = @{ Triple = "x86_64-linux-android"; Clang = "x86_64-linux-android"; SysrootLib = "x86_64-linux-android" }
 }
 
 $ndk = Resolve-Ndk
@@ -112,6 +112,16 @@ foreach ($abi in $requested) {
     New-Item -ItemType Directory -Force -Path $destDir | Out-Null
     Copy-Item $compiled (Join-Path $destDir "liblifeboard_core.so") -Force
     Write-Host "[rust-android] 已输出 $destDir/liblifeboard_core.so"
+
+    # BoringSSL 用 C++ 链接，产物动态依赖 libc++_shared.so；Rust 构建不会自动把它放进
+    # APK，必须从 NDK sysroot 一并拷贝，否则 Android 12+ 严格命名空间下 dlopen 失败
+    # （UnsatisfiedLinkError: library "libc++_shared.so" not found）。
+    $cxxShared = Join-Path $ndk "toolchains/llvm/prebuilt/windows-x86_64/sysroot/usr/lib/$($abiMap[$abi].SysrootLib)/libc++_shared.so"
+    if (-not (Test-Path $cxxShared)) {
+        throw "找不到 NDK libc++_shared.so：$cxxShared"
+    }
+    Copy-Item $cxxShared (Join-Path $destDir "libc++_shared.so") -Force
+    Write-Host "[rust-android] 已输出 $destDir/libc++_shared.so"
 }
 
 if (-not $SkipBindings) {
