@@ -10,6 +10,8 @@
 //! - [`platform`]：密钥、通知、文件、调度等平台能力 trait；
 //! - [`plugins`] / [`proxy`] / [`scheduler`]：Phase 4 起填充。
 
+#[cfg(target_os = "android")]
+mod android;
 pub mod bridge;
 pub mod db;
 pub mod ffi;

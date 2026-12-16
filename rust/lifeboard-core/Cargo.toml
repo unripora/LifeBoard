@@ -44,6 +44,11 @@ rama-quic = { path = "../fluxdo-net/vendor/rama-quic" }
 rama-http-types = { path = "../fluxdo-net/vendor/rama-http-types" }
 rama-http-core = { path = "../fluxdo-net/vendor/rama-http-core" }
 
+[target.'cfg(target_os = "android")'.dependencies]
+# 平台证书校验器经它拿 JavaVM 与 Application Context，调用系统 TrustManager
+ndk-context = "0.1"
+jni-sys = "0.4"
+
 [target.'cfg(windows)'.dependencies]
 # 桌面直接加载 js-engine 已构建的 quickjs-ng 桥（同一份 C 源码），不重复造引擎
 libloading = "0.8"
