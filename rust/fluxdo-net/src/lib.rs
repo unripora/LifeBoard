@@ -3,7 +3,7 @@
 //! 移植差异：移除编译期共享 CA 与 FluxDO 工程路径依赖，公共 ECH 入口不内置具体站点。
 //!
 //! 职责：
-//! - 作为 dio 的网络栈：宿主经 FFI（[`ffi`]）把请求交给 [`client`]，按浏览器指纹出站；
+//! - 网络出口：宿主经 [`core::Core`] / [`simple`] 发起请求，由 [`client`] 按浏览器指纹出站；
 //! - 为 WebView 提供本地监听（[`listener`]）：DoH / 代理模式下的 CONNECT 走镜像 MITM
 //!   （[`mirror`]），CF 验证域走隧道直连；所有模式下提供指纹采样端点（[`probe`]）。
 //!
@@ -27,12 +27,9 @@ pub mod dns;
 pub mod ech_dns_policy;
 pub mod egress;
 pub mod error;
-pub mod ffi;
-mod host_callback;
 mod ipv6_probe;
 mod address_race;
 pub mod listener;
-pub mod log;
 pub mod mirror;
 mod presets;
 pub mod probe;
@@ -46,6 +43,7 @@ mod android_revocation_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod ocsp_tests;
 pub mod upstream;
+mod runtime;
 
 #[cfg(test)]
 #[path = "../tests/fixtures/ech_keys.rs"]

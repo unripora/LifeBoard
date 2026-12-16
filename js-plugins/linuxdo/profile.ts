@@ -48,8 +48,6 @@ export const ACTION_PROFILE_LOAD = 'profile-load';
 /** 最近读过的话题条数：再多就要在卡片里滚动，4 条足够看出活跃度 */
 const RECENT_LIMIT = 4;
 
-/** 卡片关注对象：默认是「我」，登录态不可用时回退到用户手填的用户名 */
-const USER_KEY = 'profile.user';
 const CACHE_KEY = 'profile.my-cache';
 
 /** 我读过的一条话题（落盘结构，与 ReadTopic 一致，此处仅作缓存标签） */
@@ -63,25 +61,6 @@ interface MySnapshot {
     topics: ReadTopic[];
     /** 落盘时间（毫秒），卡片据此显示「什么时候读的」 */
     at: number;
-}
-
-/** 用户手填关注的用户名（历史能力保留）；没设置过返回空串 */
-export function profileUser(): string {
-    try {
-        return (ctx.storage.get(USER_KEY) ?? '').trim();
-    } catch (error) {
-        ctx.log.w('LinuxDo', `读取资料卡用户名失败：${messageOf(error)}`);
-        return '';
-    }
-}
-
-/** 记下关注对象；传空串等于清空，回到「我」的视角 */
-export function saveProfileUser(username: string): void {
-    try {
-        ctx.storage.set(USER_KEY, username.trim());
-    } catch (error) {
-        ctx.log.w('LinuxDo', `保存资料卡用户名失败：${messageOf(error)}`);
-    }
 }
 
 /** 读「我的」快照缓存；结构不符返回 null */

@@ -12,7 +12,7 @@ use crate::error::{NetError, Result};
 
 /// 生成一份新的自签 CA，返回 (证书 PEM, 私钥 PEM)。
 ///
-/// 用于 `gen_ca` 构建步骤与 per-device CA。主体名沿用历史取值：iOS/macOS 的
+/// 用于运行时 per-device CA。主体名沿用历史取值：iOS/macOS 的
 /// per-device 描述文件和设置页的安装指引都按这个名字告诉用户去哪里找，改名即对不上。
 /// 密钥默认 ECDSA P-256，与旧实现一致。
 pub fn generate_ca_pem() -> Result<(String, String)> {

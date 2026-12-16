@@ -183,7 +183,7 @@ impl TicketStore {
         }
         let store = self.clone();
         let handle = tokio::runtime::Handle::try_current()
-            .unwrap_or_else(|_| crate::ffi::runtime().handle().clone());
+            .unwrap_or_else(|_| crate::runtime::runtime().handle().clone());
         handle.spawn(async move {
             loop {
                 tokio::time::sleep(Duration::from_secs(1)).await;

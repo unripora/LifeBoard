@@ -8,7 +8,7 @@
  * - 产物是 DocumentFragment，调用方直接 append，不经过 innerHTML。
  */
 
-import { absoluteUrl, siteLocation, topicHashOf, SITE } from './util.js'
+import { absoluteUrl, siteLocation, SITE } from './util.js'
 
 /** 正文允许保留的标签：够表达帖子内容，又不会带来布局失控 */
 const ALLOWED_TAGS = new Set([

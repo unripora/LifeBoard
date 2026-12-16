@@ -21,24 +21,6 @@ export interface TopicSummary {
     createdAt: number;
 }
 
-/** `/u/<name>.json` 压平后的资料，字段名对齐卡片要展示的内容 */
-export interface UserProfile {
-    username: string;
-    name: string;
-    title: string;
-    avatar: string;
-    /** 创建过的话题数 */
-    topics: number;
-    /** 回复数 */
-    posts: number;
-    /** 收到的赞 */
-    likes: number;
-    trust: number;
-    badges: string[];
-    /** 加入时间（Unix 毫秒）；取不到为 0 */
-    joinedAt: number;
-}
-
 /**
  * 当前登录账号的概要（`/session/current.json`）。
  *
@@ -281,43 +263,6 @@ export function parseTopics(payload: unknown, limit: number): TopicSummary[] {
         if (result.length >= limit) break;
     }
     return result;
-}
-
-/**
- * `/u/<name>.json` → 资料卡需要的那几个字段。
- *
- * 两点容易踩错，都在这里收口：
- * - 统计在 `user.stats` 里，不在 `user` 上，放错一层会得到「0 话题」；
- * - 徽章在 `user.badges` 里（顶层同名字段是不同含义），取不到按空数组。
- *
- * 匿名访问只返回公开字段；缺字段留空/取 0，由卡片决定哪些行不渲染。
- */
-export function parseProfile(payload: unknown): UserProfile | null {
-    const user = field(payload, 'user');
-    const username = stringField(user, 'username', '');
-    // 没有用户名说明这不是资料响应（过盾失败时返回的是 HTML）
-    if (username.length === 0) return null;
-    const stats = field(user, 'stats');
-    const rawBadges = field(user, 'badges');
-    const badges: string[] = [];
-    if (Array.isArray(rawBadges)) {
-        for (const badge of rawBadges) {
-            const name = stringField(badge, 'name', '');
-            if (name.length > 0) badges.push(name);
-        }
-    }
-    return {
-        username,
-        name: stringField(user, 'name', ''),
-        title: stringField(user, 'title', ''),
-        avatar: avatarUrl(stringField(user, 'avatar_template', '')),
-        topics: numberField(stats, 'topics_created', 0),
-        posts: numberField(stats, 'post_count', 0),
-        likes: numberField(stats, 'likes_received', 0),
-        trust: numberField(user, 'trust_level', 0),
-        badges,
-        joinedAt: Date.parse(stringField(user, 'created_at', '')) || 0,
-    };
 }
 
 /**

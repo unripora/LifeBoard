@@ -1,7 +1,7 @@
 //! HTTP 客户端：核心对外发请求的统一出口。
 //!
 //! 两类调用方共用这里：
-//! - dio 的请求（经 [`crate::ffi`] 进来）：带指纹模板，TLS 握手与 HTTP/2 设置复刻
+//! - 宿主请求（经 [`crate::core`] / [`crate::simple`] 进来）：带指纹模板，TLS 握手与 HTTP/2 设置复刻
 //!   WebView，请求头按 WebView fetch 请求的顺序重排；
 //! - DoH 查询（[`crate::dns`]）：不带模板，用标准 BoringSSL 配置即可。
 //!
@@ -670,7 +670,7 @@ impl HttpEgressClient {
         let (detached_h3, dropped) = self.detach_for_reset(clear_route_history);
         if !detached_h3.is_empty() || !dropped.is_empty() {
             let handle = tokio::runtime::Handle::try_current()
-                .unwrap_or_else(|_| crate::ffi::runtime().handle().clone());
+                .unwrap_or_else(|_| crate::runtime::runtime().handle().clone());
             handle.spawn(async move {
                 detached_h3.close_all();
                 drop(dropped);

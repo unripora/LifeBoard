@@ -10,10 +10,6 @@ description = "FluxDO 网络核心移植版（GPL-3.0，见 LICENSE）：DoH/ECH
 crate-type = ["rlib"]
 name = "fluxdo_net"
 
-[[bin]]
-name = "gen_ca"
-path = "src/bin/gen_ca.rs"
-
 [dependencies]
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["rt"] }
@@ -22,7 +18,6 @@ bytes = "1"
 parking_lot = "0.12"
 thiserror = "2"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
@@ -51,12 +46,6 @@ core-foundation = "0.10"
 [target.'cfg(target_os = "linux")'.dependencies]
 # 按运行时探测系统 GnuTLS；不把新的系统链接要求带到其他平台或无 GnuTLS 的发行版。
 libloading = "0.9"
-
-[target.'cfg(target_os = "android")'.dependencies]
-tracing-android = "0.2"
-# 平台证书校验器经它拿 JavaVM 与 Context，调用 Java 侧的 TrustManager
-ndk-context = "0.1"
-jni-sys = "0.4"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # 在本地 JVM 执行生产 JNI 能力探测，覆盖 Android 提供者不实现可选 API 的路径。
