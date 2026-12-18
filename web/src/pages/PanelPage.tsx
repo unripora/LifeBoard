@@ -67,10 +67,7 @@ export function PanelPage() {
   if (tab.route === 'settings') return <Navigate to="/settings" replace />
   if (tab.route === 'rules') return <Navigate to="/rules" replace />
   if (tab.route === 'trend') return <Navigate to="/trend" replace />
-  if (tab.route === 'metrics') return <Navigate to="/metrics" replace />
-  if (tab.route === 'remind') return <Navigate to="/remind" replace />
-  if (tab.route === 'notice') return <Navigate to="/notice" replace />
-  if (tab.route === 'debug') return <Navigate to="/debug" replace />
+  if (tab.route === 'devtools') return <Navigate to="/devtools" replace />
   // 任务编排是独立页面（列表 + 编辑），页签只作为入口
   if (tab.route === 'tasks') return <Navigate to="/tasks" replace />
 

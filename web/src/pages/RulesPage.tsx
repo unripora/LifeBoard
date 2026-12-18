@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import type { RuleRowDto } from '../bridge/types'
 import { Card, PageTitle } from '../components/Card'
 import { useRules } from '../store/rules'
+import { MetricsCards } from './rules/MetricsCards'
 
 /** 计数显示：整数不带小数点，与 Kotlin 的 `formatRuleCount` 一致 */
 function formatCount(value: number): string {
@@ -203,6 +204,12 @@ export function RulesPage() {
           ))}
         </div>
       )}
+
+      {/* 数据指标（原「指标」页签）：并入规则页，分组卡片默认收拢 */}
+      <div className="lb-mt-4">
+        <div className="lb-section-heading lb-mb-2">数据指标</div>
+        <MetricsCards />
+      </div>
 
       {pendingDelete && (
         <div className="lb-modal" onClick={() => setPendingDelete(null)}>

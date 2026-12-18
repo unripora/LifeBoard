@@ -82,6 +82,16 @@ export function onNativeSiteMinimized(handler: (event: ContainerEvent) => void):
   return subscribeContainer('surface.container.minimized', handler)
 }
 
+/** 订阅「沉浸页加载/刷新完成」（宿主上报），返回解绑函数 */
+export function onNativeSiteLoaded(handler: (event: ContainerEvent) => void): () => void {
+  return subscribeContainer('surface.container.loaded', handler)
+}
+
+/** 订阅「用户请求关闭」（宿主在销毁前上报，前端可先同步再关闭） */
+export function onNativeSiteCloseRequested(handler: (event: ContainerEvent) => void): () => void {
+  return subscribeContainer('surface.container.closeRequested', handler)
+}
+
 function subscribeContainer(event: string, handler: (event: ContainerEvent) => void): () => void {
   return bridge.on(event, (payload) => {
     const parsed = parseContainerEvent(payload)

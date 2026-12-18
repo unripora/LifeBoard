@@ -1,12 +1,9 @@
 import { useEffect } from 'react'
 import { createHashRouter, Navigate, RouterProvider } from 'react-router-dom'
-import { MetricsPage } from './pages/MetricsPage'
-import { NoticePage } from './pages/NoticePage'
+import { DevToolsPage } from './pages/DevToolsPage'
 import { PanelPage } from './pages/PanelPage'
 import { PluginDetailPage } from './pages/PluginDetailPage'
 import { PluginsPage } from './pages/PluginsPage'
-import { DebugPage } from './pages/DebugPage'
-import { RemindPage } from './pages/RemindPage'
 import { RuleEditPage } from './pages/RuleEditPage'
 import { RulesPage } from './pages/RulesPage'
 import { SettingsPage } from './pages/SettingsPage'
@@ -40,10 +37,11 @@ const router = createHashRouter([
       { path: 'rules', element: <RulesPage /> },
       { path: 'rules/:ruleId', element: <RuleEditPage /> },
       { path: 'trend', element: <TrendPage /> },
-      { path: 'metrics', element: <MetricsPage /> },
-      { path: 'remind', element: <RemindPage /> },
-      { path: 'notice', element: <NoticePage /> },
-      { path: 'debug', element: <DebugPage /> },
+      { path: 'devtools', element: <DevToolsPage /> },
+      { path: 'metrics', element: <Navigate to="/rules" replace /> },
+      { path: 'remind', element: <Navigate to="/devtools" replace /> },
+      { path: 'notice', element: <Navigate to="/devtools" replace /> },
+      { path: 'debug', element: <Navigate to="/devtools" replace /> },
       { path: 'plugins', element: <PluginsPage /> },
       { path: 'plugins/:pluginId', element: <PluginDetailPage /> },
       { path: 'settings', element: <SettingsPage /> },

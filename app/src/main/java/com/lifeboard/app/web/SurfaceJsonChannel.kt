@@ -18,14 +18,14 @@ import kotlinx.serialization.builtins.serializer
  *
  * 站点用 Cloudflare 这类防线挡「机器客户端」时，`ctx.http` 从宿主进程直连会被 403；
  * 而插件自己的沉浸页发起的**同源 GET** 带着真实浏览器指纹与登录态，能正常返回。
- * 本对象只做三件事：解析规格、校验安全边界、转交 [SiteSurfaceActivity] 去请求。
+ * 本对象只做三件事：解析规格、校验安全边界、转交 [SurfaceWebRegistry] 去请求。
  *
  * ## 安全边界
  *
  * 1. **origin 白名单**：目标必须落在该插件 manifest `httpAllowlist` 声明的主机内。
  *    这是防越权的唯一依据——插件不能借用户登录态读别的站点。
  * 2. **只允许 GET**：接口没有 method 参数，平台实现也只发 GET。
- * 3. **限流/大小/超时**：由 [SiteSurfaceActivity.fetchJson] 强制。
+ * 3. **限流/大小/超时**：由 [SurfaceWebRegistry.fetchJsonWithOptions] 与 [SurfacePageIo] 强制。
  *
  * @param allowlist 该插件 manifest 声明的主机白名单，由加载器在装配时绑定
  */
@@ -61,9 +61,9 @@ class SurfaceJsonChannel(
         if (options.isFailure) {
             return failure(options.exceptionOrNull()?.message ?: "当前网络方案不支持页面取数")
         }
-        // 外站取数统一经 :surface 进程的浏览器 Profile，避免回落到主进程共享数据目录
+        // 取数走沉浸页同一套控制器/Profile：优先复用当前打开的外站页
         return withContext(Dispatchers.Main) {
-            RemoteSurfaceClient.fetchJsonSuspend(pluginId, url, options.getOrThrow())
+            SurfaceWebRegistry.fetchJson(pluginId, url, options.getOrThrow())
         }
     }
 

@@ -707,6 +707,7 @@ fn register_surface_config(dispatcher: &mut Dispatcher, services: &AppServices) 
             "pluginId": plugin_id,
             "urls": config.urls,
             "preferFastest": config.prefer_fastest,
+            "backBehavior": config.back_behavior,
             "maxUrls": surface_config::MAX_URLS,
         }))
     });
@@ -729,16 +730,26 @@ fn register_surface_config(dispatcher: &mut Dispatcher, services: &AppServices) 
             .and_then(|value| value.get("preferFastest"))
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let back_behavior = params
+            .and_then(|value| value.get("backBehavior"))
+            .and_then(Value::as_str)
+            .unwrap_or(surface_config::BACK_MINIMIZE);
         // 校验失败明确回错，前端把原因展示给用户；不静默丢掉坏地址
-        let config =
-            surface_config::save(set_settings.as_deref(), &plugin_id, &urls, prefer_fastest)
-                .map_err(|message| BridgeError::new("SURFACE_CONFIG_INVALID", message))?;
+        let config = surface_config::save(
+            set_settings.as_deref(),
+            &plugin_id,
+            &urls,
+            prefer_fastest,
+            back_behavior,
+        )
+        .map_err(|message| BridgeError::new("SURFACE_CONFIG_INVALID", message))?;
         // 地址变了，旧解析快照（含皮肤绑定）立即失效，下次进入重新解析
         plugin_page::invalidate_plugin(&plugin_id);
         Ok(json!({
             "pluginId": plugin_id,
             "urls": config.urls,
             "preferFastest": config.prefer_fastest,
+            "backBehavior": config.back_behavior,
         }))
     });
 
@@ -752,6 +763,13 @@ fn register_surface_config(dispatcher: &mut Dispatcher, services: &AppServices) 
                 "note": "还没有配置地址",
             }));
         };
+        if config.urls.is_empty() {
+            return Ok(json!({
+                "candidates": [],
+                "pickedUrl": Value::Null,
+                "note": "还没有配置地址",
+            }));
+        }
         let valid: Vec<String> = config
             .urls
             .iter()

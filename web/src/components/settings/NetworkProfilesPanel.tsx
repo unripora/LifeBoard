@@ -18,7 +18,13 @@ function Status() {
   </div> : busy ? <p role="status" className="lb-hint">正在读写网络方案…</p> : null
 }
 
-/** 沉浸页 ECH 代理的每设备 CA：查看状态并显式安装/卸载（Windows/Android 引导安装）。 */
+/**
+ * 沉浸页 ECH 代理的每设备 CA。
+ *
+ * Windows 安装到当前用户根证书库；Android 11+ 需导出到下载目录后由用户在系统设置手动安装。
+ * 安装后 WebView 可验证本地 MITM 证书链，Chromium 才会正常读写 HTTP 磁盘缓存；未安装时仍可
+ * 通过证书错误回调继续访问，但 Chromium 会跳过缓存，页面资源每次都要重下。
+ */
 function SurfaceCertificate() {
   const desktop = hasDesktopShell()
   const android = hasAndroidShell()
@@ -53,37 +59,70 @@ function SurfaceCertificate() {
   }
 
   if (!desktop && !android) return null
+  if (android) {
+    const installed = status?.installed === true
+    return <div className="lb-mt-2">
+      <p className="lb-section-heading">沉浸页本地 CA</p>
+      <p className="lb-hint">
+        「直连 + DoH + ECH」的沉浸页由本机 MITM 代理按浏览器指纹重新出站。安装 LifeBoard
+        生成的每设备 CA 后，WebView 可直接验证本地证书链并正常使用 HTTP 磁盘缓存；未安装时
+        WebView 会在证书错误回调里放行，但 Chromium 不会缓存该站点的资源，每次进入与返回页面
+        都会重新下载图片和脚本。私钥只保存在本机应用私有目录，不会上传。
+      </p>
+      <p className="lb-hint" role="status">
+        {status
+          ? installed
+            ? '每设备 CA 已安装到系统用户凭据'
+            : status.generated
+              ? '每设备 CA 已就绪，但尚未安装到系统（建议安装以启用 WebView 缓存）'
+              : '首次打开 ECH 沉浸页时自动生成每设备 CA'
+          : '正在读取…'}
+      </p>
+      {status?.thumbprint && <p className="lb-hint">SHA-1 指纹：{status.thumbprint}</p>}
+      <div className="lb-row lb-mt-2">
+        <button className="lb-btn lb-btn-primary" disabled={busy || installed}
+          onClick={() => void run('surface.cert.install')}>
+          {installed ? '已安装' : '导出并安装本地 CA'}
+        </button>
+        <button className="lb-btn lb-btn-ghost" disabled={busy} onClick={() => void refresh()}>
+          刷新状态
+        </button>
+      </div>
+      {!installed && (
+        <p className="lb-hint">
+          点击后会导出「下载/LifeBoard-ECH-CA.crt」并打开系统安全设置；请进入
+          「加密与凭据 → 安装证书 → CA 证书」选择该文件，按系统提示确认。安装后回到这里点
+          「刷新状态」确认生效（部分机型需重启应用或重新打开沉浸页）。
+        </p>
+      )}
+      {error && <p className="lb-form-error" role="alert">{error}</p>}
+    </div>
+  }
   const installed = status?.installed === true
   return <div className="lb-mt-2">
     <p className="lb-section-heading">沉浸页本地 CA</p>
     <p className="lb-hint">
       「直连 + DoH + ECH」的沉浸页由本机 MITM 代理重新按浏览器指纹出站，浏览器必须信任
-      LifeBoard 生成的每设备 CA。私钥只保存在本机应用私有目录，不会上传；
-      {android
-        ? 'Android 需由用户在系统证书安装页手动确认，可在系统设置里移除。'
-        : 'Windows 私钥用 DPAPI 加密，证书只在点击「安装」时写入当前用户根证书存储，可随时卸载。'}
+      LifeBoard 生成的每设备 CA。私钥用 DPAPI 加密且只保存在本机应用私有目录，不会上传；
+      证书只在点击「安装」时写入当前用户根证书存储，可随时卸载。
     </p>
     <p className="lb-hint" role="status">
       {status ? (installed
-        ? android ? '已安装到系统「用户凭据」' : '已安装到「当前用户 → 受信任的根证书颁发机构」'
+        ? '已安装到「当前用户 → 受信任的根证书颁发机构」'
         : '未安装') : '正在读取…'}
     </p>
     {status?.thumbprint && <p className="lb-hint">SHA-1 指纹：{status.thumbprint}</p>}
     <div className="lb-row lb-mt-2">
       <button className="lb-btn lb-btn-primary" disabled={busy || installed}
-        onClick={() => void run('surface.cert.install')}>{android ? '安装 CA' : '安装到当前用户'}</button>
-      {desktop && <button className="lb-btn lb-btn-ghost" disabled={busy || !installed}
-        onClick={() => void run('surface.cert.uninstall')}>卸载</button>}
-      {android && <button className="lb-btn lb-btn-ghost" disabled={busy}
-        onClick={() => void refresh()}>重新读取</button>}
+        onClick={() => void run('surface.cert.install')}>安装到当前用户</button>
+      <button className="lb-btn lb-btn-ghost" disabled={busy || !installed}
+        onClick={() => void run('surface.cert.uninstall')}>卸载</button>
     </div>
     <p className="lb-hint">
-      {android
-        ? '点击「安装 CA」后会打开系统证书安装确认页，请按提示确认；不安装时 ECH 方案的沉浸页会提示先安装 CA。'
-        : '点击「安装」后 Windows 会弹出「安全警告」，请点「是」；证书会出现在「当前用户 → 受信任的根证书颁发机构」，可在此随时卸载。不安装时 ECH 方案的沉浸页会提示先安装 CA。'}
+      点击「安装」后 Windows 会弹出「安全警告」，请点「是」；证书会出现在「当前用户 → 受信任的根证书颁发机构」，可在此随时卸载。不安装时 ECH 方案的沉浸页会提示先安装 CA。
     </p>
     {busy && <p className="lb-hint" role="status">
-      {desktop ? '正在等待系统确认…请在弹窗里点「是」。' : '正在处理…'}
+      正在等待系统确认…请在弹窗里点「是」。
     </p>}
     {error && <p className="lb-form-error" role="alert">{error}</p>}
   </div>
@@ -105,7 +144,7 @@ function EntryStatus({ profile }: { profile?: Profile }) {
         : 'Windows 沉浸页：支持（使用所选浏览器代理，新建或重新打开页面时生效，旧页面保持原方案）'
     : android
       ? mode === 'ech'
-        ? 'Android 沉浸页：外站页使用本地 MITM 代理（需 WebView 支持代理设置并安装本地 CA）；插件包内页不支持该方案'
+        ? 'Android 沉浸页：外站页使用本地 MITM 代理（由 WebView 证书回调校验本机 CA，无需安装系统证书；需 WebView 支持代理设置）；插件包内页不支持该方案'
         : 'Android 沉浸页：外站页在独立进程使用所选方案（需 WebView 支持代理设置）；插件包内页仅沿用系统/旧设置'
       : '沉浸页：当前环境不支持'
   return <div className="lb-mt-2">
@@ -304,7 +343,7 @@ function Editor({ profile, close }: { profile?: Profile; close: () => void }) {
           <input className="lb-input" required inputMode="numeric" value={port} disabled={busy} onChange={e => setPort(e.target.value)} />
         </label>
       </>}
-      {mode === 'ech' && <p className="lb-hint">通过所选 DoH 查询 HTTPS 记录取得 ECH 配置，再按浏览器指纹重新出站，可绕开按 SNI 的 TLS 阻断。作用于本方案绑定的插件 HTTP 与沉浸页；Windows 沉浸页通过本地 MITM 代理使用该方案，需先安装本地 CA；Cloudflare 验证需在页面里手动完成。</p>}
+      {mode === 'ech' && <p className="lb-hint">通过所选 DoH 查询 HTTPS 记录取得 ECH 配置，再按浏览器指纹重新出站，可绕开按 SNI 的 TLS 阻断。作用于本方案绑定的插件 HTTP 与沉浸页；Windows 沉浸页通过本地 MITM 代理使用该方案，需先安装本地 CA；Android 沉浸页由 WebView 证书回调校验本机 CA，无需安装系统证书；Cloudflare 验证需在页面里手动完成。</p>}
       {mode === 'ech' && <label className="lb-field"><span>DoH 地址（必填，RFC 8484 标准 DoH）</span>
         <input className="lb-input" required value={dohUrl} disabled={busy}
           placeholder="https://dns.example/dns-query"
@@ -347,7 +386,7 @@ export function NetworkProfilesPanel({ onBack }: { onBack: () => void }) {
         return <Card key={profile.id}>
           <div className="lb-section-heading">{profile.name}{isDefault && ' · 默认'}</div>
           <p className="lb-hint">{modes[profile.mode]} · 版本 {profile.revision}</p>
-          {profile.mode === 'ech' && <p className="lb-hint">沉浸页：通过本地 ECH MITM 代理支持该方案（需安装本地 CA，Cloudflare 验证手动完成）</p>}
+          {profile.mode === 'ech' && <p className="lb-hint">沉浸页：通过本地 ECH MITM 代理支持该方案（Windows 需安装本地 CA，Android 无需安装；Cloudflare 验证手动完成）</p>}
           {plugins.length > 0 && <p className="lb-hint">单独绑定：{plugins.join('、')}</p>}
           {used && <p className="lb-hint">删除前请先更换默认方案或解除插件绑定。</p>}
           <div className="lb-row lb-mt-2">

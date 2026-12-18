@@ -12,6 +12,8 @@ mod plugins;
 mod proxy_host;
 mod surface_ca;
 mod surface_network;
+#[cfg(windows)]
+mod surface_snapshot;
 mod surface_ech_proxy;
 mod surface_window;
 mod sync;

@@ -74,11 +74,8 @@ object BuiltinTabs {
     const val ROUTE_TASKS = "tasks"
     const val ROUTE_RULES = "rules"
     const val ROUTE_TREND = "trend"
-    const val ROUTE_METRICS = "metrics"
-    const val ROUTE_REMIND = "remind"
-    const val ROUTE_NOTICE = "notice"
+    const val ROUTE_DEVTOOLS = "devtools"
     const val ROUTE_PLUGIN = "plugin"
-    const val ROUTE_DEBUG = "debug"
     const val ROUTE_SETTINGS = "settings"
 
     /** 面板页签的 tabId。默认布局的卡片全部挂在这里 */
@@ -87,21 +84,18 @@ object BuiltinTabs {
     /**
      * 内置页签的固定清单，顺序即首次安装时的默认顺序。
      *
-     * 这份清单**只是「有哪些内置页签」**，不代表当前这一端都能渲染它们：
-     * 桌面端没有无障碍与通知监听，`notice` / `debug` 那两个页面注册不出来，
-     * 但页签行本身仍在库里（用户从手机同步过来时不会丢页签）。
+     * 这份清单**只是「有哪些内置页签」**，不代表当前这一端都能渲染它们；
      * 渲染不出来的页签由各端的页面注册表兜底成空态，见 `PageCatalog`。
+     *
+     * 「提醒 / 通知源 / 自检」已合并为「开发与检测」一个页签。
      */
     val ALL: List<BuiltinTab> = listOf(
         BuiltinTab(TAB_ID_PANEL, ROUTE_PANEL, "面板"),
         BuiltinTab("builtin_tasks", ROUTE_TASKS, "任务"),
         BuiltinTab("builtin_rules", ROUTE_RULES, "规则"),
         BuiltinTab("builtin_trend", ROUTE_TREND, "趋势"),
-        BuiltinTab("builtin_metrics", ROUTE_METRICS, "指标"),
-        BuiltinTab("builtin_remind", ROUTE_REMIND, "提醒"),
-        BuiltinTab("builtin_notice", ROUTE_NOTICE, "通知源"),
+        BuiltinTab("builtin_devtools", ROUTE_DEVTOOLS, "开发与检测"),
         BuiltinTab("builtin_plugin", ROUTE_PLUGIN, "插件"),
-        BuiltinTab("builtin_debug", ROUTE_DEBUG, "自检"),
         BuiltinTab("builtin_settings", ROUTE_SETTINGS, "设置"),
     )
 
@@ -115,8 +109,16 @@ object BuiltinTabs {
      * 会退化成用户页签（卡片容器），用户会看到一个名字叫「远程」、里面能加卡片
      * 的怪东西。清理在 `DashboardLayout.ensureInitialized` 里做，
      * 只在库里确实有这一行时才写——避免每次启动都开一次写事务。
+     *
+     * 「指标」已并入「规则」页（数据指标卡片），同样从老用户库里清掉。
      */
-    val RETIRED_TAB_IDS: Set<String> = setOf("builtin_remote")
+    val RETIRED_TAB_IDS: Set<String> = setOf(
+        "builtin_remote",
+        "builtin_remind",
+        "builtin_notice",
+        "builtin_debug",
+        "builtin_metrics",
+    )
 
     fun byRoute(route: String): BuiltinTab? = ALL.firstOrNull { it.route == route }
 

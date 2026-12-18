@@ -1,17 +1,15 @@
 package com.lifeboard.app.web
 
 import android.webkit.WebResourceResponse
-import kotlinx.serialization.json.JsonElement
 
 /**
  * 包内页（`http://lbplugin.localhost/<pluginId>/...`）的进程级服务。
  *
- * WebShellActivity 与独立站点容器是两个 Activity，但包内页的读取规则只能有一份：
+ * 主界面与内嵌沉浸页共用同一套包内页读取规则：
  * 路径解析、扩展名白名单、MIME、引导脚本注入都在 [PluginWebPath] / [PluginRuntime]，
- * 这里只负责把「资源服务」与「脚本来源」挂到进程级，供两处共用。
+ * 这里只负责把「资源服务」与「脚本来源」挂到进程级。
  *
- * 由 WebShellActivity 创建时挂上、销毁时清空；未挂上时一律返回 404，
- * 不会出现「容器能读、主界面不能读」的分叉。
+ * 由 WebShellActivity 创建时挂上、销毁时清空；未挂上时一律返回 404。
  */
 object PluginPageRuntime {
 
@@ -22,15 +20,6 @@ object PluginPageRuntime {
     /** 引导脚本（`plugin-runtime.js`，超时占位符已替换）；读不到时为 null */
     @Volatile
     var runtimeScript: String? = null
-
-    /**
-     * 宿主事件 → 容器页面（阶段 3.4）。
-     *
-     * 独立容器加载包内页时没有 iframe 的 postMessage 通道，宿主事件改走这里；
-     * 由容器挂上、销毁时清空。主界面仍走自己的 evaluateJavascript。
-     */
-    @Volatile
-    var eventSink: ((String, JsonElement?) -> Unit)? = null
 
     /**
      * 媒体调用出口（阶段 5）：包内页的 `media.*` 转给主界面的 Media3 控制器。

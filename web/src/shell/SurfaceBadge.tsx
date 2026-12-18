@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { Icon, isIconName } from '../components/Icon'
+import { Icon } from '../components/Icon'
 import { pauseByUser, resumeCurrent, retryCurrent, useMedia } from '../media/player'
+import { usePlugins } from '../store/plugins'
 import { useSurface } from '../store/surface'
+import { resolveSurfaceIdentity } from './surfaceIdentity'
 
 /**
  * 折叠态浮标（P1 + P2 + 方块态）。
@@ -49,6 +51,8 @@ export function SurfaceBadge() {
   const icon = useSurface((s) => s.pluginIcon)
   const pos = useSurface((s) => s.badgePos)
   const metrics = useSurface((s) => s.metrics)
+  // 折叠/恢复替身卡动画期间由替身卡接管画面，浮标先隐藏（动画结束再露出）
+  const morphing = useSurface((s) => s.morph != null)
   const setBadgePos = useSurface((s) => s.setBadgePos)
   const rememberBadge = useSurface((s) => s.rememberBadge)
   const resume = useSurface((s) => s.resume)
@@ -60,6 +64,14 @@ export function SurfaceBadge() {
   const mediaPosition = useMedia((s) => s.positionMs)
   const mediaDuration = useMedia((s) => s.durationMs)
   const mediaError = useMedia((s) => s.error)
+
+  // 插件列表里的名称与 logo 是浮标的权威来源：入口没有带 meta（例如从节点里的
+  // 按钮进入）时也能显示成和插件列表一致，而不是退化成通用插件图标。
+  const pluginPage = usePlugins((s) => s.page)
+  const loadPlugins = usePlugins((s) => s.load)
+  useEffect(() => {
+    if (pluginId && !pluginPage) void loadPlugins()
+  }, [pluginId, pluginPage, loadPlugins])
 
   const dragRef = useRef<DragState | null>(null)
 
@@ -211,8 +223,12 @@ export function SurfaceBadge() {
     }
   }
 
-  const name = label ?? pluginId
-  const iconName = icon && isIconName(icon) ? icon : 'plugin'
+  const { name, logo, iconName, initial } = resolveSurfaceIdentity(
+    pluginPage,
+    pluginId,
+    label,
+    icon,
+  )
   const status = failed
     ? `${name} · 播放失败`
     : hasMedia
@@ -237,7 +253,7 @@ export function SurfaceBadge() {
     <div
       className={`lb-surface-badge ${expanded ? 'lb-surface-badge--expanded' : 'lb-surface-badge--collapsed'}${
         hasMedia ? ' lb-surface-badge--media' : ''
-      }${failed ? ' lb-surface-badge--error' : ''}`}
+      }${failed ? ' lb-surface-badge--error' : ''}${morphing ? ' lb-surface-badge--morphing' : ''}`}
       style={{ right: pos.right, top: pos.top }}
       role="button"
       tabIndex={0}
@@ -252,7 +268,15 @@ export function SurfaceBadge() {
       onKeyDown={onKeyDown}
     >
       <span className="lb-surface-badge-icon">
-        <Icon name={iconName} size={expanded ? 16 : 22} />
+        {logo ? (
+          <img className="lb-surface-badge-logo" src={logo} alt="" />
+        ) : iconName ? (
+          <Icon name={iconName} size={expanded ? 16 : 22} />
+        ) : (
+          <span className="lb-surface-badge-initial" aria-hidden="true">
+            {initial}
+          </span>
+        )}
       </span>
       <span className="lb-surface-badge-text">
         <span className="lb-surface-badge-name">{hasMedia ? (mediaTitle ?? name) : name}</span>

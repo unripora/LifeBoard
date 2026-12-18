@@ -10,7 +10,7 @@ import android.util.Log
  * 依赖 `ndk-context` 里的上下文；UniFFI/JNA 加载 `.so` 不会自动初始化它。缺这一步时，
  * Rust 发出的所有 HTTPS（DoH/ECH、上游连接）都会因证书校验不可用而失败。
  *
- * 必须在每个进程（主进程与 `:surface` 进程）首次调用 Rust 网络能力之前执行一次。
+ * 必须在每个进程首次调用 Rust 网络能力之前执行一次。
  */
 object RustAndroidContext {
     private const val TAG = "RustAndroidContext"

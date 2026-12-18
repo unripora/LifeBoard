@@ -8,6 +8,7 @@ import com.lifeboard.plugin.api.CodeNode
 import com.lifeboard.plugin.api.CollapsibleNode
 import com.lifeboard.plugin.api.ColumnNode
 import com.lifeboard.plugin.api.DividerNode
+import com.lifeboard.plugin.api.FeedNode
 import com.lifeboard.plugin.api.GridNode
 import com.lifeboard.plugin.api.ImageNode
 import com.lifeboard.plugin.api.InputNode
@@ -24,6 +25,7 @@ import com.lifeboard.plugin.api.SliderNode
 import com.lifeboard.plugin.api.SpacerNode
 import com.lifeboard.plugin.api.StatusCardNode
 import com.lifeboard.plugin.api.TableNode
+import com.lifeboard.plugin.api.TabsNode
 import com.lifeboard.plugin.api.TextNode
 import com.lifeboard.plugin.api.ToggleNode
 import com.lifeboard.plugin.api.UnsupportedNode
@@ -194,4 +196,6 @@ private fun nodeTypeTag(node: PluginNode): String = when (node) {
     is SliderNode -> "slider"
     is WhenNode -> "when"
     is GridNode -> "grid"
+    is TabsNode -> "tabs"
+    is FeedNode -> "feed"
 }

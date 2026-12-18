@@ -15,7 +15,7 @@
 //! ## 存储
 //!
 //! 宿主设置键 `surface.config.<pluginId>`，值为
-//! `{"urls":["…"],"preferFastest":true}`。
+//! `{"urls":["…"],"preferFastest":true,"backBehavior":"minimize"}`。
 //!
 //! 配置**参与多设备同步**：同一套后端地址往往在多台设备上都要用（手机与电脑
 //! 访问同一个局域网服务）。`SettingsStore` 只能按键读写、没有枚举能力，
@@ -42,19 +42,40 @@ pub const INDEX_KEY: &str = "surface.config.plugins";
 /// 单个地址的探活超时；所有地址并发探测，整体等待不超过这个值。
 const PROBE_TIMEOUT_MS: u64 = 1_500;
 
+/// 返回手势在页面首页再次触发时的行为：最小化到应用（默认）或关闭沉浸页。
+pub const BACK_MINIMIZE: &str = "minimize";
+pub const BACK_CLOSE: &str = "close";
+
+fn default_back_behavior() -> String {
+    BACK_MINIMIZE.to_string()
+}
+
 /// 设置键（按插件隔离）。
 fn key_of(plugin_id: &str) -> String {
     format!("{PREFIX}{plugin_id}")
 }
 
 /// 一个插件的沉浸页地址配置。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SurfaceConfig {
     #[serde(default)]
     pub urls: Vec<String>,
     #[serde(default)]
     pub prefer_fastest: bool,
+    /// 进入插件沉浸页后，在首页连续两次返回时的动作：minimize / close
+    #[serde(default = "default_back_behavior")]
+    pub back_behavior: String,
+}
+
+impl Default for SurfaceConfig {
+    fn default() -> Self {
+        Self {
+            urls: Vec::new(),
+            prefer_fastest: false,
+            back_behavior: default_back_behavior(),
+        }
+    }
 }
 
 impl SurfaceConfig {
@@ -63,11 +84,15 @@ impl SurfaceConfig {
     }
 
     pub fn from_json(raw: &str) -> Option<Self> {
-        serde_json::from_str(raw).ok()
+        let mut config: Self = serde_json::from_str(raw).ok()?;
+        if config.back_behavior != BACK_CLOSE {
+            config.back_behavior = BACK_MINIMIZE.to_string();
+        }
+        Some(config)
     }
 
     pub fn is_empty(&self) -> bool {
-        self.urls.is_empty()
+        self.urls.is_empty() && self.back_behavior == BACK_MINIMIZE
     }
 }
 
@@ -94,7 +119,13 @@ pub fn save(
     plugin_id: &str,
     urls: &[String],
     prefer_fastest: bool,
+    back_behavior: &str,
 ) -> Result<SurfaceConfig, String> {
+    let back_behavior = match back_behavior.trim() {
+        "" | BACK_MINIMIZE => BACK_MINIMIZE.to_string(),
+        BACK_CLOSE => BACK_CLOSE.to_string(),
+        other => return Err(format!("不支持的返回手势行为：{other}")),
+    };
     let mut cleaned: Vec<String> = Vec::new();
     for raw in urls {
         let value = raw.trim();
@@ -116,6 +147,7 @@ pub fn save(
     let config = SurfaceConfig {
         urls: cleaned,
         prefer_fastest,
+        back_behavior,
     };
     let store = settings.ok_or_else(|| "设置存储未装配".to_string())?;
     store.put(&key_of(plugin_id), &config.to_json());
@@ -318,10 +350,12 @@ mod tests {
                 String::new(),
             ],
             true,
+            BACK_CLOSE,
         )
         .expect("合法地址应保存成功");
         assert_eq!(saved.urls.len(), 2, "重复与空行会被去掉");
         assert!(saved.prefer_fastest);
+        assert_eq!(saved.back_behavior, BACK_CLOSE);
         let loaded = load(Some(&settings), "com.demo").expect("应能读回配置");
         assert_eq!(loaded, saved);
     }
@@ -331,7 +365,14 @@ mod tests {
         let settings = MemorySettings::default();
         for bad in ["https://example.com/", "file:///c:/x.html", "http://u:p@127.0.0.1:1/"] {
             assert!(
-                save(Some(&settings), "com.demo", &[bad.to_string()], false).is_err(),
+                save(
+                    Some(&settings),
+                    "com.demo",
+                    &[bad.to_string()],
+                    false,
+                    BACK_MINIMIZE,
+                )
+                .is_err(),
                 "{bad} 应被拒绝"
             );
         }
@@ -344,7 +385,7 @@ mod tests {
         let urls: Vec<String> = (0..(MAX_URLS + 1))
             .map(|index| format!("http://127.0.0.1:{}", 3000 + index))
             .collect();
-        assert!(save(Some(&settings), "com.demo", &urls, false).is_err());
+        assert!(save(Some(&settings), "com.demo", &urls, false, BACK_MINIMIZE).is_err());
     }
 
     #[test]
@@ -355,6 +396,7 @@ mod tests {
                 "http://127.0.0.1:2/".to_string(),
             ],
             prefer_fastest: false,
+            back_behavior: default_back_behavior(),
         };
         let selection = select(&config).expect("应能选中");
         assert_eq!(selection.url, "http://127.0.0.1:1/");
@@ -378,6 +420,7 @@ mod tests {
         let config = SurfaceConfig {
             urls: vec![dead_url(), reachable.clone()],
             prefer_fastest: true,
+            back_behavior: default_back_behavior(),
         };
         let selection = select(&config).expect("应能选中");
         assert_eq!(selection.url, reachable);
@@ -391,10 +434,22 @@ mod tests {
         let config = SurfaceConfig {
             urls: vec![first.clone(), dead_url()],
             prefer_fastest: true,
+            back_behavior: default_back_behavior(),
         };
         let selection = select(&config).expect("回退也要给出地址");
         assert_eq!(selection.url, first);
         assert!(selection.note.is_some());
         assert!(selection.candidates.iter().all(|item| !item.ok));
+    }
+
+    #[test]
+    fn 只保存返回手势配置也可读回且拒绝非法值() {
+        let settings = MemorySettings::default();
+        let saved = save(Some(&settings), "com.demo", &[], false, BACK_CLOSE)
+            .expect("只有返回手势配置时应保存成功");
+        assert_eq!(saved.back_behavior, BACK_CLOSE);
+        let loaded = load(Some(&settings), "com.demo").expect("配置不应因无地址被丢弃");
+        assert_eq!(loaded.back_behavior, BACK_CLOSE);
+        assert!(save(Some(&settings), "com.demo", &[], false, "unknown").is_err());
     }
 }

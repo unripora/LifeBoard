@@ -4,7 +4,6 @@ import android.app.Application
 import android.content.Context
 import com.lifeboard.app.platform.AppForegroundGate
 import com.lifeboard.app.platform.AppProcess
-import com.lifeboard.app.web.RemoteSurfaceClient
 import com.lifeboard.app.rust.RustAndroidContext
 import com.lifeboard.app.rust.RustCoreRuntime
 import com.lifeboard.server.collect.DailyAggregateWorker
@@ -34,12 +33,11 @@ class LifeBoardApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        // 每个进程（含 `:surface`）都要先交接 Android 上下文给 Rust 核心，
+        // 每个进程（含后台任务拉起的进程）都要先交接 Android 上下文给 Rust 核心，
         // 否则 Rust 侧 TLS 证书校验不可用（DoH/ECH 全部失败）。
         RustAndroidContext.ensure(this)
         // 后续的沉浸页等辅助进程不重复启动核心、扫描、迁移与调度
         if (!AppProcess.isMainProcess(Application.getProcessName(), packageName)) return
-        RemoteSurfaceClient.init(this)
 
         // 日志通道必须最先起来：后面的初始化即使失败，原因也得留在库里，
         // 否则用户遇到的只有「打不开」，没有任何可查的线索

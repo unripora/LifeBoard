@@ -525,6 +525,7 @@ mod tests {
             "com.demo",
             &["http://127.0.0.1:4100".to_string()],
             false,
+            crate::services::surface_config::BACK_MINIMIZE,
         )
         .expect("配置应保存成功");
         let web = FakeWeb {

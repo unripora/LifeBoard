@@ -1,14 +1,16 @@
 import { useEffect, useState } from 'react'
-import { Card, PageTitle } from '../components/Card'
-import { useMetrics } from '../store/metrics'
+import type { MetricItemDto } from '../../bridge/types'
+import { Card } from '../../components/Card'
+import { CollapsibleCard } from '../../components/CollapsibleCard'
+import { useMetrics } from '../../store/metrics'
 
 /**
- * 指标页（S5）。
+ * 数据指标卡片组（原「数据指标」页签，现已并入规则页）。
  *
- * 结构对照 `MetricsScreen`：三组（原生 / 自定义 / 插件）可折叠，展开即出当天读数。
+ * 每个分组是一张可折叠卡片，默认收拢；展开后才列出当天读数。
  * 分组与「添加指标卡」共用同一份候选，前端不再自行过滤或排序。
  */
-export function MetricsPage() {
+export function MetricsCards() {
   const data = useMetrics((s) => s.data)
   const ready = useMetrics((s) => s.ready)
   const error = useMetrics((s) => s.error)
@@ -16,8 +18,6 @@ export function MetricsPage() {
   const refresh = useMetrics((s) => s.refresh)
   const create = useMetrics((s) => s.create)
 
-  // 默认全展开：记「被折叠的」，新出现的组自然也是展开的
-  const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
   const [creating, setCreating] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
 
@@ -26,95 +26,44 @@ export function MetricsPage() {
   }, [load])
 
   if (error) return <div className="lb-form-error">加载失败：{error}</div>
-
-  function toggle(name: string) {
-    setCollapsed((current) => {
-      const next = new Set(current)
-      if (next.has(name)) next.delete(name)
-      else next.add(name)
-      return next
-    })
-  }
+  if (!ready || !data) return <div className="lb-card-muted">正在读取指标…</div>
 
   return (
-    <div>
-      <PageTitle>数据指标</PageTitle>
-
-      {!ready || !data ? (
-        <div className="lb-card-muted">正在读取指标…</div>
-      ) : (
-        <div className="lb-stack">
-          <Card>
-            <div className="lb-windowrow">
-              <div>
-                <strong>{data.summary}</strong>
-                <div className="lb-card-muted">读数日期 {data.today}</div>
-              </div>
-              <div className="lb-row">
-                <button className="lb-btn" onClick={() => setCreating(true)}>
-                  新建指标
-                </button>
-                <button className="lb-btn lb-btn-ghost" onClick={() => void refresh()}>
-                  刷新
-                </button>
-              </div>
-            </div>
-          </Card>
-
-          {data.groups.length === 0 ? (
-            <Card>
-              <div className="lb-card-muted">还没有可用的数据指标</div>
-            </Card>
-          ) : (
-            <Card>
-              {data.groups.map((group) => {
-                const expanded = !collapsed.has(group.name)
-                return (
-                  <div key={group.name} className="lb-mb-2">
-                    <button
-                      type="button"
-                      className="lb-windowrow lb-list-toggle"
-                      onClick={() => toggle(group.name)}
-                    >
-                      <strong>
-                        {expanded ? '▾' : '▸'} {group.name}
-                      </strong>
-                      <span className="lb-card-muted">{group.items.length} 项</span>
-                    </button>
-
-                    {expanded &&
-                      group.items.map((item) => (
-                        <div
-                          key={`${item.sourceKey}:${item.metricKey ?? ''}`}
-                          className="lb-windowrow lb-metric-row"
-                        >
-                          <div className="lb-row">
-                            <span
-                              className={
-                                item.hasData
-                                  ? 'lb-metric-dot lb-metric-dot-on'
-                                  : 'lb-metric-dot'
-                              }
-                            />
-                            <div>
-                              <div>{item.displayName}</div>
-                              <div className="lb-card-muted">
-                                {item.metricLabel}
-                                {item.unit ? ` · ${item.unit}` : ''}
-                              </div>
-                            </div>
-                          </div>
-                          <span className={item.hasData ? 'lb-text-strong' : 'lb-card-muted'}>
-                            {item.valueText}
-                          </span>
-                        </div>
-                      ))}
-                  </div>
-                )
-              })}
-            </Card>
-          )}
+    <div className="lb-stack">
+      <Card>
+        <div className="lb-windowrow">
+          <div>
+            <strong>{data.summary}</strong>
+            <div className="lb-card-muted">读数日期 {data.today}</div>
+          </div>
+          <div className="lb-row">
+            <button className="lb-btn" onClick={() => setCreating(true)}>
+              新建指标
+            </button>
+            <button className="lb-btn lb-btn-ghost" onClick={() => void refresh()}>
+              刷新
+            </button>
+          </div>
         </div>
+      </Card>
+
+      {data.groups.length === 0 ? (
+        <Card>
+          <div className="lb-card-muted">还没有可用的数据指标</div>
+        </Card>
+      ) : (
+        data.groups.map((group) => (
+          <CollapsibleCard
+            key={group.name}
+            title={`${group.name}（${group.items.length} 项）`}
+            hint={`展开查看「${group.name}」各指标的当天读数。`}
+            defaultOpen={false}
+          >
+            {group.items.map((item) => (
+              <MetricRow key={`${item.sourceKey}:${item.metricKey ?? ''}`} item={item} />
+            ))}
+          </CollapsibleCard>
+        ))
       )}
 
       {creating && (
@@ -139,6 +88,30 @@ export function MetricsPage() {
           }}
         />
       )}
+    </div>
+  )
+}
+
+function MetricRow({ item }: { item: MetricItemDto }) {
+  return (
+    <div className="lb-windowrow lb-metric-row">
+      <div className="lb-row">
+        <span
+          className={
+            item.hasData ? 'lb-metric-dot lb-metric-dot-on' : 'lb-metric-dot'
+          }
+        />
+        <div>
+          <div>{item.displayName}</div>
+          <div className="lb-card-muted">
+            {item.metricLabel}
+            {item.unit ? ` · ${item.unit}` : ''}
+          </div>
+        </div>
+      </div>
+      <span className={item.hasData ? 'lb-text-strong' : 'lb-card-muted'}>
+        {item.valueText}
+      </span>
     </div>
   )
 }

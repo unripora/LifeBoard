@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import type { ThemeMode } from '../../bridge/types'
 import { useAppearance } from '../../store/appearance'
 import { CssPreviewOverlay } from './CssPreviewOverlay'
 import { HintTip } from './HintTip'
@@ -6,6 +7,12 @@ import { PaletteEditor } from './PaletteEditor'
 import { SubPage } from './SubPage'
 import { ThemeLibrarySection } from './ThemeLibrarySection'
 import { ThemePackSection } from './ThemePackSection'
+
+const MODE_LABELS: Record<ThemeMode, string> = {
+  SYSTEM: '跟随系统',
+  LIGHT: '白天',
+  DARK: '黑夜',
+}
 
 /**
  * 自定义主题子页。
@@ -17,6 +24,8 @@ import { ThemePackSection } from './ThemePackSection'
  * 避免长段落把标题和操作项挤在一起。
  */
 export function CustomThemePanel({ onBack }: { onBack: () => void }) {
+  const mode = useAppearance((s) => s.mode)
+  const setMode = useAppearance((s) => s.setMode)
   const customCss = useAppearance((s) => s.customCss)
   const setCustomCss = useAppearance((s) => s.setCustomCss)
   const setThemePack = useAppearance((s) => s.setThemePack)
@@ -35,6 +44,26 @@ export function CustomThemePanel({ onBack }: { onBack: () => void }) {
 
   return (
     <SubPage title="自定义主题" onBack={onBack}>
+      <section className="lb-settings-block">
+        <div className="lb-settings-block-head">
+          <div className="lb-section-heading">明暗模式</div>
+          <HintTip text="不跟随系统也没问题：应用自带完整的深色配色，不会出现系统强制深色导致字看不清的情况。" />
+        </div>
+        <div className="lb-row-wrap">
+          {(Object.keys(MODE_LABELS) as ThemeMode[]).map((option) => (
+            <button
+              key={option}
+              className={
+                mode === option ? 'lb-btn lb-btn-primary lb-btn-pill' : 'lb-btn lb-btn-pill'
+              }
+              onClick={() => setMode(option)}
+            >
+              {MODE_LABELS[option]}
+            </button>
+          ))}
+        </div>
+      </section>
+
       <section className="lb-settings-block">
         <div className="lb-settings-block-head">
           <div className="lb-section-heading">配色</div>

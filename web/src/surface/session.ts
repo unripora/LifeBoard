@@ -2,15 +2,23 @@ export interface ContainerEvent {
   pluginId: string
   sessionId?: string
   instanceId?: string
+  /** 最小化事件可带：最小化前抓的页面缩略图 data URL（供浮标收起动画使用） */
+  snapshot?: string
 }
 
 export function parseContainerEvent(payload: unknown): ContainerEvent | null {
   if (!payload || typeof payload !== 'object') return null
-  const { pluginId, instanceId, sessionId } = payload as Record<string, unknown>
+  const { pluginId, instanceId, sessionId, snapshot } = payload as Record<string, unknown>
   if (typeof pluginId !== 'string' || !pluginId) return null
   if (instanceId !== undefined && typeof instanceId !== 'string') return null
   if (sessionId !== undefined && (typeof sessionId !== 'string' || !sessionId.trim())) return null
-  return { pluginId, instanceId, sessionId }
+  if (snapshot !== undefined && typeof snapshot !== 'string') return null
+  return {
+    pluginId,
+    instanceId,
+    sessionId,
+    ...(typeof snapshot === 'string' && snapshot ? { snapshot } : {}),
+  }
 }
 
 interface SurfaceOwner {

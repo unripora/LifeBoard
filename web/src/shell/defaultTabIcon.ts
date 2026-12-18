@@ -9,11 +9,8 @@ export function defaultTabIcon(route: string | null): string | null {
     case 'panel':
     case 'rules':
     case 'trend':
-    case 'metrics':
-    case 'remind':
-    case 'notice':
+    case 'devtools':
     case 'plugin':
-    case 'debug':
     case 'settings':
       return `builtin:${route}`
     // 任务编排没有专属字形，复用日历图标（语义最接近「按时间执行」）

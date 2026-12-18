@@ -8,7 +8,9 @@
 # 前置：
 # - 已安装 Rust 工具链与目标（脚本检测缺失会提示 `rustup target add ...`）；
 # - 已安装 Android NDK（读 `ANDROID_NDK_HOME` / `ANDROID_NDK_ROOT` /
-#   `local.properties` 的 `ndk.dir` / SDK 目录下的 `ndk/<version>`）。
+#   `local.properties` 的 `ndk.dir` / SDK 目录下的 `ndk/<version>`）；
+# - 已安装 LLVM（提供 libclang.dll，供 rama-boring-sys 的 bindgen 生成绑定；
+#   设置 LIBCLANG_PATH 指向其 bin 目录或含 libclang.dll 的目录即可）。
 #
 # 16KB page size：Android 15 起要求原生库按 16KB 对齐，链接参数固定
 # `-Wl,-z,max-page-size=16384`，不要删。
@@ -97,6 +99,31 @@ foreach ($abi in $requested) {
     }
     Set-Item -Path "Env:AR_$triple" -Value (Join-Path $toolchain "llvm-ar.exe")
     $env:RUSTFLAGS = "-C link-arg=-Wl,-z,max-page-size=16384"
+    # rama-boring-sys 的 CMake 构建会自动注入 CMAKE_TOOLCHAIN_FILE 与
+    # CMAKE_C_COMPILER_TARGET，两者对 NDK 27 的 android.toolchain.cmake 会互相冲突：
+    # - android-legacy 需要 ANDROID_ABI 但 build.rs 没传，默认按 armv7 拼 flags，失败；
+    # - android.toolchain 又被 build.rs 的 CMAKE_C_COMPILER_TARGET 覆盖成不带 API 的
+    #   target，clang 收不到 API 级别库目录，链接报 crtbegin_dynamic.o 找不到。
+    # 这里显式设 CMAKE_TOOLCHAIN_FILE 让 build.rs 直接让我们指定工具链（跳过其 target
+    # 注入），并通过 wrapper 把 ANDROID_ABI / ANDROID_PLATFORM 以 CMake 变量注入。
+    $env:CMAKE_TOOLCHAIN_FILE = Join-Path $repo "scripts/android-toolchain-wrapper.cmake"
+    $env:ANDROID_ABI = $abi
+    $env:ANDROID_PLATFORM = "android-$minApi"
+    $env:ANDROID_NDK_HOME = $ndk
+    $env:ANDROID_SDK_ROOT = Split-Path (Split-Path $ndk) -Parent
+    $env:ANDROID_HOME = $env:ANDROID_SDK_ROOT
+    # rama-boring-sys 用 bindgen（libclang 前端）解析 BoringSSL 头文件，只传了 --sysroot。
+    # NDK 的 sysroot 里没有 stddef.h（它在 clang 内置资源目录 lib/clang/<ver>/include 下），
+    # 解析报 `stddef.h file not found`。用 BINDGEN_EXTRA_CLANG_ARGS 把该目录补进 include 路径。
+    $clangInclude = Get-ChildItem (Join-Path $ndk "toolchains/llvm/prebuilt/windows-x86_64/lib/clang") -Directory |
+        Sort-Object Name -Descending | Select-Object -First 1 |
+        ForEach-Object { Join-Path $_.FullName "include" }
+    if ($clangInclude -and (Test-Path $clangInclude)) {
+        $env:BINDGEN_EXTRA_CLANG_ARGS = "-I$clangInclude"
+        # clang 前端会把 CPATH 当作额外的系统头搜索路径（等价于 -ipath），
+        # 作为 BINDGEN_EXTRA_CLANG_ARGS 之外的兜底。
+        $env:CPATH = $clangInclude
+    }
 
     Write-Host "[rust-android] 编译 $abi（$triple, $Profile）"
     $profileFlag = if ($Profile -eq "release") { "--release" } else { "" }

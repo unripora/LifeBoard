@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { isTauri } from '@tauri-apps/api/core'
-import type { ThemeMode } from '../bridge/types'
 import { bridge } from '../bridge'
 import { useCapability } from '../bridge/capabilities'
 import { Card, PageTitle } from '../components/Card'
+import { CollapsibleCard } from '../components/CollapsibleCard'
 import { AboutPanel } from '../components/settings/AboutPanel'
 import { CollectionPanel } from '../components/settings/CollectionPanel'
 import { CustomThemePanel } from '../components/settings/CustomThemePanel'
@@ -14,23 +14,27 @@ import { SyncPanel } from '../components/settings/SyncPanel'
 import { SystemPanel } from '../components/settings/SystemPanel'
 import { useAppearance } from '../store/appearance'
 
-const MODE_LABELS: Record<ThemeMode, string> = {
-  SYSTEM: '跟随系统',
-  LIGHT: '白天',
-  DARK: '黑夜',
-}
-
-type SettingsSubPage = 'root' | 'collection' | 'system' | 'proxy' | 'sync' | 'about' | 'logs' | 'theme' | 'profiles'
+type SettingsSubPage =
+  | 'root'
+  | 'collection'
+  | 'system'
+  | 'proxy'
+  | 'sync'
+  | 'about'
+  | 'logs'
+  | 'theme'
+  | 'profiles'
 
 /**
  * 设置页（M5d）。
  *
- * 根页只放入口与外观；采集、关于、日志是页内子页——它们不属于用户会长期
- * 停留的地方，往顶部导航里塞会让页签越用越长。外观部分自 M4 起已与
- * `settings.get/set` 联动，本次不动。
+ * 根页只放入口与少量配置；采集、关于、日志、主题等是页内子页——它们不属于
+ * 用户会长期停留的地方，往顶部导航里塞会让页签越用越长。明暗模式并入
+ * 「自定义主题」子页，常驻通知并入「系统能力」子页，网络相关配置收进
+ * 同一张默认折叠的卡片。
  */
 export function SettingsPage() {
-  const { mode, setMode, error: appearanceError, clearError } = useAppearance()
+  const { error: appearanceError, clearError } = useAppearance()
   const [subPage, setSubPage] = useState<SettingsSubPage>('root')
   // 写设置失败的提示（代理）；外观的错误由 appearance store 自己记录
   const [saveError, setSaveError] = useState<string | null>(null)
@@ -50,7 +54,6 @@ export function SettingsPage() {
     !isTauri() &&
     typeof window !== 'undefined' &&
     (window as Window & { lifeboardNative?: unknown }).lifeboardNative != null
-  const [headerNotificationEnabled, setHeaderNotificationEnabled] = useState(true)
 
   useEffect(() => {
     if (!isTauri()) return
@@ -65,20 +68,6 @@ export function SettingsPage() {
       cancelled = true
     }
   }, [])
-
-  useEffect(() => {
-    if (!isAndroid) return
-    let cancelled = false
-    void bridge
-      .call('settings.get', { key: 'android.header_notification.enabled' })
-      .then((value) => {
-        if (!cancelled) setHeaderNotificationEnabled(value !== 'false')
-      })
-      .catch(() => undefined)
-    return () => {
-      cancelled = true
-    }
-  }, [isAndroid])
 
   useEffect(() => {
     void Promise.all([
@@ -136,22 +125,6 @@ export function SettingsPage() {
     }
   }
 
-  async function chooseHeaderNotification(enabled: boolean) {
-    const previous = headerNotificationEnabled
-    setSaveError(null)
-    setHeaderNotificationEnabled(enabled)
-    try {
-      await bridge.call('settings.set', {
-        key: 'android.header_notification.enabled',
-        value: enabled ? 'true' : 'false',
-      })
-      await bridge.call('app.statusNotification.set', { enabled })
-    } catch (error) {
-      setHeaderNotificationEnabled(previous)
-      setSaveError(`保存常驻通知设置失败：${errorText(error)}`)
-    }
-  }
-
   if (subPage === 'collection') return <CollectionPanel onBack={() => setSubPage('root')} />
   if (subPage === 'system') return <SystemPanel onBack={() => setSubPage('root')} />
   if (subPage === 'profiles') return <NetworkProfilesPanel onBack={() => setSubPage('root')} />
@@ -188,7 +161,7 @@ export function SettingsPage() {
         />
         <Entry
           title="系统能力"
-          hint="通知、通知使用权、无障碍读屏与 LSPosed 的授权状态；缺哪项会写清怎么开。"
+          hint="通知、通知使用权、无障碍读屏、LSPosed 与常驻通知；缺哪项会写清怎么开。"
           onClick={() => setSubPage('system')}
         />
         <Entry
@@ -196,18 +169,6 @@ export function SettingsPage() {
           hint="管理直连、Cloudflare DoH 和代理方案。可指定默认方案，也可在插件设置中单独选择。"
           onClick={() => setSubPage('profiles')}
         />
-        <Entry
-          title="插件网络代理"
-          hint="插件网页直连本机端口的入口；默认只允许本机，可改绑局域网。"
-          onClick={() => setSubPage('proxy')}
-        />
-        {(isTauri() || isAndroid) && (
-          <Entry
-            title="多设备同步"
-            hint="手机与电脑之间同步任务、打卡与面板布局；支持坚果云/群晖等 WebDAV。"
-            onClick={() => setSubPage('sync')}
-          />
-        )}
         <Entry
           title="关于"
           hint="应用图标、版本号与运行环境。反馈问题时先说版本号，能省掉一轮来回确认。"
@@ -220,54 +181,54 @@ export function SettingsPage() {
         />
       </Card>
 
-      <Card>
-        <SectionTitle>网络代理</SectionTitle>
-        <p className="lb-hint">
-          桌面端的旧出站代理设置。插件 HTTP 请求未指定方案或选择「沿用旧设置」时使用。
-        </p>
-        <Chips>
-          <Chip selected={proxyMode === 'system'} onClick={() => void chooseProxyMode('system')}>
-            跟随系统
-          </Chip>
-          <Chip selected={proxyMode === 'off'} onClick={() => void chooseProxyMode('off')}>
-            直连
-          </Chip>
-          <Chip selected={proxyMode === 'manual'} onClick={() => void chooseProxyMode('manual')}>
-            手动
-          </Chip>
-        </Chips>
-        <p className="lb-hint lb-mt-2">
-          跟随系统：实时读取 Windows 系统代理，系统代理关闭时直连；直连：忽略系统代理与
-          HTTP_PROXY 环境变量；手动：填写 http://host:port。
-        </p>
-        {proxyMode === 'manual' && (
-          <div className="lb-row lb-mt-2">
-            <input
-              className="lb-input lb-grow"
-              value={proxyUrl}
-              placeholder="http://127.0.0.1:7890"
-              onChange={(event) => setProxyUrl(event.target.value)}
-            />
-            <button className="lb-btn lb-btn-primary" onClick={() => void saveProxyUrl()}>
-              保存
-            </button>
-          </div>
-        )}
-      </Card>
-
-      <Card>
-        <SectionTitle>明暗模式</SectionTitle>
-        <p className="lb-hint">
-          不跟随系统也没问题：应用自带完整的深色配色，不会出现系统强制深色导致字看不清的情况。
-        </p>
-        <Chips>
-          {(Object.keys(MODE_LABELS) as ThemeMode[]).map((option) => (
-            <Chip key={option} selected={mode === option} onClick={() => setMode(option)}>
-              {MODE_LABELS[option]}
+      <CollapsibleCard title="网络与同步" defaultOpen={false}>
+        <section className="lb-fold-section">
+          <SectionTitle>网络代理</SectionTitle>
+          <p className="lb-hint">
+            桌面端的旧出站代理设置。插件 HTTP 请求未指定方案或选择「沿用旧设置」时使用。
+          </p>
+          <Chips>
+            <Chip selected={proxyMode === 'system'} onClick={() => void chooseProxyMode('system')}>
+              跟随系统
             </Chip>
-          ))}
-        </Chips>
-      </Card>
+            <Chip selected={proxyMode === 'off'} onClick={() => void chooseProxyMode('off')}>
+              直连
+            </Chip>
+            <Chip selected={proxyMode === 'manual'} onClick={() => void chooseProxyMode('manual')}>
+              手动
+            </Chip>
+          </Chips>
+          <p className="lb-hint lb-mt-2">
+            跟随系统：实时读取 Windows 系统代理，系统代理关闭时直连；直连：忽略系统代理与
+            HTTP_PROXY 环境变量；手动：填写 http://host:port。
+          </p>
+          {proxyMode === 'manual' && (
+            <div className="lb-row lb-mt-2">
+              <input
+                className="lb-input lb-grow"
+                value={proxyUrl}
+                placeholder="http://127.0.0.1:7890"
+                onChange={(event) => setProxyUrl(event.target.value)}
+              />
+              <button className="lb-btn lb-btn-primary" onClick={() => void saveProxyUrl()}>
+                保存
+              </button>
+            </div>
+          )}
+        </section>
+        <Entry
+          title="插件网络代理"
+          hint="插件网页直连本机端口的入口；默认只允许本机，可改绑局域网。"
+          onClick={() => setSubPage('proxy')}
+        />
+        {(isTauri() || isAndroid) && (
+          <Entry
+            title="多设备同步"
+            hint="手机与电脑之间同步任务、打卡与面板布局；支持坚果云/群晖等 WebDAV。"
+            onClick={() => setSubPage('sync')}
+          />
+        )}
+      </CollapsibleCard>
 
       {isTauri() && (
         <Card>
@@ -291,36 +252,10 @@ export function SettingsPage() {
         </Card>
       )}
 
-      {isAndroid && (
-        <Card>
-          <SectionTitle>常驻通知</SectionTitle>
-          <p className="lb-hint">
-            Android 不做顶栏，插件卡片显示在常驻通知里；前台服务同时帮助无障碍采集保持进程。
-          </p>
-          <Chips>
-            <Chip
-              selected={headerNotificationEnabled}
-              onClick={() => void chooseHeaderNotification(true)}
-            >
-              开启
-            </Chip>
-            <Chip
-              selected={!headerNotificationEnabled}
-              onClick={() => void chooseHeaderNotification(false)}
-            >
-              关闭
-            </Chip>
-          </Chips>
-          <p className="lb-hint lb-mt-2">
-            关闭后通知与服务都会停止；系统通知权限被禁用时，常驻卡片不可见。
-          </p>
-        </Card>
-      )}
-
       <Card>
         <Entry
           title="自定义主题"
-          hint="配色与自定义 CSS 集中在这一页；调好后可以命名保存，一键切换。"
+          hint="明暗模式、配色与自定义 CSS 集中在这一页；调好后可以命名保存，一键切换。"
           onClick={() => setSubPage('theme')}
         />
       </Card>

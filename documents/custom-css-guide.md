@@ -19,7 +19,7 @@
 
 ## 二、快速开始
 
-1. 打开 **设置 → 自定义样式**
+1. 打开 **设置 → 自定义主题**
 2. 点 **打开预览**，会进入全屏预览：上方是分类示例，底部是编辑区
 3. 在底部粘贴 CSS，编辑区实时生效；预览区域只能看，不能点
 4. 点 **应用** 保存；点 **取消** 或返回则不保存
@@ -49,7 +49,7 @@
 
 ---
 
-## 四、三种定制方式
+## 四、四种定制方式
 
 ### 1. 改设计令牌（推荐，一处改全局变）
 
@@ -83,6 +83,8 @@
 |------|------|
 | 页面外壳 | `lb-shell`、`lb-content`、`lb-grid` |
 | 导航 | `lb-nav`、`lb-navitem`、`lb-navitem-active` |
+| 桌面顶栏 | `lb-topbar`、`lb-topbar-brand`、`lb-topbar-spacer`、`lb-topbar-cards`、`lb-topbar-cardbar`、`lb-topbar-card`、`lb-topbar-card-icon`、`lb-topbar-card-value`、`lb-topbar-card-caption`、`lb-topbar-card-primary`、`lb-topbar-card-warning`、`lb-topbar-card-error`、`lb-window-controls`、`lb-window-btn`、`lb-window-btn-close` |
+| 手机顶部卡片抽屉 | `lb-topdeck`、`lb-topdeck-head`、`lb-topdeck-grip`、`lb-topdeck-close`、`lb-topdeck-body`、`lb-topdeck-backdrop`、`lb-topdeck-dragging`、`lb-topdeck-open` |
 | 页面标题 | `lb-page-title` |
 | 卡片 | `lb-card`、`lb-node-card`、`lb-card-title`、`lb-card-muted` |
 | 按钮 | `lb-btn`、`lb-btn-primary`、`lb-btn-danger`、`lb-btn-ghost`、`lb-btn-mini` |
@@ -105,7 +107,7 @@
 
 ### 4. 用配色编辑器改基础色
 
-设置 → 配色 → 开启「使用自定义配色」：
+自定义主题 → 配色 → 开启「使用自定义配色」：
 
 - 核心 5 色：主色、辅助色、强调色、页面背景、卡片表面
 - 高级 3 色（折叠）：文字色、边框色、错误色
@@ -222,6 +224,148 @@
 
 判断方法：开发者工具里看 `.lb-content` 的计算宽度是否明显小于窗口宽度；如果是，检查有没有只写 `margin: 0 auto` 而漏了 `width: 100%`。
 
+### 桌面顶栏（head 栏）
+
+桌面顶栏只在 Windows 桌面壳渲染，高度与卡片大小由两个令牌控制：
+
+```css
+:root {
+  --topbar-height: 42px;     /* 顶栏高度，同时影响下方内容起始位置 */
+  --topbar-card-size: 30px;  /* 顶栏卡片高度 */
+}
+
+/* 顶栏整体：改底色、去掉毛玻璃、加底边 */
+.lb-topbar {
+  background: var(--surface);
+  backdrop-filter: none;
+  border-bottom: 1px solid var(--outline);
+}
+
+/* 顶栏里的插件卡片 / 今日得分卡 */
+.lb-topbar-card {
+  border-radius: 8px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+
+.lb-topbar-card:hover {
+  border-color: var(--primary);
+}
+
+/* 卡片区可以横向滚动；空白区负责拖窗口，不要把它隐藏 */
+.lb-topbar-cards {
+  gap: 8px;
+}
+```
+
+- `.lb-topbar-card-primary` / `.lb-topbar-card-warning` / `.lb-topbar-card-error` 是卡片语气态，可单独改色。
+- 卡片内部图标、数值、说明分别是 `.lb-topbar-card-icon` / `.lb-topbar-card-value` / `.lb-topbar-card-caption`。
+- 右侧窗口按钮：`.lb-window-controls` 容器，`.lb-window-btn` 单个按钮，`.lb-window-btn-close` 关闭键。
+- 顶栏空白区是 `data-tauri-drag-region` 属性，不是类名，不能直接写 CSS。
+
+### 手机顶部卡片抽屉（head 栏）
+
+Android 没有桌面顶栏：在内容区顶部继续下拉，会跟手拉出顶部卡片抽屉；在抽屉上向上划则跟手收起。抽屉内部复用同一套 `.lb-topbar-card*` 卡片类名。
+
+```css
+/* 抽屉外壳：展开时它把下方页签条与内容一起推下去 */
+.lb-topdeck {
+  background: var(--surface);
+  border-bottom: 1px solid var(--outline-variant);
+}
+
+/* 顶部把手条（仅作间距，手机端已不显示小白条与收起按钮） */
+.lb-topdeck-head {
+  height: 6px;
+}
+
+/* 卡片区：内部卡片默认换行排列，不横向滚动 */
+.lb-topdeck-body .lb-topbar-card {
+  border-radius: 8px;
+}
+```
+
+- 拖动过程中抽屉高度跟随手指，并临时带上 `.lb-topdeck-dragging`（此时关闭过渡）；松手后按位移吸附到展开或收起。
+- 展开时 `<html>` 会带 `.lb-topdeck-open`，可用于给展开态加额外样式，例如：
+
+  ```css
+  html.lb-topdeck-open .lb-content {
+    opacity: 0.6;
+  }
+  ```
+
+- 点击抽屉外的 `.lb-topdeck-backdrop` 遮罩或在抽屉上向上划都会收起。
+- 小白条 `.lb-topdeck-grip` 与「收起」按钮 `.lb-topdeck-close` 在手机端已不再渲染，类名仅作为兼容占位保留。
+- 抽屉展开时层级高于遮罩，卡片可以直接点击，不要给 `.lb-topdeck` 设更低的 `z-index`。
+
+### 切页签 / 沉浸页折叠动画
+
+切页签时新页面会按方向滑入、选中页签胶囊轻弹；沉浸页最小化时用一张替身卡缩进浮标，点浮标反向展开。两套都是纯 CSS 动画，可以直接用变量调参：
+
+```css
+:root {
+  --lb-tab-anim-duration: 160ms;
+  --lb-tab-anim-distance: 16px;
+  --lb-surface-morph-duration: 320ms;
+  --lb-surface-morph-bg: linear-gradient(160deg, #1c2a3a, #0e1116);
+}
+```
+
+想完全替换动画，改对应类的 `animation-name` 并自己写 `@keyframes`：
+
+```css
+.lb-page--from-right {
+  animation-name: my-page-in-right;
+}
+@keyframes my-page-in-right {
+  from {
+    opacity: 0;
+    transform: translate3d(40px, 0, 0) rotate(1.5deg) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+```
+
+不需要动画时直接关闭即可（折叠/恢复的状态收尾会自动跟上，不会卡住）：
+
+```css
+.lb-page,
+.lb-navitem-active,
+.lb-surface-morph,
+.lb-surface-morph-inner {
+  animation: none !important;
+}
+```
+
+- 替身卡的位移/缩放由宿主通过 CSS 变量 `--lb-morph-x/y/sx/sy/radius-x/radius-y` 提供，不建议覆盖这些变量。
+- 动画时长建议保持 160–300ms；改 `animation-duration` 时不需要改 JS，收尾时机按计算后的时长自动同步。
+- 系统开启「减弱动效」时两套动画会自动停用。
+
+### 滚动条
+
+主内容区（`.lb-content`）的滚动条默认只在滚动时淡入，颜色跟随主题；可以通过变量改外观：
+
+```css
+:root {
+  --lb-scrollbar-size: 8px;
+  --lb-scrollbar-thumb: rgba(255, 255, 255, 0.32);
+  --lb-scrollbar-thumb-hover: rgba(255, 255, 255, 0.55);
+  --lb-scrollbar-radius: 4px;
+  --lb-scrollbar-fade-duration: 220ms;
+}
+```
+
+也可以直接重写伪元素，例如让滚动条常显：
+
+```css
+.lb-content::-webkit-scrollbar-thumb {
+  background-color: var(--lb-scrollbar-thumb);
+}
+```
+
 ### 深色模式单独调
 
 ```css
@@ -294,7 +438,7 @@
 | 点「恢复默认」 | 清空自定义样式 |
 | `Ctrl+Alt+Shift+R` | 任意页面强制清空，样式写坏时的逃生通道 |
 
-长度上限 200,000 字符。
+长度上限 500,000 字符。
 
 ---
 
@@ -302,7 +446,7 @@
 
 调好一套 CSS 与配色后，可以存成命名主题，之后像默认配色一样切换。
 
-- **保存**：设置 → 自定义样式 → **保存当前外观为主题**，输入名称；会同时记录当前 CSS 与配色（含「使用自定义配色」开关）
+- **保存**：设置 → 自定义主题 → **保存当前外观为主题**，输入名称；会同时记录当前 CSS 与配色（含「使用自定义配色」开关）
 - **切换**：在「我的主题」列表里点 **应用**，CSS 与配色一起恢复
 - **覆盖更新**：用相同名称再保存一次
 - **重命名 / 删除**：每条主题右侧的操作按钮；删除不会改变当前界面样式
@@ -314,49 +458,74 @@
 限制：
 
 - 最多 30 套主题
-- 主题库所有 CSS 总长度不超过 1,000,000 字符
+- 主题库所有 CSS 总长度不超过 2,000,000 字符
 
 主题 CSS 的优先级高于配色编辑器：如果主题里写了 `--primary`，配色编辑器里的主色也会被主题覆盖。
 
 ---
 
-## 八、主题包导入 / 导出
+## 八、主题文件导入 / 导出
 
-主题包就是把当前自定义样式加一层元信息，打包成可以发给别人的 JSON。
+主题就是一份可直接编辑的 `.css` 文件：顶部注释块记录名称、作者、版本和简介，其余部分就是自定义 CSS。可以用任意编辑器修改、放进版本管理做对比，也能直接发给别人。
+
+### 文件格式
+
+```css
+/*!
+ * LifeBoard 主题
+ * 名称: 暖色护眼
+ * 作者: someone
+ * 版本: 1
+ * 简介: 低饱和暖色，适合夜间
+ */
+
+:root {
+  --primary: #c2703f;
+  --background: #f6f1ea;
+}
+```
+
+- 顶部 `/*! ... */` 是可选的元信息注释块，支持 `名称` / `作者` / `版本` / `简介`（也识别 `name` / `author` / `version` / `description`）
+- 没有元信息注释块也可以导入，主题名称取文件名
+- 注释块之外的内容全部作为自定义 CSS
+- 旧版 `.json` 主题包仍可导入，新导出一律为 `.css`
 
 ### 导出
 
-1. 设置 → 自定义样式 → **导出当前样式**
+1. 设置 → 自定义主题 → 主题文件 → **导出当前样式**
 2. 填写主题名称、作者、简介（可选）
-3. 点 **复制到剪贴板**，把内容发给对方
+3. 点 **导出文件**，生成 `lifeboard-theme-时间.css`，由系统保存或分享面板处理
 
 ### 导入
 
-1. 点 **导入**，粘贴对方发来的 JSON
+1. 点 **导入**，选择对方的 `.css` 主题文件（兼容旧版 `.json`）
 2. 点 **预览并导入**，先在全屏预览里确认效果
 3. 确认后点 **应用**，当前自定义样式会被替换
 
 导入**不会直接覆盖**，必须经过一次预览；点取消不会写入任何设置。应用后如果想反悔，在同一页点 **撤销导入** 即可恢复导入前的样式。
 
-### 格式
+### 组织较大的主题
 
-```json
-{
-  "name": "暖色护眼",
-  "author": "someone",
-  "version": 1,
-  "description": "低饱和暖色，适合夜间",
-  "apiVersion": 1,
-  "css": ":root {\n  --primary: #c2703f;\n  --background: #f6f1ea;\n}"
-}
+主题只用一个 `.css` 文件，不需要拆成多个文件或压缩包。内容多时按界面区域分段，并用注释标注；编辑器里可以折叠、跳转，全文差异也一眼能看清：
+
+```css
+/* ===== 顶栏 ===== */
+.lb-topbar { ... }
+
+/* ===== 卡片 ===== */
+.lb-card { ... }
+
+/* ===== 页签导航 ===== */
+.lb-navitem { ... }
 ```
 
-限制：
+`@import` 被禁用，一个主题文件不能引入另一个 CSS 文件；需要复用规则时，在外部编辑器里合并成一份再导入。
 
-- `apiVersion` 必须为 `1`
-- CSS 不超过 200,000 字符
+### 限制
+
+- 单个主题 CSS 不超过 500,000 字符；主题库合计不超过 2,000,000 字符
 - 不允许 `@import`
-- `url()` 只允许 `data:` 或 `#`，防止主题包让客户端请求外部地址
+- `url()` 只允许 `data:` 或 `#`，防止主题文件让客户端请求外部地址
 
 ---
 

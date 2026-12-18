@@ -242,9 +242,191 @@ function requirementFraction(item) {
   return Math.min(1, item.current / item.required);
 }
 
+// linuxdo/connect-parse.ts
+var CONNECT_URL = "https://connect.linux.do/";
+function decodeEntities(text) {
+  return text.replace(/&nbsp;/gi, " ").replace(/&amp;/gi, "&").replace(/&lt;/gi, "<").replace(/&gt;/gi, ">").replace(/&#39;/gi, "'").replace(/&quot;/gi, '"');
+}
+function classNames(tag) {
+  const match = tag.match(/\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+  const value = match?.[1] ?? match?.[2] ?? "";
+  return value.toLowerCase().split(/\s+/).filter(Boolean);
+}
+function styleOf(tag) {
+  const match = tag.match(/\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+  return decodeEntities(match?.[1] ?? match?.[2] ?? "");
+}
+function cssVar(style, name) {
+  const match = style.match(new RegExp(`${name.replace("-", "\\-")}\\s*:\\s*([0-9.]+)`));
+  if (match === null) return null;
+  const value = Number.parseFloat(match[1] ?? "");
+  return Number.isFinite(value) ? value : null;
+}
+function parseConnectHtml(html) {
+  if (!html || html.indexOf("tl3-") < 0) return null;
+  const metrics = [];
+  let mode = null;
+  let label = "";
+  let collect = null;
+  let buffer = "";
+  let ringValue = null;
+  let barNums = null;
+  let barFill = null;
+  const flush = () => {
+    if (mode === null) return;
+    const value = mode === "ring" ? ringValue : barNums !== null && barNums > 0 ? barNums : barFill;
+    if (label.length > 0 && value !== null) metrics.push({ label, value });
+    label = "";
+    collect = null;
+    buffer = "";
+    ringValue = null;
+    barNums = null;
+    barFill = null;
+  };
+  const tokens = html.match(/<[^>]*>|[^<]+/g) ?? [];
+  for (const token of tokens) {
+    if (!token.startsWith("<")) {
+      if (collect !== null) buffer += token;
+      continue;
+    }
+    if (collect !== null) {
+      const text = decodeEntities(buffer).replace(/\s+/g, " ").trim();
+      if (collect === "label") {
+        label = text;
+      } else if (text.length > 0) {
+        const number = text.replace(/[,，\s]/g, "").match(/-?\d+/);
+        const parsed = number ? Number.parseInt(number[0], 10) : Number.NaN;
+        if (Number.isFinite(parsed)) barNums = parsed;
+      }
+      collect = null;
+      buffer = "";
+    }
+    if (token.startsWith("</")) continue;
+    const classes = classNames(token);
+    if (classes.includes("tl3-ring")) {
+      flush();
+      mode = "ring";
+      continue;
+    }
+    if (classes.includes("tl3-bar-item")) {
+      flush();
+      mode = "bar";
+      continue;
+    }
+    if (mode === "ring") {
+      if (classes.includes("tl3-ring-label")) {
+        collect = "label";
+      } else if (classes.includes("tl3-ring-circle")) {
+        const value = cssVar(styleOf(token), "--val");
+        if (value !== null) ringValue = value;
+      }
+    } else if (mode === "bar") {
+      if (classes.includes("tl3-bar-label")) {
+        collect = "label";
+      } else if (classes.includes("tl3-bar-nums")) {
+        collect = "nums";
+      } else if (classes.includes("tl3-bar-fill")) {
+        const value = cssVar(styleOf(token), "--val");
+        if (value !== null) barFill = value;
+      }
+    }
+  }
+  flush();
+  if (metrics.length === 0) return null;
+  return {
+    daysVisited: matchMetric(metrics, ["\u8BBF\u95EE\u5929\u6570", "days visited", "days_visited"]),
+    topicsViewed: matchMetric(metrics, ["\u6D4F\u89C8\u8BDD\u9898", "\u6D4F\u89C8\u4E3B\u9898", "topics viewed"]),
+    topicsRepliedTo: matchMetric(metrics, ["\u56DE\u590D\u8BDD\u9898", "\u56DE\u590D\u4E3B\u9898", "topics replied"]),
+    postsRead: matchMetric(metrics, ["\u5DF2\u8BFB\u5E16\u5B50", "\u6D4F\u89C8\u5E16\u5B50", "posts read"]),
+    likesGiven: matchMetric(metrics, ["\u70B9\u8D5E", "\u9001\u8D5E", "likes given"], ["\u83B7", "received"]),
+    likesReceived: matchMetric(
+      metrics,
+      ["\u83B7\u8D5E", "likes received"],
+      ["\u5929\u6570", "\u7528\u6237", "\u4EBA\u6570", "days", "users"]
+    ),
+    timePeriod: parseTimePeriod(html)
+  };
+}
+function matchMetric(metrics, keywords, excludes = []) {
+  for (const metric of metrics) {
+    const label = metric.label.toLowerCase();
+    if (excludes.some((word) => label.includes(word.toLowerCase()))) continue;
+    if (keywords.some((word) => label.includes(word.toLowerCase()))) return metric.value;
+  }
+  return null;
+}
+function parseTimePeriod(html) {
+  const match = html.match(
+    /<[^>]*class\s*=\s*(?:"[^"]*card-subtitle[^"]*"|'[^']*card-subtitle[^']*')[^>]*>([^<]*)</i
+  );
+  const text = match ? decodeEntities(match[1] ?? "").trim() : "";
+  const period = text.match(/(\d+)\s*(?:天|days?)/i);
+  if (period !== null) {
+    const value = Number.parseInt(period[1] ?? "", 10);
+    if (Number.isFinite(value) && value > 0) return value;
+  }
+  return 100;
+}
+
+// linuxdo/connect.ts
+function mergeTrustStats(stats, connect) {
+  if (!connect) return stats;
+  const base = stats ?? {
+    postsRead: 0,
+    topicsEntered: 0,
+    timeReadSeconds: 0,
+    daysVisited: 0,
+    postsReadCount: 0,
+    postCount: 0,
+    topicCount: 0,
+    likesReceived: 0,
+    likesGiven: 0
+  };
+  const daysVisited = connect.daysVisited ?? base.daysVisited;
+  const topicsEntered = connect.topicsViewed ?? base.topicsEntered;
+  const postsRead = connect.postsRead ?? base.postsRead;
+  return {
+    ...base,
+    daysVisited,
+    topicsEntered,
+    postsRead,
+    postsReadCount: postsRead,
+    likesGiven: connect.likesGiven ?? base.likesGiven,
+    likesReceived: connect.likesReceived ?? base.likesReceived
+  };
+}
+async function requestConnect() {
+  const options = { timeoutMs: 8e3, retry: false };
+  if (!enabled()) return ctx.http.get(CONNECT_URL, options);
+  if (ctx.http.supportsEch !== true) throw new Error("\u5F53\u524D\u5BBF\u4E3B\u4E0D\u652F\u6301 ECH");
+  const response = await ctx.http.get(CONNECT_URL, { ...options, doh: "ech" });
+  if (response.dnsMode !== "proxy" && response.dnsMode !== "ech") {
+    throw new Error("\u5BBF\u4E3B\u672A\u786E\u8BA4\u89E3\u6790\u65B9\u5F0F");
+  }
+  return response;
+}
+async function loadConnectStats() {
+  try {
+    try {
+      await ctx.auth.ensureSession({ origin: CONNECT_URL });
+    } catch {
+    }
+    const response = await requestConnect();
+    const body = typeof response.body === "string" ? response.body : "";
+    const stats = parseConnectHtml(body);
+    if (!response.ok || stats === null) {
+      ctx.log.w("LinuxDo", `\u8BFB\u53D6\u4FE1\u4EFB\u7B49\u7EA7\u5468\u671F\u7EDF\u8BA1\u5931\u8D25\uFF1AHTTP ${response.status}`);
+      return null;
+    }
+    return stats;
+  } catch (error) {
+    ctx.log.w("LinuxDo", `\u8BFB\u53D6\u4FE1\u4EFB\u7B49\u7EA7\u5468\u671F\u7EDF\u8BA1\u5931\u8D25\uFF1A${messageOf(error)}`);
+    return null;
+  }
+}
+
 // linuxdo/profile.ts
 var WIDGET_ID = "linuxdo-profile";
-var ACTION_PROFILE_LOAD = "profile-load";
 var RECENT_LIMIT = 4;
 var CACHE_KEY = "profile.my-cache";
 function readCache() {
@@ -260,18 +442,25 @@ function readCache() {
   if (me === null) return null;
   const object = payload;
   const stats = object?.stats === null || object?.stats === void 0 ? null : object.stats;
+  const connect = object?.connect && typeof object.connect === "object" ? object.connect : null;
   const topics = Array.isArray(object?.topics) ? object.topics : [];
   const totals = object?.totals === null || object?.totals === void 0 ? null : object.totals;
   return {
     me,
     trustLevel: numberField(object, "trustLevel", -1),
     stats,
+    connect,
     totals,
     topics,
     at: numberField(object, "at", 0)
   };
 }
+var syncGeneration = 0;
+function invalidateInflightSync() {
+  syncGeneration += 1;
+}
 async function loadMe() {
+  const generation = syncGeneration;
   let loggedIn = false;
   try {
     const auth = await ctx.auth.ensureSession({ origin: SITE_URL });
@@ -297,37 +486,48 @@ async function loadMe() {
     ctx.log.w("LinuxDo", `\u672A\u53D6\u5230\u5F53\u524D\u7528\u6237\uFF08loggedIn=${loggedIn}\uFF09\uFF0CCookie \u53EF\u80FD\u5DF2\u5931\u6548`);
     return loggedIn ? "login-required" : "error";
   }
+  if (generation !== syncGeneration) return "error";
   let stats = null;
+  let connect = null;
   let topics = [];
   let totals = null;
   let trustLevel = me.trustLevel;
   const encoded = encodeURIComponent(me.username);
-  try {
-    const payload = await fetchSiteJson(`${SITE_URL}/u/${encoded}/summary.json`);
-    if (payload !== null) {
-      stats = parseReadStats(payload);
-      const fromSummary = parseTrustLevel(payload);
-      if (trustLevel < 0 && fromSummary >= 0) trustLevel = fromSummary;
-    }
-  } catch (error) {
-    ctx.log.w("LinuxDo", `\u8BFB\u53D6\u9605\u8BFB\u7EDF\u8BA1\u5931\u8D25\uFF1A${messageOf(error)}`);
+  const previous = readCache();
+  const sameUser = previous !== null && previous.me.username === me.username;
+  const [summaryRes, aboutRes, readRes, connectRes] = await Promise.allSettled([
+    fetchSiteJson(`${SITE_URL}/u/${encoded}/summary.json`),
+    fetchSiteJson(`${SITE_URL}/about.json`),
+    fetchSiteJson(`${SITE_URL}/read.json`),
+    loadConnectStats()
+  ]);
+  if (summaryRes.status === "fulfilled" && summaryRes.value !== null) {
+    stats = parseReadStats(summaryRes.value);
+    const fromSummary = parseTrustLevel(summaryRes.value);
+    if (trustLevel < 0 && fromSummary >= 0) trustLevel = fromSummary;
+  } else if (summaryRes.status === "rejected") {
+    ctx.log.w("LinuxDo", `\u8BFB\u53D6\u9605\u8BFB\u7EDF\u8BA1\u5931\u8D25\uFF1A${messageOf(summaryRes.reason)}`);
   }
-  try {
-    const payload = await fetchSiteJson(`${SITE_URL}/about.json`);
-    if (payload !== null) totals = parseSiteTotals(payload);
-  } catch (error) {
-    ctx.log.w("LinuxDo", `\u8BFB\u53D6\u7AD9\u70B9\u603B\u91CF\u5931\u8D25\uFF1A${messageOf(error)}`);
+  if (aboutRes.status === "fulfilled" && aboutRes.value !== null) {
+    totals = parseSiteTotals(aboutRes.value);
+  } else if (aboutRes.status === "rejected") {
+    ctx.log.w("LinuxDo", `\u8BFB\u53D6\u7AD9\u70B9\u603B\u91CF\u5931\u8D25\uFF1A${messageOf(aboutRes.reason)}`);
   }
-  try {
-    const payload = await fetchSiteJson(`${SITE_URL}/read.json`);
-    if (payload !== null) topics = parseReadTopics(payload, RECENT_LIMIT);
-  } catch (error) {
-    ctx.log.w("LinuxDo", `\u8BFB\u53D6\u5DF2\u8BFB\u8BDD\u9898\u5931\u8D25\uFF1A${messageOf(error)}`);
+  if (readRes.status === "fulfilled" && readRes.value !== null) {
+    topics = parseReadTopics(readRes.value, RECENT_LIMIT);
+  } else if (readRes.status === "rejected") {
+    ctx.log.w("LinuxDo", `\u8BFB\u53D6\u5DF2\u8BFB\u8BDD\u9898\u5931\u8D25\uFF1A${messageOf(readRes.reason)}`);
+  }
+  if (connectRes.status === "fulfilled") {
+    connect = connectRes.value ?? (sameUser ? previous.connect ?? null : null);
+  } else {
+    connect = sameUser ? previous.connect ?? null : null;
+    ctx.log.w("LinuxDo", `\u8BFB\u53D6\u4FE1\u4EFB\u7B49\u7EA7\u5468\u671F\u7EDF\u8BA1\u5931\u8D25\uFF1A${messageOf(connectRes.reason)}`);
   }
   try {
     ctx.storage.set(
       CACHE_KEY,
-      JSON.stringify({ me, trustLevel, stats, totals, topics, at: Date.now() })
+      JSON.stringify({ me, trustLevel, stats, connect, totals, topics, at: Date.now() })
     );
   } catch (error) {
     ctx.log.w("LinuxDo", `\u6211\u7684\u8D44\u6599\u7F13\u5B58\u5199\u5165\u5931\u8D25\uFF1A${messageOf(error)}`);
@@ -342,11 +542,14 @@ function saveMe(payload) {
   let trustLevel = parseTrustLevel(object);
   if (trustLevel < 0) trustLevel = numberField(object, "trustLevel", -1);
   if (trustLevel > 4) trustLevel = -1;
-  const stats = parseReadStats(object);
-  const totals = parseSiteTotals(payload);
+  const previous = readCache();
+  const sameUser = previous !== null && previous.me.username === me.username;
+  const stats = parseReadStats(object) ?? (sameUser ? previous.stats : null);
+  const connect = (object.connect && typeof object.connect === "object" ? object.connect : null) ?? (sameUser ? previous.connect ?? null : null);
+  const totals = parseSiteTotals(payload) ?? (sameUser ? previous.totals : null);
   const topics = parseReadTopics(object, RECENT_LIMIT);
   const at = numberField(object, "at", 0) || Date.now();
-  const snapshot = { me, trustLevel, stats, totals, topics, at };
+  const snapshot = { me, trustLevel, stats, connect, totals, topics, at };
   try {
     ctx.storage.set(CACHE_KEY, JSON.stringify(snapshot));
   } catch (error) {
@@ -436,26 +639,28 @@ function summaryOf(items) {
 function trustNodes(snapshot) {
   const level = snapshot.trustLevel;
   if (level < 0) {
-    return [{ type: "text", body: "\u4FE1\u4EFB\u7B49\u7EA7\u672A\u77E5\uFF1A\u8FDB\u5165\u6C89\u6D78\u9875\u767B\u5F55\u540E\uFF0C\u56DE\u6765\u70B9\u300C\u540C\u6B65\u6570\u636E\u300D\u5373\u53EF", emphasis: "caption", card: false }];
+    return [{ type: "text", body: "\u4FE1\u4EFB\u7B49\u7EA7\u672A\u77E5\uFF1A\u8FDB\u5165\u6C89\u6D78\u9875\u767B\u5F55\uFF0C\u6D4F\u89C8\u65F6\u4F1A\u81EA\u52A8\u540C\u6B65\u7EDF\u8BA1", emphasis: "caption", card: false }];
   }
   if (level >= 3) {
     return [{ type: "text", body: "Lv3 \u53CA\u4EE5\u4E0A\u7531\u7AD9\u70B9\u7BA1\u7406\u5458\u4F9D\u636E\u793E\u533A\u8D21\u732E\u6388\u4E88\uFF0C\u6CA1\u6709\u56FA\u5B9A\u95E8\u69DB", emphasis: "caption", card: false }];
   }
-  const requirements = trustRequirementsOf(level, snapshot.stats, snapshot.totals);
+  const trustStats = mergeTrustStats(snapshot.stats, snapshot.connect);
+  const requirements = trustRequirementsOf(level, trustStats, snapshot.totals);
   if (requirements.length === 0) {
     return [{ type: "text", body: `\u5347\u7EA7\u81F3 Lv${level + 1} \u7684\u8FDB\u5EA6\u6682\u4E0D\u53EF\u7528`, emphasis: "caption", card: false }];
   }
+  const source = snapshot.connect ? `\u8FD1 ${snapshot.connect.timePeriod} \u5929\u5468\u671F\uFF0C\u95E8\u69DB\u6309\u7AD9\u70B9\u9ED8\u8BA4\u4F30\u7B97` : "\u95E8\u69DB\u6309\u7AD9\u70B9\u9ED8\u8BA4\u4F30\u7B97";
   const nodes = [
     {
       type: "collapsible",
-      title: `\u5347\u7EA7\u81F3 Lv${level + 1}\uFF08\u5F53\u524D Lv${level}\uFF0C\u95E8\u69DB\u6309\u7AD9\u70B9\u9ED8\u8BA4\u4F30\u7B97\uFF09`,
+      title: `\u5347\u7EA7\u81F3 Lv${level + 1}\uFF08\u5F53\u524D Lv${level}\uFF0C${source}\uFF09`,
       summary: summaryOf(requirements),
       collapsed: false,
       children: requirements.map(requirementNode)
     }
   ];
   for (let next = level + 1; next < 3; next += 1) {
-    const items = trustRequirementsOf(next, snapshot.stats, snapshot.totals);
+    const items = trustRequirementsOf(next, trustStats, snapshot.totals);
     if (items.length === 0) continue;
     nodes.push({
       type: "collapsible",
@@ -494,7 +699,6 @@ function actionsOf(username) {
     type: "row",
     spacing: "compact",
     children: [
-      { type: "button", label: "\u540C\u6B65\u6570\u636E", actionId: ACTION_PROFILE_LOAD },
       { type: "button", label: "\u6211\u7684\u4E3B\u9875", launch: "surface", launchRoute: `/u/${username}` }
     ]
   };
@@ -511,8 +715,7 @@ function loginNodes() {
       type: "row",
       spacing: "compact",
       children: [
-        { type: "button", label: "\u53BB\u767B\u5F55", launch: "surface", primary: true, launchRoute: "/" },
-        { type: "button", label: "\u5237\u65B0", actionId: ACTION_PROFILE_LOAD }
+        { type: "button", label: "\u53BB\u767B\u5F55", launch: "surface", primary: true, launchRoute: "/" }
       ]
     }
   ];
@@ -548,15 +751,15 @@ var ACTION_OPEN = "open";
 var ACTION_TAB = "tab";
 var ACTION_REFRESH = "refresh";
 var ACTION_PROFILE_SYNC = "profile-sync";
+var ACTION_SURFACE_LIFECYCLE = "surface-lifecycle";
+var SURFACE_LIFECYCLE_EVENTS = /* @__PURE__ */ new Set(["loaded", "minimized", "closing"]);
 var TAB_KEY = "view.tab";
 var TOPIC_KEY_PREFIX = "cache.topics.";
 var ACTIONS = [
   { id: ACTION_OPEN, name: "\u67E5\u770B\u8BDD\u9898" },
   { id: ACTION_TAB, name: "\u5207\u6362\u5217\u8868" },
   { id: TOGGLE, name: "\u5207\u6362\u5361\u7247\u52A0\u5BC6\u89E3\u6790" },
-  { id: ACTION_REFRESH, name: "\u5237\u65B0" },
-  { id: ACTION_PROFILE_LOAD, name: "\u5237\u65B0\u6211\u7684\u8D44\u6599" },
-  { id: ACTION_PROFILE_SYNC, name: "\u540C\u6B65\u6211\u7684\u8D44\u6599" }
+  { id: ACTION_REFRESH, name: "\u5237\u65B0" }
 ];
 function listUrl(tab) {
   return tab === "top" ? "https://linux.do/top.json?period=weekly" : "https://linux.do/latest.json";
@@ -662,16 +865,15 @@ async function onAction(actionId, value) {
   }
   if (actionId === ACTION_REFRESH) {
     const status = await Promise.all([loadTopics("latest"), loadTopics("top")]);
-    await loadMe();
     return { type: "refreshUi", root: buildRoot(status) };
   }
-  if (actionId === ACTION_PROFILE_LOAD) {
-    const result = await loadMe();
-    if (result === "login-required") {
-      return { type: "showMessage", text: "\u8BF7\u5148\u5728\u6C89\u6D78\u9875\u767B\u5F55\u4E00\u6B21\uFF0C\u56DE\u6765\u5373\u53EF\u770B\u5230\u4F60\u7684\u6570\u636E" };
+  if (actionId === ACTION_SURFACE_LIFECYCLE) {
+    const event = value ?? "";
+    if (SURFACE_LIFECYCLE_EVENTS.has(event)) {
+      if (event === "closing") invalidateInflightSync();
+      await loadMe();
     }
-    if (result === "error") return { type: "showMessage", text: "\u8BFB\u53D6\u8D44\u6599\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u7F51\u7EDC\u540E\u91CD\u8BD5" };
-    return { type: "refreshUi", root: buildRoot() };
+    return { type: "noop" };
   }
   if (actionId === ACTION_PROFILE_SYNC) {
     saveMe(value === void 0 ? null : parseJson(value));

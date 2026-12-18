@@ -401,6 +401,7 @@ fn 沉浸页地址配置随同步并重建索引() {
         "com.demo",
         &["http://192.168.1.8:8080".to_string()],
         true,
+        crate::services::surface_config::BACK_MINIMIZE,
     )
     .unwrap();
     let settings_b = MemorySettings::default();

@@ -10,6 +10,7 @@ import { fetchImageDataUrl } from './media.js'
 import { like as likeAction, bookmark as bookmarkAction, deletePost as deletePostAction } from './actions.js'
 import { state, render } from './store.js'
 import { loadTopic, topBar, stateBlock, moreButton, toast } from './data.js'
+import { noteBookmarkChanged } from './library.js'
 import { bindLinks } from './views-list.js'
 
 /** 列表页返回：地址已经是 #/list 时直接重绘，避免同一 hash 不触发 hashchange */
@@ -124,6 +125,8 @@ async function doBookmark(button) {
     try {
         const result = await bookmarkAction(state.topic.id, state.topic.bookmarked)
         state.topic.bookmarked = result.bookmarked
+        // 收藏列表已加载过：取消收藏的立刻从列表移除，重新收藏的挪到顶部
+        noteBookmarkChanged(state.topic.id, result.bookmarked)
         toast(result.bookmarked ? '已收藏' : '已取消收藏')
     } catch (error) {
         state.topic.bookmarked = before

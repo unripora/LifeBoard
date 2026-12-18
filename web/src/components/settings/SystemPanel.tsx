@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { isTauri } from '@tauri-apps/api/core'
 import { bridge } from '../../bridge'
 import type { NativeStatusDto } from '../../bridge/types'
 import { Card } from '../Card'
@@ -18,6 +19,11 @@ export function SystemPanel({ onBack }: { onBack: () => void }) {
   const [data, setData] = useState<NativeStatusDto | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
+  const isAndroid =
+    !isTauri() &&
+    typeof window !== 'undefined' &&
+    (window as Window & { lifeboardNative?: unknown }).lifeboardNative != null
+  const [headerNotificationEnabled, setHeaderNotificationEnabled] = useState(true)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -43,6 +49,36 @@ export function SystemPanel({ onBack }: { onBack: () => void }) {
     window.addEventListener('focus', onFocus)
     return () => window.removeEventListener('focus', onFocus)
   }, [load])
+
+  useEffect(() => {
+    if (!isAndroid) return
+    let cancelled = false
+    void bridge
+      .call('settings.get', { key: 'android.header_notification.enabled' })
+      .then((value) => {
+        if (!cancelled) setHeaderNotificationEnabled(value !== 'false')
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [isAndroid])
+
+  async function chooseHeaderNotification(enabled: boolean) {
+    const previous = headerNotificationEnabled
+    setError(null)
+    setHeaderNotificationEnabled(enabled)
+    try {
+      await bridge.call('settings.set', {
+        key: 'android.header_notification.enabled',
+        value: enabled ? 'true' : 'false',
+      })
+      await bridge.call('app.statusNotification.set', { enabled })
+    } catch (reason) {
+      setHeaderNotificationEnabled(previous)
+      setError(`保存常驻通知设置失败：${reason instanceof Error ? reason.message : String(reason)}`)
+    }
+  }
 
   const open = async (key: string) => {
     try {
@@ -101,6 +137,37 @@ export function SystemPanel({ onBack }: { onBack: () => void }) {
               )}
             </div>
           ))}
+        </Card>
+      )}
+
+      {isAndroid && (
+        <Card>
+          <div className="lb-settings-block-head">
+            <div className="lb-section-heading">常驻通知</div>
+            <HintTip text="Android 不做顶栏，插件卡片显示在常驻通知里；前台服务同时帮助无障碍采集保持进程。关闭后通知与服务都会停止；系统通知权限被禁用时，常驻卡片不可见。" />
+          </div>
+          <div className="lb-row-wrap lb-mt-2">
+            <button
+              className={
+                headerNotificationEnabled
+                  ? 'lb-btn lb-btn-primary lb-btn-pill'
+                  : 'lb-btn lb-btn-pill'
+              }
+              onClick={() => void chooseHeaderNotification(true)}
+            >
+              开启
+            </button>
+            <button
+              className={
+                !headerNotificationEnabled
+                  ? 'lb-btn lb-btn-primary lb-btn-pill'
+                  : 'lb-btn lb-btn-pill'
+              }
+              onClick={() => void chooseHeaderNotification(false)}
+            >
+              关闭
+            </button>
+          </div>
         </Card>
       )}
 

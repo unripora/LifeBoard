@@ -14,7 +14,8 @@
  *
  * 同步失败一律静默：这是后台补缓存，失败不能打扰浏览。
  */
-import { fetchJson } from './api.js'
+import { fetchJson, request, errorOf } from './api.js'
+import { CONNECT_URL, parseConnectHtml } from '../connect-parse.ts'
 
 /** 两次同步的最小间隔：每分钟最多一次，足够卡片「统计时间」保持新鲜 */
 const SYNC_INTERVAL_MS = 60 * 1000
@@ -33,7 +34,21 @@ function call(method, params) {
     return window.lifeboard.call(method, params)
 }
 
-/** 依次取当前用户、阅读统计、站点总量、已读话题；单条失败不影响其它条 */
+/**
+ * 取 connect.linux.do 的信任等级周期统计。
+ *
+ * 该页由 Cloudflare 守护，走宿主 `http.fetch` 与网页共用同一份过盾会话；
+ * 返回的是 HTML，解析规则与插件侧共用 [parseConnectHtml]。失败返回 null，
+ * 由插件侧保留上一次的周期统计或退回 summary 估算。
+ */
+async function fetchConnectStats() {
+    const res = await request(CONNECT_URL, { accept: 'text/html', timeoutMs: 20000 })
+    const failure = errorOf(res)
+    if (failure) return null
+    return parseConnectHtml(String(res.body || ''))
+}
+
+/** 依次取当前用户、阅读统计、站点总量、已读话题与周期统计；单条失败不影响其它条 */
 async function collect(username) {
     const name = encodeURIComponent(username || '')
     const results = await Promise.allSettled([
@@ -41,11 +56,12 @@ async function collect(username) {
         fetchJson('/u/' + name + '/summary.json'),
         fetchJson('/about.json'),
         fetchJson('/read.json'),
+        fetchConnectStats(),
     ])
     const pick = (index) => (results[index].status === 'fulfilled' ? results[index].value : null)
     const me = pick(0)
     if (!me || !me.current_user || !me.current_user.username) return null
-    return { me: me.current_user, summary: pick(1), about: pick(2), read: pick(3) }
+    return { me: me.current_user, summary: pick(1), about: pick(2), read: pick(3), connect: pick(4) }
 }
 
 /**
@@ -71,8 +87,10 @@ export async function syncProfile(username, force) {
             me: data.me,
             // 信任等级只在 summary.json 顶层的 user 段
             user: summary.user || null,
-            summary: summary.summary || null,
+            // 站点新版把统计放在顶层 user_summary，旧版才是 summary
+            summary: summary.user_summary || summary.summary || null,
             about: data.about || null,
+            connect: data.connect || null,
             topics: topics.slice(0, RECENT_LIMIT).map((topic) => ({
                 topic_id: Number(topic.topic_id || topic.id || 0),
                 title: String(topic.title || ''),

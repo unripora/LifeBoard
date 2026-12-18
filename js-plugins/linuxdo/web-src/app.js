@@ -6,12 +6,13 @@
  *   域名白名单由 manifest.httpAllowlist 在宿主侧校验；
  * - 沙箱里没有可用的持久化，状态只放在内存，页面重载即回到第一页；
  * - 路由用 location.hash（#/list、#/t/<id>、#/t/<id>/<楼层>、#/u/<用户名>、#/n），
- *   刷新后能回到同一页。
+ *   刷新后能回到同一页；收藏/历史是列表页的页签（state.tab = bookmarks | history）。
  *
  * 模块划分：
  * - store.js          共享 state + render 注入点（打破循环依赖）
  * - data.js           取数、数据整形、顶栏与通用占位块
- * - views-list.js     话题列表 + 话题卡片（用户页复用）
+ * - library.js        收藏 / 浏览历史取数、分页、本地首屏缓存
+ * - views-list.js     话题列表 + 收藏/历史页签 + 话题卡片（用户页复用）
  * - views-topic.js    话题详情、点赞/收藏/删除
  * - views-user.js     用户主页
  * - views-notify.js   通知列表
@@ -23,6 +24,7 @@ import { current as authCurrent, subscribe as authSubscribe, refresh as authRefr
 import { preload as preloadNotify, subscribe as notifySubscribe } from './notify.js'
 import { resetReading } from './reading.js'
 import { clearAllDrafts } from './draft.js'
+import { clearLibraryCache, loadLibrary, resetLibraryState } from './library.js'
 import { state, setRenderer, render } from './store.js'
 import { loadList, loadTopic, loadUser, loadNotifications } from './data.js'
 import { renderListView } from './views-list.js'
@@ -95,7 +97,11 @@ function syncRoute(previous, next) {
         loadNotifications(true).catch(() => {})
         return
     }
-    // 回到列表：已有内容就不重拉，避免返回时白屏闪一下
+    // 回到列表：已有内容就不重拉，避免返回时白屏闪一下；收藏/历史页签按当前页签各自取数
+    if (state.tab === 'bookmarks' || state.tab === 'history') {
+        loadLibrary(state.tab, { reset: true })
+        return
+    }
     if (!state.list.items.length) loadList({ reset: true })
 }
 
@@ -123,6 +129,9 @@ function checkAccountSwitch() {
     if (!first) {
         resetReading()
         clearAllDrafts()
+        // 收藏/历史按账号取数：换号时清掉本地缓存与内存列表，避免串号
+        clearLibraryCache()
+        resetLibraryState()
     }
 }
 
@@ -149,6 +158,10 @@ function init() {
             // 登录成功瞬间立刻写一次缓存：卡片不必等用户翻页就能读到数据
             noteUsername(snapshot.username)
             syncProfile(snapshot.username, true).catch(() => {})
+            // 登录态晚于页签点击确认：当前就在收藏/历史页签时补拉一次
+            if (state.route.name === 'list' && (state.tab === 'bookmarks' || state.tab === 'history')) {
+                loadLibrary(state.tab, { reset: true })
+            }
         }
     })
     // 通知是异步拉回来的：未读数变化要重绘一次顶栏徽标
@@ -157,6 +170,15 @@ function init() {
     syncRoute({ name: '' }, state.route)
     renderRoute()
     preloadNotify().catch(() => {})
+    // 折叠/退出时强制同步一次，卡片数据跟随用户浏览行为
+    const syncOnHide = () => {
+        const name = authCurrent().username
+        if (name) syncProfile(name, true).catch(() => {})
+    }
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden) syncOnHide()
+    })
+    window.addEventListener('pagehide', syncOnHide)
 }
 
 init()

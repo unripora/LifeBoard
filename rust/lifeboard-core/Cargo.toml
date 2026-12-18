@@ -59,3 +59,11 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Threading",
     "Win32_System_Diagnostics_ToolHelp",
 ] }
+
+# release 产物裁体积：交叉编译出的 .so 不再带调试符号与符号表，
+# 并开启 LTO / 单 codegen-unit，把 liblifeboard_core.so 从 40MB 压回可接受范围。
+[profile.release]
+strip = "symbols"
+lto = true
+codegen-units = 1
+opt-level = "s"

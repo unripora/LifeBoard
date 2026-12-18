@@ -9,8 +9,9 @@ import com.lifeboard.plugin.api.ListNode
 import com.lifeboard.plugin.api.PluginNode
 import com.lifeboard.plugin.api.PluginWidget
 import com.lifeboard.plugin.api.RowNode
-import com.lifeboard.plugin.api.SheetNode
 import com.lifeboard.plugin.api.SessionConfig
+import com.lifeboard.plugin.api.SheetNode
+import com.lifeboard.plugin.api.TabsNode
 import com.lifeboard.shared.platform.PluginInvoker
 import com.lifeboard.shared.platform.PluginInstance
 import com.lifeboard.shared.platform.PluginWidgetEntry
@@ -167,6 +168,7 @@ class SharedPluginWidgetsBackend(
                 is RowNode -> node.children
                 is CollapsibleNode -> node.children
                 is SheetNode -> node.children
+                is TabsNode -> node.children
                 is ListNode -> (node.items as? Bound.Static)?.value?.flatten().orEmpty()
                 else -> emptyList()
             }
@@ -190,6 +192,7 @@ private fun findWidget(root: PluginNode, widgetId: String): PluginNode? {
         is RowNode -> root.children
         is CollapsibleNode -> root.children
         is SheetNode -> root.children
+        is TabsNode -> root.children
         is ListNode -> (root.items as? Bound.Static)?.value?.flatten().orEmpty()
         else -> emptyList()
     }

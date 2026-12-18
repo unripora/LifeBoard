@@ -113,3 +113,10 @@
 - 不要用 `cargo tauri build` / `npm run tauri build` 生成 MSI 再安装验收
 - 启动脚本会自动结束旧的 `lifeboard-shell.exe`；测试结束仍应确认没有遗留进程
 
+## Android 分发：v7 / v8 分开打包
+
+- **arm64-v8a（v8）和 armeabi-v7a（v7）之后分开打包**，不再合成一个含两套 `.so` 的 fat APK
+- 产出的 APK **上传到 GitHub Release** 分发
+- **测试一般只用 v8**（arm64-v8a）
+
+

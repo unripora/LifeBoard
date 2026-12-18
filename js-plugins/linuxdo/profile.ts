@@ -24,6 +24,8 @@
 
 import { cardGet } from './network.js';
 import type { FeedItem, UiNode } from '../types/plugin-contract.js';
+import type { ConnectStats } from './connect.js';
+import { loadConnectStats, mergeTrustStats } from './connect.js';
 import type { CurrentUser, ReadStats, ReadTopic, SiteTotals, TrustRequirement } from './forum.js';
 import {
     SITE_URL,
@@ -42,9 +44,6 @@ import {
 /** 卡片在页签里的稳定标识；改名会让用户已添加的卡片失效 */
 export const WIDGET_ID = 'linuxdo-profile';
 
-/** 重新读取「我的」数据；与 manifest.actions 保持一致 */
-export const ACTION_PROFILE_LOAD = 'profile-load';
-
 /** 最近读过的话题条数：再多就要在卡片里滚动，4 条足够看出活跃度 */
 const RECENT_LIMIT = 4;
 
@@ -56,6 +55,8 @@ interface MySnapshot {
     /** 当前信任等级；-1 表示站点没告诉我们（`current_user` 不返回该字段） */
     trustLevel: number;
     stats: ReadStats | null;
+    /** connect.linux.do 的信任等级周期统计；取不到为 null，进度退回 summary 估算 */
+    connect?: ConnectStats | null;
     /** 站点话题/帖子总量，用于把百分比门槛换算成数字；取不到为 null */
     totals: SiteTotals | null;
     topics: ReadTopic[];
@@ -78,17 +79,22 @@ function readCache(): MySnapshot | null {
     const object = payload as {
         trustLevel?: unknown;
         stats?: unknown;
+        connect?: unknown;
         totals?: unknown;
         topics?: unknown;
         at?: unknown;
     } | null;
     const stats = object?.stats === null || object?.stats === undefined ? null : (object.stats as ReadStats);
+    const connect = object?.connect && typeof object.connect === 'object'
+        ? (object.connect as ConnectStats)
+        : null;
     const topics = Array.isArray(object?.topics) ? (object.topics as ReadTopic[]) : [];
     const totals = object?.totals === null || object?.totals === undefined ? null : (object.totals as SiteTotals);
     return {
         me,
         trustLevel: numberField(object, 'trustLevel', -1),
         stats,
+        connect,
         totals,
         topics,
         at: numberField(object, 'at', 0),
@@ -110,7 +116,15 @@ function readCache(): MySnapshot | null {
  * 取数统一封装成 [fetchSiteJson]：优先走沉浸页；该能力不可用（老宿主或页面打不开）
  * 时回退到 `ctx.http`，两条路都失败才算整体失败。
  */
+/** 同步代际：退出前同步开始时递增，让之前未完成的同步在下一阶段前主动收手 */
+let syncGeneration = 0;
+
+export function invalidateInflightSync(): void {
+    syncGeneration += 1;
+}
+
 export async function loadMe(): Promise<'ok' | 'login-required' | 'error'> {
+    const generation = syncGeneration;
     let loggedIn = false;
     try {
         const auth = await ctx.auth.ensureSession({ origin: SITE_URL });
@@ -139,41 +153,54 @@ export async function loadMe(): Promise<'ok' | 'login-required' | 'error'> {
         ctx.log.w('LinuxDo', `未取到当前用户（loggedIn=${loggedIn}），Cookie 可能已失效`);
         return loggedIn ? 'login-required' : 'error';
     }
+    // 容器已进入退出前同步：这次旧同步不再继续发后续请求，避免页面关闭后误开临时页
+    if (generation !== syncGeneration) return 'error';
 
     let stats: ReadStats | null = null;
+    let connect: ConnectStats | null = null;
     let topics: ReadTopic[] = [];
     let totals: SiteTotals | null = null;
     // 主来源：`/session/current.json` 的 current_user.trust_level（多数站点都有）；
     // summary 只是回退，不能反过来覆盖已知值
     let trustLevel = me.trustLevel;
     const encoded = encodeURIComponent(me.username);
-    try {
-        const payload = await fetchSiteJson(`${SITE_URL}/u/${encoded}/summary.json`);
-        if (payload !== null) {
-            stats = parseReadStats(payload);
-            const fromSummary = parseTrustLevel(payload);
-            if (trustLevel < 0 && fromSummary >= 0) trustLevel = fromSummary;
-        }
-    } catch (error) {
-        ctx.log.w('LinuxDo', `读取阅读统计失败：${messageOf(error)}`);
+    const previous = readCache();
+    const sameUser = previous !== null && previous.me.username === me.username;
+    // 四个接口互不依赖，并行取以缩短退出前同步等待时间
+    const [summaryRes, aboutRes, readRes, connectRes] = await Promise.allSettled([
+        fetchSiteJson(`${SITE_URL}/u/${encoded}/summary.json`),
+        fetchSiteJson(`${SITE_URL}/about.json`),
+        fetchSiteJson(`${SITE_URL}/read.json`),
+        loadConnectStats(),
+    ]);
+    if (summaryRes.status === 'fulfilled' && summaryRes.value !== null) {
+        stats = parseReadStats(summaryRes.value);
+        const fromSummary = parseTrustLevel(summaryRes.value);
+        if (trustLevel < 0 && fromSummary >= 0) trustLevel = fromSummary;
+    } else if (summaryRes.status === 'rejected') {
+        ctx.log.w('LinuxDo', `读取阅读统计失败：${messageOf(summaryRes.reason)}`);
     }
-    try {
-        const payload = await fetchSiteJson(`${SITE_URL}/about.json`);
-        if (payload !== null) totals = parseSiteTotals(payload);
-    } catch (error) {
-        ctx.log.w('LinuxDo', `读取站点总量失败：${messageOf(error)}`);
+    if (aboutRes.status === 'fulfilled' && aboutRes.value !== null) {
+        totals = parseSiteTotals(aboutRes.value);
+    } else if (aboutRes.status === 'rejected') {
+        ctx.log.w('LinuxDo', `读取站点总量失败：${messageOf(aboutRes.reason)}`);
     }
-    try {
-        const payload = await fetchSiteJson(`${SITE_URL}/read.json`);
-        if (payload !== null) topics = parseReadTopics(payload, RECENT_LIMIT);
-    } catch (error) {
-        ctx.log.w('LinuxDo', `读取已读话题失败：${messageOf(error)}`);
+    if (readRes.status === 'fulfilled' && readRes.value !== null) {
+        topics = parseReadTopics(readRes.value, RECENT_LIMIT);
+    } else if (readRes.status === 'rejected') {
+        ctx.log.w('LinuxDo', `读取已读话题失败：${messageOf(readRes.reason)}`);
+    }
+    if (connectRes.status === 'fulfilled') {
+        connect = connectRes.value ?? (sameUser ? previous.connect ?? null : null);
+    } else {
+        connect = sameUser ? previous.connect ?? null : null;
+        ctx.log.w('LinuxDo', `读取信任等级周期统计失败：${messageOf(connectRes.reason)}`);
     }
 
     try {
         ctx.storage.set(
             CACHE_KEY,
-            JSON.stringify({ me, trustLevel, stats, totals, topics, at: Date.now() } satisfies MySnapshot),
+            JSON.stringify({ me, trustLevel, stats, connect, totals, topics, at: Date.now() } satisfies MySnapshot),
         );
     } catch (error) {
         ctx.log.w('LinuxDo', `我的资料缓存写入失败：${messageOf(error)}`);
@@ -205,11 +232,16 @@ export function saveMe(payload: unknown): boolean {
     let trustLevel = parseTrustLevel(object);
     if (trustLevel < 0) trustLevel = numberField(object, 'trustLevel', -1);
     if (trustLevel > 4) trustLevel = -1;
-    const stats = parseReadStats(object);
-    const totals = parseSiteTotals(payload);
+    const previous = readCache();
+    const sameUser = previous !== null && previous.me.username === me.username;
+    const stats = parseReadStats(object) ?? (sameUser ? previous.stats : null);
+    const connect = (object.connect && typeof object.connect === 'object'
+        ? object.connect as ConnectStats
+        : null) ?? (sameUser ? previous.connect ?? null : null);
+    const totals = parseSiteTotals(payload) ?? (sameUser ? previous.totals : null);
     const topics = parseReadTopics(object, RECENT_LIMIT);
     const at = numberField(object, 'at', 0) || Date.now();
-    const snapshot: MySnapshot = { me, trustLevel, stats, totals, topics, at };
+    const snapshot: MySnapshot = { me, trustLevel, stats, connect, totals, topics, at };
     try {
         ctx.storage.set(CACHE_KEY, JSON.stringify(snapshot));
     } catch (error) {
@@ -330,19 +362,23 @@ function summaryOf(items: TrustRequirement[]): string {
 function trustNodes(snapshot: MySnapshot): UiNode[] {
     const level = snapshot.trustLevel;
     if (level < 0) {
-        return [{ type: 'text', body: '信任等级未知：进入沉浸页登录后，回来点「同步数据」即可', emphasis: 'caption', card: false }];
+        return [{ type: 'text', body: '信任等级未知：进入沉浸页登录，浏览时会自动同步统计', emphasis: 'caption', card: false }];
     }
     if (level >= 3) {
         return [{ type: 'text', body: 'Lv3 及以上由站点管理员依据社区贡献授予，没有固定门槛', emphasis: 'caption', card: false }];
     }
-    const requirements = trustRequirementsOf(level, snapshot.stats, snapshot.totals);
+    const trustStats = mergeTrustStats(snapshot.stats, snapshot.connect);
+    const requirements = trustRequirementsOf(level, trustStats, snapshot.totals);
     if (requirements.length === 0) {
         return [{ type: 'text', body: `升级至 Lv${level + 1} 的进度暂不可用`, emphasis: 'caption', card: false }];
     }
+    const source = snapshot.connect
+        ? `近 ${snapshot.connect.timePeriod} 天周期，门槛按站点默认估算`
+        : '门槛按站点默认估算';
     const nodes: UiNode[] = [
         {
             type: 'collapsible',
-            title: `升级至 Lv${level + 1}（当前 Lv${level}，门槛按站点默认估算）`,
+            title: `升级至 Lv${level + 1}（当前 Lv${level}，${source}）`,
             summary: summaryOf(requirements),
             collapsed: false,
             children: requirements.map(requirementNode),
@@ -350,7 +386,7 @@ function trustNodes(snapshot: MySnapshot): UiNode[] {
     ];
     // 顺带把后续等级的固定门槛也列出来，用户能看到「接下来还要做什么」
     for (let next = level + 1; next < 3; next += 1) {
-        const items = trustRequirementsOf(next, snapshot.stats, snapshot.totals);
+        const items = trustRequirementsOf(next, trustStats, snapshot.totals);
         if (items.length === 0) continue;
         nodes.push({
             type: 'collapsible',
@@ -389,19 +425,18 @@ function recentOf(topics: ReadTopic[]): UiNode {
     return { type: 'feed', feedItems: items, emptyHint: '还没有已读记录，去沉浸页逛逛' };
 }
 
-/** 刷新：从沉浸页重新取一次，把「统计时间」刷新到最新 */
+/** 已登录：只保留进入个人主页；资料统计由沉浸页加载、刷新、最小化/退出时自动同步 */
 function actionsOf(username: string): UiNode {
     return {
         type: 'row',
         spacing: 'compact',
         children: [
-            { type: 'button', label: '同步数据', actionId: ACTION_PROFILE_LOAD },
             { type: 'button', label: '我的主页', launch: 'surface', launchRoute: `/u/${username}` },
         ],
     };
 }
 
-/** 未登录引导：先开沉浸页登录，登录时页面会把数据写进缓存，回来自动可见 */
+/** 未登录引导：先开沉浸页登录，登录后浏览时自动把统计写进缓存，回来自动可见 */
 function loginNodes(): UiNode[] {
     return [
         {
@@ -415,7 +450,6 @@ function loginNodes(): UiNode[] {
             spacing: 'compact',
             children: [
                 { type: 'button', label: '去登录', launch: 'surface', primary: true, launchRoute: '/' },
-                { type: 'button', label: '刷新', actionId: ACTION_PROFILE_LOAD },
             ],
         },
     ];

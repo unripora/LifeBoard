@@ -120,12 +120,11 @@ export const usePluginWeb = create<PluginWebStore>((set, get) => ({
     const gen = genOf(pluginId)
     const isCurrent = () =>
       gen === genOf(pluginId) && surfaceRequests.get(key) === request
-    // 先清掉上一次展示结果，避免恢复时先闪一下旧地址。
-    set((state) => {
-      const pages = { ...state.pages }
-      delete pages[key]
-      return { pages, errors: { ...state.errors, [key]: null } }
-    })
+    // 保留上一次解析结果直到新结果返回：进入/从折叠恢复时不会闪出占位页；
+    // 同一缓存键仍只有最后一次请求能写回。
+    set((state) => ({
+      errors: { ...state.errors, [key]: null },
+    }))
     const task = (async () => {
       try {
         const page = await bridge.call('plugin.web.page', {

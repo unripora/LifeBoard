@@ -258,18 +258,16 @@ export const usePanels = create<PanelsStore>((set, get) => ({
 /**
  * 页签对应的 hash 路由。
  *
- * 已接入独立页面的内置页签直达各自路由；其余（指标 / 提醒 / 通知源 /
- * 自检，以及用户自建页签）统一进面板容器，由 `#/panel/:tabId` 决定画哪个页签。
+ * 已接入独立页面的内置页签直达各自路由；其余（以及用户自建页签）
+ * 统一进面板容器，由 `#/panel/:tabId` 决定画哪个页签。
  */
 export function tabPath(tab: PanelTabDto): string {
   if (tab.route === 'plugin') return '/plugins'
   if (tab.route === 'settings') return '/settings'
   if (tab.route === 'rules') return '/rules'
+  if (tab.route === 'tasks') return '/tasks'
   if (tab.route === 'trend') return '/trend'
-  if (tab.route === 'metrics') return '/metrics'
-  if (tab.route === 'remind') return '/remind'
-  if (tab.route === 'notice') return '/notice'
-  if (tab.route === 'debug') return '/debug'
+  if (tab.route === 'devtools') return '/devtools'
   return `/panel/${tab.tabId}`
 }
 

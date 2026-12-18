@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Card, PageTitle } from '../components/Card'
-import { bridge } from '../bridge'
-import { useCapability, useCapabilities, type CapabilityState } from '../bridge/capabilities'
-import type { NoticeDebugPageDto, NoticeMatchResultDto, NoticeRawDto } from '../bridge/types'
-import { useRules } from '../store/rules'
+import { bridge } from '../../bridge'
+import { useCapability, useCapabilities, type CapabilityState } from '../../bridge/capabilities'
+import type { NoticeDebugPageDto, NoticeMatchResultDto, NoticeRawDto } from '../../bridge/types'
+import { useRules } from '../../store/rules'
 
 /** 时间格式化：与 Compose 调试页一致，精确到秒 */
 function formatTime(epochMillis: number): string {
@@ -32,12 +31,12 @@ function channelLabel(state: CapabilityState): { text: string; granted: boolean;
 }
 
 /**
- * 通知源调试页（1.2）。
+ * 通知源调试面板（原「通知源」页签）。
  *
  * 对照 Android 原 `NoticeDebugScreen`：采集通道授权 → 原始流水 → 匹配测试。
  * 规则 CRUD 仍在规则页，避免同一个「规则」有两个编辑入口。
  */
-export function NoticePage() {
+export function NoticePanel() {
   const noticeState = useCapability('notice.listen')
   const accessibilityState = useCapability('automation.accessibility')
   const refreshCapabilities = useCapabilities((s) => s.load)
@@ -130,19 +129,16 @@ export function NoticePage() {
   const accessibility = channelLabel(accessibilityState)
 
   return (
-    <div>
-      <PageTitle>通知源</PageTitle>
-      <div className="lb-card-muted lb-mb-3">
+    <>
+      <div className="lb-card-muted">
         抓到的内容都会照实记在流水里（含未命中的）。规则调不准时，把原文粘贴到匹配测试逐条试。
       </div>
 
-      {loadError && <div className="lb-form-error lb-mb-3">{loadError}</div>}
-      {notice && (
-        <div className="lb-card-muted lb-mb-3">{notice}</div>
-      )}
+      {loadError && <div className="lb-form-error">{loadError}</div>}
+      {notice && <div className="lb-card-muted">{notice}</div>}
 
-      <Card>
-        <div className="lb-section-heading-lg">采集通道</div>
+      <section className="lb-fold-section">
+        <div className="lb-section-heading">采集通道</div>
         <ChannelRow
           title="通知使用权"
           hint="抓应用推送到通知栏的内容"
@@ -160,9 +156,9 @@ export function NoticePage() {
             重新检测
           </button>
         </div>
-      </Card>
+      </section>
 
-      <Card>
+      <section className="lb-fold-section">
         <div className="lb-row lb-mb-2">
           <div className="lb-grow lb-text-strong">原始流水</div>
           <span className="lb-card-muted">最近 {data?.raws.length ?? 0} 条</span>
@@ -185,10 +181,10 @@ export function NoticePage() {
             清空流水
           </button>
         </div>
-      </Card>
+      </section>
 
-      <Card>
-        <div className="lb-section-heading-lg">匹配测试</div>
+      <section className="lb-fold-section">
+        <div className="lb-section-heading">匹配测试</div>
         <div className="lb-card-muted lb-mb-2">
           把流水里的原文粘贴到下面，验证规则会不会命中。不写库。
         </div>
@@ -242,8 +238,8 @@ export function NoticePage() {
             )}
           </>
         )}
-      </Card>
-    </div>
+      </section>
+    </>
   )
 }
 

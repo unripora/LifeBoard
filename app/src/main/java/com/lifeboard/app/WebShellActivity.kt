@@ -14,6 +14,7 @@ import android.os.Bundle
 import android.os.Debug
 import android.os.Process
 import android.os.SystemClock
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
@@ -116,17 +117,39 @@ class WebShellActivity : ComponentActivity() {
     private var webView: WebView? = null
     private var bridge: ApplicationBridge? = null
 
+    /** 沉浸页覆盖层挂载的容器（与主 WebView 同窗口叠放） */
+    private var surfaceContainer: FrameLayout? = null
+
+    /** 沉浸页注册表的宿主桥：负责挂载覆盖层、焦点切换与事件上抛 */
+    private val surfaceHost = object : com.lifeboard.app.web.SurfaceWebRegistry.Host {
+        override val activity: Activity get() = this@WebShellActivity
+
+        override fun attachSurface(view: View) {
+            val container = surfaceContainer ?: return
+            container.addView(
+                view,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                ),
+            )
+        }
+
+        override fun setSurfaceVisible(visible: Boolean) {
+            val main = webView ?: return
+            if (visible) main.clearFocus() else main.requestFocus()
+        }
+
+        override fun emitSurfaceEvent(event: String, payload: JsonObject) {
+            bridge?.eventBus?.emit(event, payload)
+        }
+    }
+
     /** 沉浸页皮肤的原生注入器（M4）；随 WebView 实例生灭 */
     private var skinInjector: AndroidSkinInjector? = null
 
     /** 皮肤资源读取：与 Rust 核心共用同一个网页后端（同一份 filesDir 与插件扫描） */
     private var skinBackend: SharedPluginWebBackend? = null
-
-    /** 站点容器关闭事件的解绑函数；随 Activity 销毁解绑 */
-    private var siteSurfaceClosedOff: (() -> Unit)? = null
-
-    /** 站点容器最小化事件的解绑函数 */
-    private var siteSurfaceMinimizedOff: (() -> Unit)? = null
 
     /**
      * 插件网页（`http://lbplugin.localhost`）的静态资源读取。
@@ -551,20 +574,6 @@ class WebShellActivity : ComponentActivity() {
                 controller.handle(method, params, callback)
             }
         }
-        // 独立站点容器（阶段 2）：容器销毁时把 closed 事件推给 Web 覆盖层
-        siteSurfaceClosedOff = com.lifeboard.app.web.SiteSurfaceActivity.addClosedListener { pluginId ->
-            bridge?.eventBus?.emit(
-                "surface.container.closed",
-                buildJsonObject { put("pluginId", pluginId) },
-            )
-        }
-        // 最小化：容器退出但保留浮标，与彻底关闭区分开
-        siteSurfaceMinimizedOff = com.lifeboard.app.web.SiteSurfaceActivity.addMinimizedListener { pluginId ->
-            bridge?.eventBus?.emit(
-                "surface.container.minimized",
-                buildJsonObject { put("pluginId", pluginId) },
-            )
-        }
         // 绑定 socket 不要在 UI 线程；恢复失败只影响插件直连端口，不影响界面。
         // 与 onDestroy 的停止共用同一条串行线程：Activity 重建时旧实例先停、新实例再绑，
         // 不会因为端口还没释放而恢复失败
@@ -580,8 +589,8 @@ class WebShellActivity : ComponentActivity() {
                         "window.__lifeboardEmit && window.__lifeboardEmit($name,$payload)",
                         null,
                     )
-                    // 独立容器里的包内页也要收到同一份宿主事件（阶段 3.4）
-                    com.lifeboard.app.web.PluginPageRuntime.eventSink?.invoke(event.event, event.payload)
+                    // 内嵌沉浸页里的包内页也要收到同一份宿主事件
+                    com.lifeboard.app.web.SurfaceWebRegistry.deliverHostEvent(event.event, event.payload)
                 }
             }
         }
@@ -660,6 +669,8 @@ class WebShellActivity : ComponentActivity() {
             insets
         }
         setContentView(container)
+        surfaceContainer = container
+        com.lifeboard.app.web.SurfaceWebRegistry.bindHost(surfaceHost)
 
         // 常驻状态通知：Android 不做顶栏，插件卡片在通知里展示；
         // 前台服务同时配合无障碍采集维持进程。必须在 Activity 前台启动，
@@ -671,6 +682,7 @@ class WebShellActivity : ComponentActivity() {
             this,
             object : OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() {
+                    if (com.lifeboard.app.web.SurfaceWebRegistry.handleBackIfVisible()) return
                     val view = webView
                     if (view != null && view.canGoBack()) {
                         view.goBack()
@@ -841,6 +853,7 @@ class WebShellActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        com.lifeboard.app.web.SurfaceWebRegistry.onHostPause()
         // 解绑选择器：核心是进程级单例，不能长期持有已不可见的 Activity
         RustCoreRuntime.bindFilePicker(null)
         // 这里**不**暂停 WebView：启动另一个 Activity 时 onPause 先于对方 onStart，
@@ -854,9 +867,11 @@ class WebShellActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         webView?.resumeTimers()
+        com.lifeboard.app.web.SurfaceWebRegistry.onHostStart()
     }
 
     override fun onStop() {
+        com.lifeboard.app.web.SurfaceWebRegistry.onHostStop()
         // onPause 不暂停 JS 定时器：界面退到后台/灭屏后，页面里的轮询、
         // 插件网页动画仍在跑。前台服务让进程不被系统冻结，这份开销会一直持续，
         // 所以完全不可见时显式暂停定时器，回到前台再恢复。
@@ -888,6 +903,7 @@ class WebShellActivity : ComponentActivity() {
         // 避免扫码页异常退出后扫码入口永久不可用
         if (pendingScanCallback == null && pendingScanError == null) scanActive = false
         webView?.onResume()
+        com.lifeboard.app.web.SurfaceWebRegistry.onHostResume()
         // 从系统设置授权回来时重算并覆盖注入值（D10：返回后刷新快照）
         refreshCapabilities()
     }
@@ -921,11 +937,9 @@ class WebShellActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        // 容器事件监听随界面解绑，避免向已销毁的 WebView 推事件
-        siteSurfaceClosedOff?.invoke()
-        siteSurfaceClosedOff = null
-        siteSurfaceMinimizedOff?.invoke()
-        siteSurfaceMinimizedOff = null
+        // 内嵌沉浸页随宿主界面一起收口
+        com.lifeboard.app.web.SurfaceWebRegistry.unbindHost(surfaceHost)
+        surfaceContainer = null
         // 扫码依赖本 Activity 的 launcher，界面销毁后必须解绑，
         // 否则插件在后台调 ctx.barcode.scan 会命中一个已失效的 launcher
         BarcodeScannerRegistry.bind(null)
@@ -1160,10 +1174,9 @@ class WebShellActivity : ComponentActivity() {
                     deliver(id, "{\"ok\":true,\"result\":$response}", expectedToken)
                     return@launch
                 }
-                // 独立站点容器（阶段 1）：第三方站点带 X-Frame-Options，主 WebView 的
-                // iframe 加载不了，只能另开 Activity 顶层加载。地址由 Rust
-                // `plugin.web.page` 解析并校验过一次，这里再按插件 manifest 的白名单复核，
-                // 宿主不信任前端传入的地址。
+                // 内嵌沉浸页：第三方站点带 X-Frame-Options，主 WebView 的 iframe 加载不了，
+                // 用同窗口内的原生子 WebView 覆盖层承载。地址由 Rust `plugin.web.page`
+                // 解析并校验过一次，这里再按插件 manifest 的白名单复核，宿主不信任前端传入的地址。
                 if (method == "surface.container.open") {
                     val params = parseParams(paramsJson) as? JsonObject
                     fun param(name: String): String =
@@ -1173,6 +1186,7 @@ class WebShellActivity : ComponentActivity() {
                     val url = param("url")
                     // 皮肤解析快照：由 Web 从 plugin.web.page 拿到，容器据此只读校验并注入
                     val resolutionId = param("resolutionId")
+                    val sessionId = param("sessionId")
                     val allowed = withContext(Dispatchers.IO) {
                         surfaceSiteAllowed(applicationContext, pluginId, url)
                     }
@@ -1201,7 +1215,7 @@ class WebShellActivity : ComponentActivity() {
                         return@launch
                     }
                     val options = optionsResult.getOrThrow()
-                    // 插件包内页需要主进程 Rust 核心，暂不迁移到独立进程，因此拒绝独立代理方案
+                    // 插件包内页是本地拦截资源，不走独立代理/数据目录方案
                     if (pluginHost && options.proxyMode != "system") {
                         deliver(
                             id,
@@ -1211,50 +1225,40 @@ class WebShellActivity : ComponentActivity() {
                         )
                         return@launch
                     }
-                    val launched = withContext(Dispatchers.Main) {
-                        if (pluginHost) {
-                            com.lifeboard.app.web.SiteSurfaceActivity.launch(
-                                this@WebShellActivity,
-                                pluginId,
-                                instanceId,
-                                url,
-                                resolutionId,
-                            )
-                        } else {
-                            val skin = if (resolutionId.isBlank()) null else withContext(Dispatchers.IO) {
-                                remoteSkinPayload(resolutionId, pluginId)
-                            }
-                            val launchOptions = if (skin == null) options else options.copy(
-                                skinOrigin = skin.first,
-                                skinScript = skin.second,
-                                skinStyle = skin.third,
-                            )
-                            com.lifeboard.app.web.RemoteSurfaceClient.open(
-                                pluginId,
-                                instanceId,
-                                url,
-                                resolutionId,
-                                launchOptions,
-                            )
-                        }
+                    val opened = withContext(Dispatchers.Main) {
+                        com.lifeboard.app.web.SurfaceWebRegistry.open(
+                            surfaceHost,
+                            com.lifeboard.app.web.SurfaceWebRegistry.OpenRequest(
+                                pluginId = pluginId,
+                                instanceId = instanceId,
+                                url = url,
+                                resolutionId = resolutionId,
+                                options = options,
+                                sessionId = sessionId,
+                            ),
+                        )
                     }
-                    deliver(
-                        id,
-                        if (launched) {
-                            "{\"ok\":true,\"result\":{\"accepted\":true}}"
-                        } else {
-                            "{\"ok\":false,\"error\":{\"code\":\"INVALID_PARAMS\"," +
-                                "\"message\":\"沉浸页无法打开\"}}"
-                        },
-                        expectedToken,
-                    )
+                    val response = if (opened != null) {
+                        buildJsonObject {
+                            put("ok", true)
+                            put("result", buildJsonObject {
+                                put("accepted", true)
+                                put("embedded", true)
+                                put("reused", opened.reused)
+                                put("sessionId", opened.sessionId)
+                            })
+                        }.toString()
+                    } else {
+                        "{\"ok\":false,\"error\":{\"code\":\"INVALID_PARAMS\"," +
+                            "\"message\":\"沉浸页无法打开\"}}"
+                    }
+                    deliver(id, response, expectedToken)
                     return@launch
                 }
-                // 宿主主动关闭站点容器：折叠/关闭时 Web 层发来，幂等
+                // 宿主主动关闭沉浸页：折叠/关闭时 Web 层发来，幂等
                 if (method == "surface.container.close") {
                     val finished = withContext(Dispatchers.Main) {
-                        com.lifeboard.app.web.SiteSurfaceActivity.finishCurrent() ||
-                            com.lifeboard.app.web.RemoteSurfaceClient.close()
+                        com.lifeboard.app.web.SurfaceWebRegistry.closeCurrent()
                     }
                     deliver(
                         id,
@@ -1263,11 +1267,10 @@ class WebShellActivity : ComponentActivity() {
                     )
                     return@launch
                 }
-                // 折叠：收起前台页、保留会话；没有容器时幂等
+                // 折叠：隐藏覆盖层、保留会话；没有容器时幂等
                 if (method == "surface.container.minimize") {
                     val minimized = withContext(Dispatchers.Main) {
-                        com.lifeboard.app.web.SiteSurfaceActivity.minimizeCurrent() ||
-                            com.lifeboard.app.web.RemoteSurfaceClient.minimize()
+                        com.lifeboard.app.web.SurfaceWebRegistry.minimizeCurrent()
                     }
                     deliver(
                         id,
@@ -1461,27 +1464,6 @@ class WebShellActivity : ComponentActivity() {
 
         private fun skinInactive(reason: String): String =
             skinSetResult(AndroidSkinInjector.SetOutcome("inactive", true, reason))
-
-        /** 为主进程之外的外站沉浸页准备只读皮肤快照；失败时按无皮肤打开。 */
-        private suspend fun remoteSkinPayload(
-            resolutionId: String,
-            pluginId: String,
-        ): Triple<String, String, String>? {
-            if (!rustCoreEnabled.await()) return null
-            val envelope = RustCoreRuntime.call(
-                "surface.skin.plan",
-                buildJsonObject { put("resolutionId", resolutionId) }.toString(),
-            ) ?: return null
-            val plan = (runCatching { Json.parseToJsonElement(envelope) }.getOrNull() as? JsonObject)
-                ?.get("result") as? JsonObject ?: return null
-            if ((plan["state"] as? JsonPrimitive)?.contentOrNull != "ready") return null
-            val owner = (plan["pluginId"] as? JsonPrimitive)?.contentOrNull ?: pluginId
-            val origin = (plan["origin"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-            val digest = (plan["skinDeclarationDigest"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-            val assets = skinBackend?.surfaceSkin(owner) ?: return null
-            if (origin.isEmpty() || assets.digest != digest) return null
-            return Triple(origin, assets.script ?: return null, assets.style ?: return null)
-        }
 
         private fun skinError(code: String, message: String): String =
             buildJsonObject {

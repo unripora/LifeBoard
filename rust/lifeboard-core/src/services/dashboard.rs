@@ -11,16 +11,14 @@ use serde_json::{json, Map, Value};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// 内置页签：`(tabId, route, 默认名)`，顺序即首次安装顺序。
-pub const BUILTIN_TABS: [(&str, &str, &str); 10] = [
+/// 「指标」已并入规则页（数据指标卡片），不再作为独立页签。
+pub const BUILTIN_TABS: [(&str, &str, &str); 7] = [
     ("builtin_panel", "panel", "面板"),
     ("builtin_rules", "rules", "规则"),
     ("builtin_trend", "trend", "趋势"),
     ("builtin_tasks", "tasks", "任务"),
-    ("builtin_metrics", "metrics", "指标"),
-    ("builtin_remind", "remind", "提醒"),
-    ("builtin_notice", "notice", "通知源"),
+    ("builtin_devtools", "devtools", "开发与检测"),
     ("builtin_plugin", "plugin", "插件"),
-    ("builtin_debug", "debug", "自检"),
     ("builtin_settings", "settings", "设置"),
 ];
 
@@ -28,7 +26,13 @@ pub const BUILTIN_TABS: [(&str, &str, &str); 10] = [
 pub const TAB_ID_PANEL: &str = "builtin_panel";
 
 /// 已下线的内置页签，启动时清理。
-pub const RETIRED_TAB_IDS: [&str; 1] = ["builtin_remote"];
+pub const RETIRED_TAB_IDS: [&str; 5] = [
+    "builtin_remote",
+    "builtin_remind",
+    "builtin_notice",
+    "builtin_debug",
+    "builtin_metrics",
+];
 
 /// 默认卡片类型（顺序即落库顺序）。
 pub const DEFAULT_CARDS: [&str; 4] = ["SCORE", "TODO", "WEEK", "SOURCE_HEALTH"];

@@ -11,7 +11,7 @@ import { CUSTOM_CSS_MAX } from './themePack'
 export const MAX_SAVED_THEMES = 30
 
 /** 主题库所有 CSS 的总长度上限，避免设置存储被撑爆 */
-export const MAX_TOTAL_THEME_CSS = 1_000_000
+export const MAX_TOTAL_THEME_CSS = 2_000_000
 
 const NAME_MAX = 40
 

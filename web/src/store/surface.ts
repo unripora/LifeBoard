@@ -47,6 +47,15 @@ export interface SurfaceBadgePos {
   top: number
 }
 
+/** 沉浸页折叠 / 恢复的过渡动画（纯 CSS 动画，组件在 SurfaceMorph） */
+export interface SurfaceMorphState {
+  id: number
+  /** collapse：页面吸进浮标；resume：从浮标展开回全屏 */
+  kind: 'collapse' | 'resume'
+  /** 原生容器最小化前抓的页面缩略图 data URL；缺省时用主题渐变替身卡 */
+  image?: string | null
+}
+
 /** 浮标尺寸（估算值，用于把位置夹在视口内；CSS 上按此上限约束） */
 const BADGE_W = 196
 const BADGE_H = 46
@@ -110,9 +119,15 @@ interface SurfaceStore {
   skinPrompt: { resolutionId: string; origin: string | null } | null
   /** 首次进入的前台门：true 时只渲染授权确认，不加载页面 */
   needsAuth: boolean
+  /** 原生容器最小化时保留了皮肤/解析状态；恢复时据此决定是否保留皮肤门 */
+  keptSkinOnCollapse: boolean
   metrics: SurfaceMetrics
   /** 折叠态浮标位置（右侧/顶部为基准），拖动时实时更新并夹进视口 */
   badgePos: SurfaceBadgePos
+  /** 折叠态保留的页面缩略图 data URL：仅用于点浮标恢复时的反向展开动画 */
+  collapsedFrame: string | null
+  /** 进行中的折叠/恢复过渡；null 表示无过渡 */
+  morph: SurfaceMorphState | null
   /** 顶栏入口卡点击：进入前台并记录基线，不 trim */
   enter: (
     pluginId: string,
@@ -122,10 +137,14 @@ interface SurfaceStore {
   grant: () => Promise<void>
   /** 用户点「取消」：拒绝只作用于本次，不记忆 */
   deny: () => Promise<void>
-  /** 折叠：卸载 iframe 完成后 trim + 采样 */
-  collapse: () => Promise<void>
-  /** 恢复：重建 iframe，不 trim */
+  /** 折叠：卸载 iframe 完成后 trim + 采样；原生容器最小化时保留皮肤/解析状态与页面缩略图 */
+  collapse: (options?: { keepSkin?: boolean; snapshot?: string }) => Promise<void>
+  /** 恢复：先播「从浮标展开」的替身卡动画，动画结束由 finishResume 切回前台 */
   resume: () => Promise<void>
+  /** 替身卡展开动画结束：真正切回前台（原生容器据此重新显示） */
+  finishResume: () => void
+  /** 清掉替身卡过渡状态（折叠动画结束 / 恢复后原生容器已接管） */
+  finishMorph: () => void
   /** 拖动中更新位置（不落盘） */
   setBadgePos: (pos: SurfaceBadgePos) => void
   /** 拖动结束：把位置写进宿主设置 */
@@ -234,6 +253,9 @@ async function loadBadgeOnce(): Promise<SurfaceBadgePos | null> {
  */
 let operation = 0
 
+/** 替身卡过渡的递增 id：同一方向连续触发也能重新播放 CSS 动画 */
+let morphSequence = 0
+
 /** 桥错误转可展示文案 */
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -336,8 +358,11 @@ export const useSurface = create<SurfaceStore>((set, get) => ({
   skinReason: null,
   skinPrompt: null,
   needsAuth: false,
+  keptSkinOnCollapse: false,
   metrics: EMPTY_METRICS,
   badgePos: DEFAULT_BADGE_POS,
+  collapsedFrame: null,
+  morph: null,
 
   async enter(pluginId, meta) {
     if (!pluginId) return
@@ -370,6 +395,8 @@ export const useSurface = create<SurfaceStore>((set, get) => ({
         skinPrompt: null,
         needsAuth: true,
         metrics: EMPTY_METRICS,
+        collapsedFrame: null,
+        morph: null,
       })
       return
     }
@@ -390,6 +417,8 @@ export const useSurface = create<SurfaceStore>((set, get) => ({
       skinPrompt: null,
       needsAuth: false,
       metrics: { ...EMPTY_METRICS, baselineMb },
+      collapsedFrame: null,
+      morph: null,
     })
     // 回到这个插件：被抢占时暂停过的会话接着播，用户自己暂停过的保持暂停
     void restoreMedia(pluginId).catch(() => {})
@@ -411,16 +440,28 @@ export const useSurface = create<SurfaceStore>((set, get) => ({
     await get().close()
   },
 
-  async collapse() {
+  async collapse(options) {
     if (get().phase !== 'foreground' || get().needsAuth) return
     const ticket = ++operation
-    // 先切状态让 SurfaceHost 卸载 iframe，再等卸载完成
-    set({ phase: 'collapsed', skinPrompt: null, pinned: false })
+    const snapshot = options?.snapshot?.trim() || null
+    // 先切状态让 SurfaceHost 卸载 iframe，再等卸载完成；
+    // 同时挂起过渡动画，把整页「吸进浮标」（动画完成由 SurfaceMorph 收尾）。
+    // 原生容器最小化会带回真实页面缩略图；没有时用主题替身卡。
+    set({
+      phase: 'collapsed',
+      skinPrompt: null,
+      pinned: false,
+      collapsedFrame: snapshot,
+      morph: { id: ++morphSequence, kind: 'collapse', image: snapshot },
+    })
     const resolutionId = get().resolutionId
+    const keepSkin = options?.keepSkin === true
+    set({ keptSkinOnCollapse: keepSkin })
     await afterUnmount()
-    // iframe 已卸载，再请求移除未来注册；不阻塞折叠后的内存采样
+    // iframe 已卸载，再请求移除未来注册；不阻塞折叠后的内存采样。
+    // 原生容器最小化时页面仍在后台存活，保留皮肤与解析状态以便立即恢复。
     if (ticket !== operation) return
-    if (resolutionId === get().resolutionId) void get().releaseSkin()
+    if (!keepSkin && resolutionId === get().resolutionId) void get().releaseSkin()
     const trimFreedMb = await trimOnce()
     const afterCollapseMb = await sampleMb()
     if (ticket !== operation) return
@@ -440,10 +481,43 @@ export const useSurface = create<SurfaceStore>((set, get) => ({
 
   async resume() {
     if (get().phase !== 'collapsed') return
+    // 恢复动画进行中：重复点击不重启动画
+    if (get().morph?.kind === 'resume') return
+    // 开始恢复就推进会话编号：让折叠/关闭延迟两帧期间的旧操作作废
     operation += 1
-    // 重建 iframe，不 trim：页面马上又会分配内存
-    void get().releaseSkin()
-    set({ phase: 'foreground', sessionId: String(operation), skinGate: 'idle' })
+    const keepSkin = get().keptSkinOnCollapse
+    if (!keepSkin) void get().releaseSkin()
+    // 只先挂起「从浮标展开」的过渡动画；动画结束再由 finishResume 切回前台，
+    // 避免原生容器瞬间盖上来把展开动画挡住
+    set({
+      sessionId: String(operation),
+      morph: { id: ++morphSequence, kind: 'resume', image: get().collapsedFrame },
+    })
+  },
+
+  finishResume() {
+    if (get().phase !== 'collapsed') return
+    const keepSkin = get().keptSkinOnCollapse
+    // 原生容器最小化时保留的页面解析与皮肤门，恢复时可立即回到前台，不经过占位页；
+    // iframe 折叠/关闭流程仍按原语义重置皮肤门，交给后续解析重新建立。
+    set(keepSkin
+      ? {
+          phase: 'foreground',
+          sessionId: String(operation),
+          keptSkinOnCollapse: false,
+          collapsedFrame: null,
+        }
+      : {
+          phase: 'foreground',
+          sessionId: String(operation),
+          skinGate: 'idle',
+          keptSkinOnCollapse: false,
+          collapsedFrame: null,
+        })
+  },
+
+  finishMorph() {
+    if (get().morph) set({ morph: null })
   },
 
   setBadgePos(pos) {
@@ -560,6 +634,8 @@ export const useSurface = create<SurfaceStore>((set, get) => ({
       phase: 'closed',
       mode: 'large',
       pinned: false,
+      morph: null,
+      collapsedFrame: null,
       sessionId: '',
       pluginId: null,
       pluginLabel: null,
@@ -568,6 +644,7 @@ export const useSurface = create<SurfaceStore>((set, get) => ({
       route: '',
       skinPrompt: null,
       needsAuth: false,
+      keptSkinOnCollapse: false,
     })
     await afterUnmount()
     // iframe 已卸载后再失效注册；不等待其完成，用户不必等清理 Promise

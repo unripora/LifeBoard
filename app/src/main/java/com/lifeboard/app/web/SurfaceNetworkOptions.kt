@@ -1,71 +1,29 @@
 package com.lifeboard.app.web
 
 import android.content.Context
-import android.content.Intent
 import androidx.webkit.WebViewFeature
-import com.lifeboard.app.rust.AndroidSurfaceEch
 import com.lifeboard.server.platform.AndroidSettingsStore
 import com.lifeboard.shared.plugin.js.selectPluginNetworkProfile
 import java.security.MessageDigest
 
-/** 传给外站沉浸页 Intent 的浏览环境参数；profile 决定 WebView 数据目录。 */
+/** 传给沉浸页控制器的浏览环境参数；profile 决定 WebView 数据目录。 */
 data class SurfaceLaunchOptions(
     val proxyMode: String = "system",
     val proxyHost: String? = null,
     val proxyPort: Int? = null,
     val profileName: String = "default",
-    val skinOrigin: String? = null,
-    val skinScript: String? = null,
-    val skinStyle: String? = null,
     val dohEndpoint: String? = null,
     val echQueryName: String? = null,
     val echDomains: List<String> = emptyList(),
-) {
-    fun writeTo(intent: Intent) {
-        intent.putExtra(EXTRA_PROXY_MODE, proxyMode)
-        intent.putExtra(EXTRA_PROXY_HOST, proxyHost)
-        intent.putExtra(EXTRA_PROXY_PORT, proxyPort ?: 0)
-        intent.putExtra(EXTRA_PROFILE_NAME, profileName)
-        intent.putExtra(EXTRA_SKIN_ORIGIN, skinOrigin)
-        intent.putExtra(EXTRA_SKIN_SCRIPT, skinScript)
-        intent.putExtra(EXTRA_SKIN_STYLE, skinStyle)
-        intent.putExtra(EXTRA_DOH_ENDPOINT, dohEndpoint)
-        intent.putExtra(EXTRA_ECH_QUERY_NAME, echQueryName)
-        intent.putStringArrayListExtra(EXTRA_ECH_DOMAINS, ArrayList(echDomains))
-    }
-
-    companion object {
-        const val EXTRA_PROXY_MODE = "site.proxyMode"
-        const val EXTRA_PROXY_HOST = "site.proxyHost"
-        const val EXTRA_PROXY_PORT = "site.proxyPort"
-        const val EXTRA_PROFILE_NAME = "site.profileName"
-        const val EXTRA_SKIN_ORIGIN = "site.skinOrigin"
-        const val EXTRA_SKIN_SCRIPT = "site.skinScript"
-        const val EXTRA_SKIN_STYLE = "site.skinStyle"
-        const val EXTRA_DOH_ENDPOINT = "site.dohEndpoint"
-        const val EXTRA_ECH_QUERY_NAME = "site.echQueryName"
-        const val EXTRA_ECH_DOMAINS = "site.echDomains"
-
-        fun fromIntent(intent: Intent): SurfaceLaunchOptions = SurfaceLaunchOptions(
-            proxyMode = intent.getStringExtra(EXTRA_PROXY_MODE) ?: "system",
-            proxyHost = intent.getStringExtra(EXTRA_PROXY_HOST),
-            proxyPort = intent.getIntExtra(EXTRA_PROXY_PORT, 0).takeIf { it > 0 },
-            profileName = intent.getStringExtra(EXTRA_PROFILE_NAME) ?: "default",
-            skinOrigin = intent.getStringExtra(EXTRA_SKIN_ORIGIN),
-            skinScript = intent.getStringExtra(EXTRA_SKIN_SCRIPT),
-            skinStyle = intent.getStringExtra(EXTRA_SKIN_STYLE),
-            dohEndpoint = intent.getStringExtra(EXTRA_DOH_ENDPOINT),
-            echQueryName = intent.getStringExtra(EXTRA_ECH_QUERY_NAME),
-            echDomains = intent.getStringArrayListExtra(EXTRA_ECH_DOMAINS).orEmpty(),
-        )
-    }
-}
+    /** 页面回到首页后连续两次返回时的动作：minimize（默认）/ close */
+    val backBehavior: String = "minimize",
+)
 
 object SurfaceNetworkOptions {
     /**
      * 解析插件在 Android 外站沉浸页的有效浏览环境。非法配置返回失败，
-     * 不静默回退到旧路线；直连/手动代理/ECH 要求当前 WebView 支持 PROXY_OVERRIDE，
-     * ECH 还要求已安装每设备 CA。
+     * 不静默回退到旧路线；直连/手动代理/ECH 要求当前 WebView 支持 PROXY_OVERRIDE。
+     * ECH 的每设备 CA 由 WebView 证书错误回调校验，无需安装到系统用户凭据。
      */
     fun forPlugin(context: Context, pluginId: String, instanceId: String): Result<SurfaceLaunchOptions> =
         runCatching {
@@ -80,7 +38,8 @@ object SurfaceNetworkOptions {
                 error("插件网络方案配置无效，请检查网络设置")
             }
             val profileName = profileName(pluginId, instanceId)
-            when (selected?.mode) {
+            val backBehavior = readBackBehavior(store, pluginId)
+            val options = when (selected?.mode) {
                 null, "legacy", "system" -> SurfaceLaunchOptions(
                     proxyMode = "system",
                     profileName = profileName,
@@ -108,9 +67,6 @@ object SurfaceNetworkOptions {
                     }
                     val dohUrl = selected.dohUrl?.trim()?.takeIf { it.isNotEmpty() }
                         ?: error("ECH 网络方案需要配置 DoH 地址")
-                    require(AndroidSurfaceEch.installed(context)) {
-                        "沉浸页 ECH 代理需要先安装本地 CA：请到「设置 → 插件 HTTP 网络方案」安装"
-                    }
                     val domains = com.lifeboard.server.plugin.js.JsPluginLoader
                         .httpAllowlistOf(context, pluginId)
                         .map { it.trim().removePrefix("*.").trimEnd('.').lowercase() }
@@ -129,7 +85,22 @@ object SurfaceNetworkOptions {
                 }
                 else -> error("不支持的插件网络方案")
             }
+            options.copy(backBehavior = backBehavior)
         }
+
+    /** 读取插件沉浸页配置里的返回手势行为；缺省或损坏时按最小化处理。 */
+    private fun readBackBehavior(
+        store: AndroidSettingsStore,
+        pluginId: String,
+    ): String {
+        val key = "surface.config.$pluginId"
+        val raw = runCatching { if (store.contains(key)) store.getString(key) else null }
+            .getOrNull()
+            ?: return "minimize"
+        return runCatching {
+            org.json.JSONObject(raw).optString("backBehavior", "minimize")
+        }.getOrNull()?.takeIf { it == "close" } ?: "minimize"
+    }
 
     /** 目录名只保留哈希前缀，避免把插件身份直接写进文件路径。 */
     private fun profileName(pluginId: String, instanceId: String): String {

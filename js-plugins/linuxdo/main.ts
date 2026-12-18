@@ -15,7 +15,7 @@ import type { ActionResult, FetchResult, FeedItem, PluginHealth, UiNode, WebPage
 import { cardGet, networkPanel, toggle, TOGGLE } from './network.js';
 import type { TopicSummary } from './forum.js';
 import { SITE_URL, messageOf, parseJson, parseTopics } from './forum.js';
-import { ACTION_PROFILE_LOAD, loadMe, profileCard, saveMe } from './profile.js';
+import { loadMe, invalidateInflightSync, profileCard, saveMe } from './profile.js';
 
 /** 列表数据来源：latest 公开只读，top 按周热度 */
 type Tab = 'latest' | 'top';
@@ -29,6 +29,14 @@ const ACTION_TAB = 'tab';
 const ACTION_REFRESH = 'refresh';
 /** 沉浸页登录/浏览后，把页面读到的统计写回插件缓存 */
 const ACTION_PROFILE_SYNC = 'profile-sync';
+/**
+ * 宿主在沉浸页生命周期变化（加载/刷新完成、最小化、退出前）时触发的内部动作。
+ * 不出现在 manifest.actions 的 UI 列表里；插件只在沉浸页已有活跃页面时同步，不另开网页。
+ */
+const ACTION_SURFACE_LIFECYCLE = 'surface-lifecycle';
+
+/** 允许的沉浸页生命周期事件；其它值忽略 */
+const SURFACE_LIFECYCLE_EVENTS = new Set(['loaded', 'minimized', 'closing']);
 
 /** 当前 tab 的持久化 key：用户切到热门后重开详情页仍停在热门 */
 const TAB_KEY = 'view.tab';
@@ -40,8 +48,6 @@ export const ACTIONS = [
     { id: ACTION_TAB, name: '切换列表' },
     { id: TOGGLE, name: '切换卡片加密解析' },
     { id: ACTION_REFRESH, name: '刷新' },
-    { id: ACTION_PROFILE_LOAD, name: '刷新我的资料' },
-    { id: ACTION_PROFILE_SYNC, name: '同步我的资料' },
 ] as const;
 
 /** 列表地址：latest 取最新，top 取周热度 */
@@ -166,17 +172,17 @@ export async function onAction(actionId: string, value?: string): Promise<Action
     if (actionId === ACTION_REFRESH) {
         // 卡片内的 tabs 由宿主就地切换，不会自动发 tab 动作。两栏分别保留失败前的缓存。
         const status = await Promise.all([loadTopics('latest'), loadTopics('top')]);
-        // 资料卡与话题卡共用这个刷新：用户点一次就该看到两边的变化
-        await loadMe();
         return { type: 'refreshUi', root: buildRoot(status) };
     }
-    if (actionId === ACTION_PROFILE_LOAD) {
-        const result = await loadMe();
-        if (result === 'login-required') {
-            return { type: 'showMessage', text: '请先在沉浸页登录一次，回来即可看到你的数据' };
+    if (actionId === ACTION_SURFACE_LIFECYCLE) {
+        const event = value ?? '';
+        if (SURFACE_LIFECYCLE_EVENTS.has(event)) {
+            // 退出前同步优先：让仍在途的旧同步停在当前阶段，不继续向即将关闭的页面取数
+            if (event === 'closing') invalidateInflightSync();
+            // 只在沉浸页仍存活时同步资料缓存；失败静默，不打扰用户浏览或退出
+            await loadMe();
         }
-        if (result === 'error') return { type: 'showMessage', text: '读取资料失败，请检查网络后重试' };
-        return { type: 'refreshUi', root: buildRoot() };
+        return { type: 'noop' };
     }
     if (actionId === ACTION_PROFILE_SYNC) {
         // 后台补缓存：成功与否都不扰动界面，失败只落日志

@@ -1,12 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
+import { bridge } from '../bridge'
 import { PLUGIN_ORIGIN } from '../plugin-iframe/PluginFrame'
 import { pluginWebKey, usePluginWeb } from '../store/pluginWeb'
+import { usePluginDetail } from '../store/pluginDetail'
 import { useSurface } from '../store/surface'
 import { hasDesktopShell } from '../surface/desktopSite'
 import {
   closeNativeSite,
   foldNativeSite,
+  onNativeSiteCloseRequested,
   onNativeSiteClosed,
+  onNativeSiteLoaded,
   onNativeSiteMinimized,
   openNativeSite as openSiteWindow,
 } from '../surface/nativeSite'
@@ -14,6 +18,24 @@ import { hasAndroidShell } from '../surface/platform'
 import { ownsContainerEvent, type NativeAttempt } from '../surface/session'
 import { SurfaceBadge } from './SurfaceBadge'
 import { surfaceChromeOf } from './surfaceChrome'
+
+/** 宿主在沉浸页生命周期事件上回调插件状态同步时使用的保留动作名 */
+const SURFACE_SYNC_ACTION = 'surface-lifecycle'
+type SurfaceSyncPhase = 'loaded' | 'minimized' | 'closing'
+
+/**
+ * 让插件跟随用户对沉浸页的操作同步数据（进入/刷新完成、最小化、退出前）。
+ * 插件未处理该动作时返回 noop，失败静默；随后刷新当前插件详情里的缓存快照。
+ */
+async function syncSurfacePlugin(pluginId: string, phase: SurfaceSyncPhase): Promise<void> {
+  try {
+    await bridge.call('plugin.action', { pluginId, actionId: SURFACE_SYNC_ACTION, value: phase })
+  } catch {
+    // 老插件/未处理该动作：不影响页面浏览与关闭
+  }
+  const detail = usePluginDetail.getState()
+  if (detail.pluginId === pluginId) void detail.refresh(pluginId).catch(() => undefined)
+}
 
 /**
  * 沉浸式 Surface 覆盖层（P0）与折叠态浮标（P1）。
@@ -114,12 +136,15 @@ export function SurfaceHost() {
         nativeHiddenRef.current = false
         setOpenedSession(sessionId)
         setNativeError(null)
+        // 原生容器已经盖回画面上：收起「从浮标展开」的替身卡
+        useSurface.getState().finishMorph()
       })
       .catch((error: unknown) => {
         if (!isCurrent()) return
         attempt.current = null
         setOpenedSession('')
         setNativeError(error instanceof Error ? error.message : String(error))
+        useSurface.getState().finishMorph()
       })
   }
 
@@ -179,16 +204,48 @@ export function SurfaceHost() {
     [],
   )
 
-  // 用户点原生窗口的最小化：容器已退出，但页面要留在折叠态（浮标），不是关闭
+  // 用户点原生窗口的最小化：页面保留、回到折叠态（浮标），不是关闭
   useEffect(
     () =>
       onNativeSiteMinimized((event) => {
         if (!ownsContainerEvent(useSurface.getState(), attempt.current, event)) return
+        // 页面仍存活：最小化时同步一次插件数据（跟随用户行为）
+        void syncSurfacePlugin(event.pluginId, 'minimized')
         setOpenedSession('')
         attempt.current = null
         // 桌面窗口只是隐藏、仍在后台：记下来，真正关闭时要销毁
         nativeHiddenRef.current = true
-        void useSurface.getState().collapse()
+        // 原生容器只是最小化：保留皮肤与解析状态，点浮标恢复时不再重新解析页面；
+        // snapshot 是最小化前抓的页面缩略图，用于「整页吸进浮标」的过渡
+        void useSurface.getState().collapse({ keepSkin: true, snapshot: event.snapshot })
+      }),
+    [],
+  )
+
+  // 沉浸页加载或刷新完成：同步一次插件数据（进入页面、点刷新都会触发）
+  useEffect(
+    () =>
+      onNativeSiteLoaded((event) => {
+        const state = useSurface.getState()
+        if (state.phase !== 'foreground' || state.pluginId !== event.pluginId) return
+        void syncSurfacePlugin(event.pluginId, 'loaded')
+      }),
+    [],
+  )
+
+  // 用户请求关闭：先给插件一次退出前同步，再真正关闭原生容器
+  useEffect(
+    () =>
+      onNativeSiteCloseRequested((event) => {
+        const state = useSurface.getState()
+        if (state.phase !== 'foreground' || state.pluginId !== event.pluginId) {
+          void closeNativeSite()
+          return
+        }
+        void (async () => {
+          await syncSurfacePlugin(event.pluginId, 'closing')
+          await closeNativeSite()
+        })()
       }),
     [],
   )
@@ -257,6 +314,14 @@ export function SurfaceHost() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [phase, needsAuth, skinPrompt, collapse, deny, denySkin])
 
+  // 替身卡过渡收尾：关闭或没有原生容器（浏览器调试）时不会走 openNative，
+  // 这里直接清掉过渡状态；原生容器路径由 openNative 成功/失败回调清
+  useEffect(() => {
+    if (phase === 'closed' || (phase === 'foreground' && !shellAvailable)) {
+      useSurface.getState().finishMorph()
+    }
+  }, [phase, shellAvailable])
+
   if (phase === 'closed' || !pluginId) return null
 
   // 折叠态不盖壳：只留浮标，壳的顶栏、侧栏、面板都可正常使用
@@ -271,6 +336,18 @@ export function SurfaceHost() {
   if ((nativeSiteUrl || nativeSession) && !nativeError) return null
 
   const loading = resolving || !current
+  // 原生容器解析/拉起或从折叠恢复期间，宿主保持原界面，不显示全屏占位中间页；
+  // 只有无原生壳、解析失败、皮肤阻塞或插件确实没有网页入口时才展示占位/错误文案。
+  const pendingNative =
+    shellAvailable &&
+    !nativeError &&
+    !needsAuth &&
+    !skinPrompt &&
+    skinGate !== 'blocked' &&
+    !nativeSiteUrl &&
+    !nativeSession &&
+    (loading || skinGate === 'idle' || skinGate === 'cleanup-pending')
+  if (pendingNative) return null
   const { styleVars, actionGroups } = surfaceChromeOf(current?.surface)
 
   return (

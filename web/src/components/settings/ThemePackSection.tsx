@@ -11,15 +11,15 @@ import {
 import { CssPreviewOverlay } from './CssPreviewOverlay'
 import { HintTip } from './HintTip'
 
-const IMPORT_FILE_MAX_BYTES = 2 * 1024 * 1024
+const IMPORT_FILE_MAX_BYTES = 4 * 1024 * 1024
 
 /**
  * 浏览器/桌面壳的文件导出兜底：生成 Blob 再触发下载。
  *
  * Android 壳走 `text.export` 的系统分享面板；这里只覆盖没有该桥的环境。
  */
-function downloadTextFile(fileName: string, content: string) {
-  const blob = new Blob([content], { type: 'application/json' })
+function downloadTextFile(fileName: string, content: string, mimeType: string) {
+  const blob = new Blob([content], { type: mimeType })
   const url = URL.createObjectURL(blob)
   const anchor = document.createElement('a')
   anchor.href = url
@@ -29,10 +29,11 @@ function downloadTextFile(fileName: string, content: string) {
 }
 
 /**
- * 主题包导入 / 导出。
+ * 主题文件导入 / 导出。
  *
- * 主题包与自定义样式共用 `custom_css`：导入只负责把包里的 CSS 写进去，
- * 元信息单独存 `theme_pack`。导入前强制走一次预览，避免直接覆盖后界面不可用。
+ * 主题是一份可直接编辑的 `.css` 文件（元信息写在顶部注释块里），旧版 JSON
+ * 主题包仍可导入。主题与自定义样式共用 `custom_css`：导入只负责把文件里的
+ * CSS 写进去，元信息单独存 `theme_pack`。导入前强制走一次预览，避免直接覆盖后界面不可用。
  */
 export function ThemePackSection() {
   const customCss = useAppearance((s) => s.customCss)
@@ -62,7 +63,7 @@ export function ThemePackSection() {
     setImportOpen(true)
   }
 
-  /** 读主题包文件；大小限制只防误选大文件，正常主题包远小于 2 MB */
+  /** 读主题文件；大小限制只防误选大文件，正常主题文件远小于 4 MB */
   async function pickImportFile(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0]
     // 清空 value：再次选择同一个文件也能触发 change
@@ -72,7 +73,7 @@ export function ThemePackSection() {
     setImportFileName(file.name)
     setImportText('')
     if (file.size > IMPORT_FILE_MAX_BYTES) {
-      setImportError('文件过大，请选择 LifeBoard 主题包（JSON）')
+      setImportError('文件过大，请选择 LifeBoard 主题文件（.css，或旧版 .json）')
       return
     }
     try {
@@ -92,7 +93,9 @@ export function ThemePackSection() {
   }
 
   function previewImport() {
-    const result = parseThemePack(importText)
+    // 没有元信息注释块的 CSS 用文件名当主题名
+    const fallbackName = importFileName ? importFileName.replace(/\.[^.]+$/, '') : undefined
+    const result = parseThemePack(importText, fallbackName)
     if (!result.ok) {
       setImportError(result.error)
       return
@@ -137,12 +140,13 @@ export function ThemePackSection() {
       .replace(/[-:]/g, '')
       .replace(/\..+$/, '')
       .replace('T', '-')
-    const fileName = `lifeboard-theme-${stamp}.json`
-    // 优先交给平台保存/分享：主题包可能远大于剪贴板能承载的长度
+    const fileName = `lifeboard-theme-${stamp}.css`
+    const mimeType = 'text/css; charset=utf-8'
+    // 优先交给平台保存/分享：主题文件可能远大于剪贴板能承载的长度
     try {
       const ok = await bridge.call('text.export', {
         fileName,
-        mimeType: 'application/json',
+        mimeType,
         content,
       })
       setExportNotice(ok ? '已生成文件，可在系统面板里保存或分享' : '已取消导出')
@@ -150,15 +154,15 @@ export function ThemePackSection() {
     } catch {
       // 浏览器调试或未实现该桥的环境：回退为直接下载
     }
-    downloadTextFile(fileName, content)
-    setExportNotice('已开始下载主题包文件')
+    downloadTextFile(fileName, content, mimeType)
+    setExportNotice('已开始下载主题文件')
   }
 
   return (
     <>
       <div className="lb-settings-block-head">
-        <div className="lb-section-heading">主题包</div>
-        <HintTip text="主题包是带名称和作者的 CSS JSON，适合分享。导入会覆盖当前自定义样式，但会先进入预览确认。" />
+        <div className="lb-section-heading">主题文件</div>
+        <HintTip text="主题是一份可直接编辑的 .css 文件，顶部注释块记录名称、作者、版本和简介，方便备份与分享。导入会覆盖当前自定义样式，但会先进入预览确认。" />
       </div>
 
       <div className="lb-settings-switchrow">
@@ -213,14 +217,14 @@ export function ThemePackSection() {
                 关闭
               </button>
             </div>
-            <p className="lb-hint">选择对方发来的主题包 JSON 文件。点「预览并导入」后先看效果，再决定应用。</p>
+            <p className="lb-hint">选择对方发来的主题文件（.css，兼容旧版 .json）。点「预览并导入」后先看效果，再决定应用。</p>
             <div className="lb-field">
               <div className="lb-row">
                 <label className="lb-btn">
                   选择文件
                   <input
                     type="file"
-                    accept=".json,application/json"
+                    accept=".css,.json,text/css,application/json"
                     onChange={(event) => void pickImportFile(event)}
                     style={{ display: 'none' }}
                   />
@@ -260,7 +264,7 @@ export function ThemePackSection() {
                 关闭
               </button>
             </div>
-            <p className="lb-hint">把当前自定义样式打包成 JSON 文件，保存或分享给别人。</p>
+            <p className="lb-hint">把当前自定义样式导出成 .css 主题文件，顶部注释会记录名称、作者与简介，保存或分享给别人。</p>
             <label className="lb-field">
               <span>主题名称</span>
               <input

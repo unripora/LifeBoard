@@ -1270,6 +1270,8 @@ internal open class UniffiVTableCallbackInterfaceHostSyncTransport(
 
 
 
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -1292,6 +1294,8 @@ fun uniffi_lifeboard_core_checksum_func_ech_http_send(
 fun uniffi_lifeboard_core_checksum_func_ech_proxy_start(
 ): Short
 fun uniffi_lifeboard_core_checksum_func_ech_proxy_stop(
+): Short
+fun uniffi_lifeboard_core_checksum_func_ech_proxy_verify_webview_leaf(
 ): Short
 fun uniffi_lifeboard_core_checksum_func_ech_resolve_host(
 ): Short
@@ -1658,6 +1662,8 @@ fun uniffi_lifeboard_core_fn_func_ech_proxy_start(`dataDir`: RustBuffer.ByValue,
 ): RustBuffer.ByValue
 fun uniffi_lifeboard_core_fn_func_ech_proxy_stop(`dataDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_lifeboard_core_fn_func_ech_proxy_verify_webview_leaf(`dataDir`: RustBuffer.ByValue,`derBase64`: RustBuffer.ByValue,`host`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Byte
 fun uniffi_lifeboard_core_fn_func_ech_resolve_host(`dohEndpoint`: RustBuffer.ByValue,`host`: RustBuffer.ByValue,`echQueryName`: RustBuffer.ByValue,`timeoutMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun ffi_lifeboard_core_rustbuffer_alloc(`size`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -1796,6 +1802,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_lifeboard_core_checksum_func_ech_proxy_stop() != 18803.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_lifeboard_core_checksum_func_ech_proxy_verify_webview_leaf() != 822.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_lifeboard_core_checksum_func_ech_resolve_host() != 2686.toShort()) {
@@ -7472,6 +7481,22 @@ public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.Str
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_func_ech_proxy_stop(
         FfiConverterString.lower(`dataDir`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * `ech_proxy_verify_webview_leaf(data_dir, der_base64, host)`：校验 WebView 报告的
+         * 叶子证书是否由该数据目录当前运行的本地 MITM 代理 CA 签发且主机名匹配。
+         *
+         * 仅在本地代理运行中且启用 MITM 时可能返回 true；未运行、参数非法或校验不通过
+         * 一律返回 false，宿主据此决定是否放行该证书错误。
+         */ fun `echProxyVerifyWebviewLeaf`(`dataDir`: kotlin.String, `derBase64`: kotlin.String, `host`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_func_ech_proxy_verify_webview_leaf(
+        FfiConverterString.lower(`dataDir`),FfiConverterString.lower(`derBase64`),FfiConverterString.lower(`host`),_status)
 }
     )
     }

@@ -10,6 +10,7 @@ import com.lifeboard.plugin.api.CodeNode
 import com.lifeboard.plugin.api.CollapsibleNode
 import com.lifeboard.plugin.api.ColumnNode
 import com.lifeboard.plugin.api.DividerNode
+import com.lifeboard.plugin.api.FeedNode
 import com.lifeboard.plugin.api.GridNode
 import com.lifeboard.plugin.api.ImageNode
 import com.lifeboard.plugin.api.InputNode
@@ -27,6 +28,7 @@ import com.lifeboard.plugin.api.SliderNode
 import com.lifeboard.plugin.api.SpacerNode
 import com.lifeboard.plugin.api.StatusCardNode
 import com.lifeboard.plugin.api.TableNode
+import com.lifeboard.plugin.api.TabsNode
 import com.lifeboard.plugin.api.TextNode
 import com.lifeboard.plugin.api.ToggleNode
 import com.lifeboard.plugin.api.UnsupportedNode
@@ -65,6 +67,7 @@ private fun resolveNode(node: PluginNode, resolve: (BindingRef) -> BoundValue): 
         is CollapsibleNode -> node.copy(children = resolveChildren(node.children, resolve))
         is SheetNode -> node.copy(children = resolveChildren(node.children, resolve))
         is GridNode -> node.copy(children = resolveChildren(node.children, resolve))
+        is TabsNode -> node.copy(children = resolveChildren(node.children, resolve))
         // 条件不可用（源未知 / 字段不在）时按「假」处理：走 fallback 比猜一个真值安全
         is WhenNode -> node.copy(
             condition = Bound.Static(node.condition.resolveFlag(resolve) ?: false),
@@ -92,7 +95,8 @@ private fun resolveNode(node: PluginNode, resolve: (BindingRef) -> BoundValue): 
         // 其余节点没有绑定点，原样返回
         is SpacerNode, is DividerNode, is ChartNode, is ImageNode, is ProgressNode,
         is CodeNode, is TableNode, is KeyValueNode, is ButtonNode, is SelectNode,
-        is ToggleNode, is SliderNode, is QuestionNode, is com.lifeboard.plugin.api.AudioNode,
+        is ToggleNode, is SliderNode, is QuestionNode, is FeedNode,
+        is com.lifeboard.plugin.api.AudioNode,
         is com.lifeboard.plugin.api.VideoNode, is UnsupportedNode -> node
     }
 

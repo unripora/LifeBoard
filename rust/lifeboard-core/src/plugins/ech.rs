@@ -446,6 +446,16 @@ pub fn ech_proxy_start(
     if let Some(old) = guard.remove(&data_dir) {
         old.core.signal_stop_listener();
     }
+    // 持久化浏览器指纹模板、TLS 会话票据与 H3 缓存：关闭沉浸页会重建 Core，
+    // 不落盘的话每次重进都会从内置预设重新校准指纹（与 WebView 版本不一致会被
+    // Cloudflare 反复挑战）并重新做全部 TLS 握手。
+    let cache_dir = Path::new(&data_dir);
+    let _ = std::fs::create_dir_all(cache_dir);
+    let fingerprint_cache_path = cache_dir.join("fingerprint.json");
+    let http3_cache_path = cache_dir.join("http3-cache.json");
+    let tls_session_cache_path = cache_dir.join("tls-sessions.bin");
+    let ticket_key = base64::engine::general_purpose::STANDARD
+        .encode(Sha256::digest(ca_key_pem.as_bytes()));
     let config = NetConfig {
         enable_doh: true,
         doh_server: Some(doh_endpoint.clone()),
@@ -457,6 +467,10 @@ pub fn ech_proxy_start(
         .normalized(),
         timeout_secs: EGRESS_TIMEOUT_SECS,
         webview_mitm: true,
+        fingerprint_cache_path: Some(fingerprint_cache_path.to_string_lossy().into_owned()),
+        http3_cache_path: Some(http3_cache_path.to_string_lossy().into_owned()),
+        tls_session_cache_path: Some(tls_session_cache_path.to_string_lossy().into_owned()),
+        tls_session_cache_key: Some(ticket_key),
         ca_cert_pem: Some(ca_cert_pem),
         ca_key_pem: Some(ca_key_pem),
         ..NetConfig::default()
@@ -490,6 +504,30 @@ pub fn ech_proxy_stop(data_dir: String) -> String {
         entry.core.signal_stop_listener();
     }
     ok(json!({}))
+}
+
+/// `ech_proxy_verify_webview_leaf(data_dir, der_base64, host)`：校验 WebView 报告的
+/// 叶子证书是否由该数据目录当前运行的本地 MITM 代理 CA 签发且主机名匹配。
+///
+/// 仅在本地代理运行中且启用 MITM 时可能返回 true；未运行、参数非法或校验不通过
+/// 一律返回 false，宿主据此决定是否放行该证书错误。
+#[uniffi::export]
+pub fn ech_proxy_verify_webview_leaf(data_dir: String, der_base64: String, host: String) -> bool {
+    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() || host.len() > 253 || der_base64.len() > 90_000 {
+        return false;
+    }
+    let Ok(der) = base64::engine::general_purpose::STANDARD.decode(der_base64.trim()) else {
+        return false;
+    };
+    if der.is_empty() || der.len() > 65536 {
+        return false;
+    }
+    let guard = proxies().lock().unwrap_or_else(|error| error.into_inner());
+    let Some(entry) = guard.get(&data_dir) else {
+        return false;
+    };
+    entry.core.verify_webview_leaf(&der, &host)
 }
 
 #[cfg(test)]

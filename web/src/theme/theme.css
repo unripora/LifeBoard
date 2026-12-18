@@ -23,6 +23,19 @@
   /* 顶栏高度与卡片高度：用户 CSS 可直接覆盖 */
   --topbar-height: 42px;
   --topbar-card-size: 30px;
+  /* 切页签与沉浸页折叠过渡（纯 CSS 动画）：用户可在自定义 CSS 里覆盖来调时长/关闭/替换 */
+  --lb-tab-anim-duration: 200ms;
+  --lb-tab-anim-distance: 24px;
+  --lb-tab-anim-ease: cubic-bezier(0.22, 0.8, 0.24, 1);
+  --lb-surface-morph-duration: 260ms;
+  --lb-surface-morph-ease: cubic-bezier(0.22, 0.85, 0.25, 1);
+  /* 主内容区滚动条外观：默认只在滚动时淡入，颜色跟随主题，可在自定义 CSS 中覆盖 */
+  --lb-scrollbar-size: 10px;
+  --lb-scrollbar-thumb: color-mix(in srgb, var(--on-surface) 32%, transparent);
+  --lb-scrollbar-thumb-hover: color-mix(in srgb, var(--on-surface) 52%, transparent);
+  --lb-scrollbar-track: transparent;
+  --lb-scrollbar-radius: 999px;
+  --lb-scrollbar-fade-duration: 180ms;
 }
 
 /* ---------- 默认配色 · 浅色（简约 · 多巴胺） ---------- */
@@ -127,59 +140,50 @@ body {
   padding-left: var(--lb-safe-left, env(safe-area-inset-left, 0px));
   padding-right: var(--lb-safe-right, env(safe-area-inset-right, 0px));
   box-sizing: border-box;
-  /* 下拉手势实时平移与回弹过渡：手势期间不加类，保持跟手 */
-  will-change: transform;
-}
-
-/* 松手后的回弹/落位过渡 */
-.lb-shell-anim {
-  transition: transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 /* ---------- Android 顶部卡片抽屉 ---------- */
-/* 收起时高度为 0 且裁掉溢出，展开时由内联高度撑开，下方的页签条与内容区整体下移 */
+/* 收起时高度为 0 且裁掉溢出，展开时由内联高度撑开，下方的页签条与内容区整体下移。
+ * 层级高于遮罩（40），否则抽屉打开时卡片会被遮罩挡住、点不动。 */
 .lb-topdeck {
+  position: relative;
+  z-index: 41;
   flex: 0 0 auto;
   overflow: hidden;
   transition: height 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
+/* 拖动中跟随手指，不启用高度过渡 */
+.lb-topdeck-dragging {
+  transition: none;
+}
+
+/* 把手条只保留卡片区顶部间距，不再显示小白条与收起按钮 */
 .lb-topdeck-head {
-  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
-  height: 28px;
-  flex: 0 0 28px;
+  height: 6px;
+  flex: 0 0 6px;
 }
 
-/* 把手条：视觉上提示这上方是被拉下来的卡片区 */
-.lb-topdeck-grip {
-  width: 36px;
-  height: 4px;
-  border-radius: 2px;
-  background: var(--lb-border, rgba(128, 128, 128, 0.35));
-}
-
+/* 以下两个类名保留为兼容空壳：手机端已不再渲染小白条与收起按钮，
+   但它们是 CSS-API 契约里的稳定类名，保留定义避免自定义样式失效 */
+.lb-topdeck-grip,
 .lb-topdeck-close {
-  position: absolute;
-  right: 8px;
-  top: 50%;
-  transform: translateY(-50%);
-  padding: 2px 10px;
-  border: none;
-  border-radius: 999px;
-  background: var(--lb-surface-2, rgba(128, 128, 128, 0.12));
-  color: var(--lb-text-muted, inherit);
-  font-size: 12px;
-  cursor: pointer;
+  display: none;
 }
 
 .lb-topdeck-body {
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 0 12px 8px;
+  padding: 0 12px;
   box-sizing: border-box;
+}
+
+/* 内层留出底部间距，高度由自身撑开，便于测量真实内容高度 */
+.lb-topdeck-inner {
+  padding-bottom: 8px;
 }
 
 /* 点抽屉外区域收起 */
@@ -191,6 +195,8 @@ body {
   padding: 0;
   background: transparent;
   cursor: default;
+  /* 遮罩上的上滑手势交给抽屉收起逻辑，不被浏览器当成滚动 */
+  touch-action: none;
 }
 
 /* 抽屉展开时内容区不再滚动，避免与回弹手势冲突 */
@@ -536,6 +542,20 @@ body {
   font-weight: 600;
 }
 
+/* 选中页签胶囊轻弹一下；只动 transform，小元素一层即可 */
+.lb-navitem-active {
+  animation: lb-navitem-pop var(--lb-tab-anim-duration) var(--lb-tab-anim-ease);
+}
+
+@keyframes lb-navitem-pop {
+  from {
+    transform: scale(0.92);
+  }
+  to {
+    transform: none;
+  }
+}
+
 .lb-navitem-muted {
   opacity: 0.45;
   cursor: default;
@@ -566,6 +586,89 @@ body {
   overflow: auto;
   /* 滚动条出现/消失不再改变内容宽度，避免网格随滚动条来回抖动 */
   scrollbar-gutter: stable;
+}
+
+/* 主内容区滚动条：默认透明（仅悬停/拖动仍可命中），滚动时由 Shell 加上
+   data-scrolling 淡入；颜色用主题令牌，深色主题不会出现刺眼的白条。
+   自定义 CSS 可覆盖 --lb-scrollbar-* 变量，或直接重写下面的伪元素。 */
+.lb-content::-webkit-scrollbar {
+  width: var(--lb-scrollbar-size);
+  height: var(--lb-scrollbar-size);
+}
+
+.lb-content::-webkit-scrollbar-track,
+.lb-content::-webkit-scrollbar-corner {
+  background: var(--lb-scrollbar-track);
+}
+
+.lb-content::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: var(--lb-scrollbar-radius);
+  background-color: transparent;
+  background-clip: content-box;
+  transition: background-color var(--lb-scrollbar-fade-duration) ease;
+}
+
+.lb-content[data-scrolling='true']::-webkit-scrollbar-thumb {
+  background-color: var(--lb-scrollbar-thumb);
+}
+
+.lb-content[data-scrolling='true']::-webkit-scrollbar-thumb:hover {
+  background-color: var(--lb-scrollbar-thumb-hover);
+}
+
+/* ---------- 切页签进入动画（纯 CSS，低内存） ----------
+ * 新页签按方向从左右滑入并淡入，tab 胶囊轻弹；旧页面直接卸载，不做 DOM 克隆/截图。
+ * 用户自定义 CSS 可覆盖 --lb-tab-* 变量、替换 .lb-page--* 的 animation 或直接关闭。 */
+.lb-page {
+  animation-duration: var(--lb-tab-anim-duration);
+  animation-timing-function: var(--lb-tab-anim-ease);
+  animation-fill-mode: both;
+}
+
+.lb-page--from-right {
+  animation-name: lb-page-in-right;
+}
+
+.lb-page--from-left {
+  animation-name: lb-page-in-left;
+}
+
+.lb-page--fade {
+  animation-name: lb-page-in-fade;
+}
+
+@keyframes lb-page-in-right {
+  from {
+    opacity: 0;
+    transform: translate3d(var(--lb-tab-anim-distance), 0, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes lb-page-in-left {
+  from {
+    opacity: 0;
+    transform: translate3d(calc(var(--lb-tab-anim-distance) * -1), 0, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes lb-page-in-fade {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 .lb-grid {
@@ -869,6 +972,14 @@ body {
   .lb-navitem:active,
   .lb-add-card:not(:disabled):active {
     transform: none;
+  }
+
+  /* 切页签 / 沉浸页折叠过渡：系统要求减弱动效时直接结束（JS 会按计算时长同步收尾） */
+  .lb-page,
+  .lb-navitem-active,
+  .lb-surface-morph,
+  .lb-surface-morph-inner {
+    animation: none !important;
   }
 }
 
@@ -1206,6 +1317,11 @@ body {
 @media (min-width: 840px), (orientation: landscape) and (min-width: 640px) {
   .lb-body {
     flex-direction: row;
+  }
+
+  /* 宽屏 / 横屏 Android 走左侧竖栏，不显示顶部卡片抽屉 */
+  .lb-shell[data-platform='android'] .lb-topdeck {
+    display: none;
   }
 
   .lb-nav {
@@ -3599,8 +3715,13 @@ body {
   .lb-shell[data-platform='android'] .lb-navlist {
     flex-direction: row;
     flex: 1;
+    min-width: 0;
     overflow-x: auto;
     overflow-y: hidden;
+    /* 页签条保留原生横向滚动；切页签手势只作用于内容区 */
+    touch-action: pan-x;
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
   }
 
   .lb-shell[data-platform='android'] .lb-navitem {
@@ -3623,6 +3744,13 @@ body {
     margin-top: 0;
     padding: 0 4px;
     justify-content: flex-end;
+  }
+
+  /* 左右切换页签由全局手势处理：内容区不启用浏览器原生横向平移，
+     让横向手势稳定落到切页签逻辑上，不产生跟手位移回流 */
+  .lb-shell[data-platform='android'] .lb-content {
+    touch-action: pan-y;
+    overscroll-behavior-x: contain;
   }
 }
 
@@ -4483,6 +4611,13 @@ body {
   outline-offset: 2px;
 }
 
+/* 替身卡过渡期间浮标先隐身，由替身卡接管画面：
+   折叠动画结束 / 恢复动画开始时再显示，避免两个形状同时出现在目标位置 */
+.lb-surface-badge--morphing {
+  opacity: 0;
+  pointer-events: none;
+}
+
 .lb-surface-badge-icon {
   flex: 0 0 auto;
   display: inline-flex;
@@ -4491,8 +4626,26 @@ body {
   width: 26px;
   height: 26px;
   border-radius: 50%;
+  overflow: hidden;
   background: var(--surface-variant);
   color: var(--primary);
+}
+
+.lb-surface-badge-logo {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.lb-surface-badge-initial {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.lb-surface-badge--collapsed .lb-surface-badge-initial {
+  font-size: 17px;
 }
 
 .lb-surface-badge--collapsed .lb-surface-badge-icon {
@@ -4618,6 +4771,152 @@ body {
   gap: 8px;
 }
 
+/* ---------- 沉浸页折叠 / 恢复：替身卡过渡（纯 CSS 动画） ----------
+ * 全屏替身卡沿 transform 缩向浮标（collapse），或从浮标反向展开（resume）。
+ * 目标位置/缩放由内联 CSS 变量提供；用户可在自定义 CSS 里覆盖
+ * .lb-surface-morph 的 background / animation 或 --lb-surface-morph-* 变量来替换、调参或关闭。
+ * 层级 79：低于 .lb-surface（80）与浮标（80），高于壳内容。 */
+.lb-surface-morph {
+  position: fixed;
+  inset: 0;
+  z-index: 79;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  pointer-events: none;
+  transform-origin: 0 0;
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--lb-surface-radius, 0px);
+  background: var(
+    --lb-surface-morph-bg,
+    linear-gradient(
+      160deg,
+      color-mix(in srgb, var(--primary) 26%, var(--surface)),
+      var(--surface) 46%,
+      var(--background)
+    )
+  );
+  animation-duration: var(--lb-surface-morph-duration);
+  animation-timing-function: var(--lb-surface-morph-ease);
+  animation-fill-mode: both;
+}
+
+.lb-surface-morph--collapse {
+  animation-name: lb-surface-morph-collapse;
+}
+
+.lb-surface-morph--resume {
+  animation-name: lb-surface-morph-resume;
+}
+
+@keyframes lb-surface-morph-collapse {
+  from {
+    transform: translate3d(0, 0, 0) scale(1, 1);
+    border-radius: var(--lb-surface-radius, 0px);
+  }
+  to {
+    transform: translate3d(var(--lb-morph-x, 0px), var(--lb-morph-y, 0px), 0)
+      scale(var(--lb-morph-sx, 1), var(--lb-morph-sy, 1));
+    border-radius: var(--lb-morph-radius-x, 0px) / var(--lb-morph-radius-y, 0px);
+  }
+}
+
+@keyframes lb-surface-morph-resume {
+  from {
+    transform: translate3d(var(--lb-morph-x, 0px), var(--lb-morph-y, 0px), 0)
+      scale(var(--lb-morph-sx, 1), var(--lb-morph-sy, 1));
+    border-radius: var(--lb-morph-radius-x, 0px) / var(--lb-morph-radius-y, 0px);
+  }
+  to {
+    transform: translate3d(0, 0, 0) scale(1, 1);
+    border-radius: var(--lb-surface-radius, 0px);
+  }
+}
+
+.lb-surface-morph-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  color: var(--on-surface);
+  animation-duration: inherit;
+  animation-timing-function: inherit;
+  animation-fill-mode: both;
+}
+
+.lb-surface-morph--collapse .lb-surface-morph-inner {
+  animation-name: lb-morph-inner-out;
+}
+
+.lb-surface-morph--resume .lb-surface-morph-inner {
+  animation-name: lb-morph-inner-in;
+}
+
+@keyframes lb-morph-inner-out {
+  0%,
+  22% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes lb-morph-inner-in {
+  0%,
+  46% {
+    opacity: 0;
+  }
+  82%,
+  100% {
+    opacity: 1;
+  }
+}
+
+.lb-surface-morph-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 72px;
+  height: 72px;
+  overflow: hidden;
+  border-radius: 20px;
+  background: var(--surface-variant);
+  color: var(--primary);
+  font-size: 30px;
+  font-weight: 600;
+}
+
+.lb-surface-morph-logo {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+/* 真实页面缩略图（原生容器最小化前抓取）：铺满过渡层并随 transform 一起缩放 */
+.lb-surface-morph-shot {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.lb-surface-morph-initial {
+  line-height: 1;
+}
+
+.lb-surface-morph-name {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
 /* ---------- Android 顶栏卡片抽屉内卡片排布 ---------- */
 
 /* 抽屉里卡片换行排列，不横向滚动 */
@@ -4625,6 +4924,60 @@ body {
   flex-wrap: wrap;
   overflow-x: visible;
   row-gap: 8px;
+}
+
+/* ---------- 可折叠卡片 ---------- */
+
+.lb-fold-card {
+  padding: 4px 16px;
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.04);
+}
+
+.lb-fold-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.lb-fold-toggle {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  padding: 10px 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.lb-fold-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.lb-fold-arrow {
+  color: var(--on-surface-variant);
+  font-size: 13px;
+}
+
+.lb-fold-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 0 0 12px;
+}
+
+.lb-fold-section + .lb-fold-section {
+  padding-top: 12px;
+  border-top: 1px dashed var(--outline-variant);
 }
 
 /* ---------- 设置页分块与问号提示 ---------- */

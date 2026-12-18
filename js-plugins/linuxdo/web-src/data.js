@@ -16,7 +16,7 @@ const PAGE_SIZE_HINT = 25
 // ---------------------------------------------------------------- 分类
 
 /** 分类名只用于装饰，取不到不算错误，缓存空表避免反复请求 */
-async function loadCategories() {
+export async function loadCategories() {
     if (state.categories) return state.categories
     try {
         const data = await fetchJson('/categories.json')

@@ -89,8 +89,8 @@ pub(crate) fn fetch_session(plugin: &str) -> Option<u64> {
     (current.target.as_ref()?.plugin == plugin).then_some(current.session)
 }
 
-fn notify(app: &AppHandle, generation: u64, minimized: bool) {
-    let (message, release) = {
+fn notify(app: &AppHandle, generation: u64, minimized: bool, snapshot: Option<String>) {
+    let (mut message, release) = {
         let mut current = state();
         let browser = current.browser.clone();
         let message = current.event(generation, minimized);
@@ -100,6 +100,13 @@ fn notify(app: &AppHandle, generation: u64, minimized: bool) {
     if let Some(setup) = release {
         crate::surface_network::release_browser_proxy(&setup);
     }
+    if let Some(message) = message.as_mut() {
+        if minimized {
+            if let Some(image) = snapshot.filter(|value| !value.is_empty()) {
+                message["payload"]["snapshot"] = Value::String(image);
+            }
+        }
+    }
     if let Some(message) = message {
         if !minimized {
             crate::plugins::skin::drop_window(SURFACE_LABEL);
@@ -108,6 +115,22 @@ fn notify(app: &AppHandle, generation: u64, minimized: bool) {
             crate::log_error(&format!("沉浸窗口事件发送失败：{error}"));
         }
     }
+}
+
+/// 抓取沉浸窗口当前画面（需在后台线程调用，内部等待 WebView2 回调）。
+fn capture_surface_snapshot(app: &AppHandle) -> Option<String> {
+    let window = app.get_webview_window(SURFACE_LABEL)?;
+    crate::surface_snapshot::capture_preview(
+        |body| {
+            window.with_webview(move |webview| {
+                let core = unsafe { webview.controller().CoreWebView2() };
+                if let Ok(core) = core {
+                    body(&core);
+                }
+            })
+        },
+        std::time::Duration::from_millis(400),
+    )
 }
 
 /// 校验打开参数：只接受 http(s)、带主机、无 userinfo。
@@ -252,7 +275,7 @@ pub fn sync_to_main(app: &AppHandle) {
     let logical_h = f64::from(size.height) / scale;
     if logical_w < MIN_WIDTH || logical_h < MIN_HEIGHT {
         let generation = state().generation;
-        notify(app, generation, true);
+        notify(app, generation, true, None);
         let _ = surface.hide();
         return;
     }
@@ -348,13 +371,13 @@ fn open_new(
     // 关闭窗口时通知主窗口收口覆盖层
     let handle = app.clone();
     window.on_window_event(move |event| match event {
-        tauri::WindowEvent::Destroyed => notify(&handle, generation, false),
+        tauri::WindowEvent::Destroyed => notify(&handle, generation, false, None),
         // 无边框窗口没有系统「最小化」按钮，折叠统一走 `surface.container.minimize`；
         // 这里只在窗口真的被外部最小化时补发事件（任务栏/系统快捷键仍可能触发）。
         tauri::WindowEvent::Resized(_) => {
             if let Some(window) = handle.get_webview_window(SURFACE_LABEL) {
                 if window.is_minimized().unwrap_or(false) {
-                    notify(&handle, generation, true);
+                    notify(&handle, generation, true, None);
                 }
             }
         }
@@ -386,16 +409,25 @@ fn inject_skin(app: &AppHandle, resolution_id: Option<&str>, plugin_id: &str) {
     ));
 }
 
-/// 最小化：把窗口缩到任务栏并回发 `surface.container.minimized`，主窗口据此折叠为浮标。
+/// 最小化：先抓当前画面回发 `surface.container.minimized`，再把窗口缩到任务栏。
 pub fn minimize(app: &AppHandle) -> Value {
-    let Some(window) = app.get_webview_window(SURFACE_LABEL) else {
-        return json!({ "minimized": false });
-    };
-    if window.minimize().is_err() {
+    if app.get_webview_window(SURFACE_LABEL).is_none() {
         return json!({ "minimized": false });
     }
-    let generation = state().generation;
-    notify(app, generation, true);
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let snapshot = capture_surface_snapshot(&app);
+        let runner = app.clone();
+        let _ = runner.run_on_main_thread(move || {
+            let Some(window) = app.get_webview_window(SURFACE_LABEL) else {
+                return;
+            };
+            let generation = state().generation;
+            // 先发带快照的事件，避免窗口最小化触发 Resized 抢先发无快照版本
+            notify(&app, generation, true, snapshot);
+            let _ = window.minimize();
+        });
+    });
     json!({ "minimized": true })
 }
 

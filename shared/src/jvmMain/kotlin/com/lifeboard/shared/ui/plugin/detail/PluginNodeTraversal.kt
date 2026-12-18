@@ -14,6 +14,7 @@ import com.lifeboard.plugin.api.RowNode
 import com.lifeboard.plugin.api.SelectNode
 import com.lifeboard.plugin.api.SheetNode
 import com.lifeboard.plugin.api.SliderNode
+import com.lifeboard.plugin.api.TabsNode
 import com.lifeboard.plugin.api.ToggleNode
 import com.lifeboard.plugin.api.WhenNode
 
@@ -39,6 +40,7 @@ fun collectBindingRefs(root: PluginNode?): Set<BindingRef> {
                 node.fallback.forEach(::visit)
             }
             is GridNode -> node.children.forEach(::visit)
+            is TabsNode -> node.children.forEach(::visit)
             is com.lifeboard.plugin.api.TextNode -> node.body.addRefTo(refs)
             is com.lifeboard.plugin.api.StatusCardNode -> node.value.addRefTo(refs)
             is com.lifeboard.plugin.api.InputNode -> {
@@ -95,6 +97,7 @@ fun labelOfAction(root: PluginNode?, actionId: String): String? {
                 node.fallback.forEach(::visit)
             }
             is GridNode -> node.children.forEach(::visit)
+            is TabsNode -> node.children.forEach(::visit)
             is ListNode -> (node.items as? Bound.Static)?.value?.forEach { row -> row.forEach(::visit) }
             is ButtonNode -> if (node.actionId == actionId && node.label.isNotBlank()) found = node.label
             is InputNode -> if (node.actionId == actionId) found = node.submitLabel

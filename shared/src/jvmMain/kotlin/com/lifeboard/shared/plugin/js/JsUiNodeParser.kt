@@ -18,6 +18,8 @@ import com.lifeboard.plugin.api.CollapsibleNode
 import com.lifeboard.plugin.api.ColumnNode
 import com.lifeboard.plugin.api.DividerNode
 import com.lifeboard.plugin.api.Emphasis
+import com.lifeboard.plugin.api.FeedItem
+import com.lifeboard.plugin.api.FeedNode
 import com.lifeboard.plugin.api.GridNode
 import com.lifeboard.plugin.api.ImageNode
 import com.lifeboard.plugin.api.InputNode
@@ -45,6 +47,7 @@ import com.lifeboard.plugin.api.SpacerNode
 import com.lifeboard.plugin.api.StatusCardNode
 import com.lifeboard.plugin.api.TableColumn
 import com.lifeboard.plugin.api.TableNode
+import com.lifeboard.plugin.api.TabsNode
 import com.lifeboard.plugin.api.TextNode
 import com.lifeboard.plugin.api.ToggleNode
 import com.lifeboard.plugin.api.Tone
@@ -79,6 +82,8 @@ internal object JsUiNodeParser {
     /** 单次问答的题目上限：超过这个数量的「选择」已经不适合在手机上逐条点 */
     private const val MAX_QUESTION_ITEMS = 12
     private const val MAX_QUESTION_OPTIONS = 20
+    /** 与前端 `FEED_MAX_ITEMS` 一致：单次最多渲染 100 条 */
+    private const val MAX_FEED_ITEMS = 100
 
     // ---------- 详情页 UI ----------
 
@@ -202,6 +207,7 @@ internal object JsUiNodeParser {
                 children = o.optNodes("children", depth, budget),
                 spacing = JsNodePayloadParser.run { o.optString("spacing").toSpacing() },
             )
+            "tabs" -> TabsNode(children = o.optNodes("children", depth, budget))
 
             // ---- 内容 ----
             "text" -> TextNode(
@@ -261,6 +267,11 @@ internal object JsUiNodeParser {
                 rows = JsNodePayloadParser.run { o.optJSONArray("rows").toTableRows() },
             )
             "keyValue" -> KeyValueNode(entries = JsNodePayloadParser.run { o.optJSONArray("entries").toKeyValues() })
+            "feed" -> FeedNode(
+                feedItems = o.optFeedItems(),
+                actionId = o.optMachineString("actionId")?.takeIf { it.isNotBlank() },
+                emptyHint = o.optString("emptyHint").ifBlank { "暂无内容" },
+            )
 
             // ---- 交互 ----
             "button" -> {
@@ -278,6 +289,7 @@ internal object JsUiNodeParser {
                     enabled = o.optBoolean("enabled", true),
                     payload = payload,
                     launch = o.optMachineString("launch")?.takeIf { it == "surface" },
+                    launchRoute = o.optMachineString("launchRoute")?.takeIf { it.isNotBlank() },
                 )
             }
             "input" -> o.optMachineString("actionId")?.takeIf { it.isNotBlank() }?.let { actionId ->
@@ -408,6 +420,8 @@ internal object JsUiNodeParser {
         is SheetNode -> copy(id = id, locked = locked)
         is WhenNode -> copy(id = id, locked = locked)
         is GridNode -> copy(id = id, locked = locked)
+        is TabsNode -> copy(id = id, locked = locked)
+        is FeedNode -> copy(id = id, locked = locked)
         is SpacerNode -> copy(id = id, locked = locked)
         is DividerNode -> copy(id = id, locked = locked)
         is TextNode -> copy(id = id, locked = locked)
@@ -483,6 +497,34 @@ internal object JsUiNodeParser {
         val limit = minOf(arr.length(), JsTypeConverter.MAX_CHILDREN_PER_CONTAINER)
         return (0 until limit).mapNotNull { i ->
             arr.optJSONObject(i)?.let { toNode(it, depth + 1, budget) }
+        }
+    }
+
+    /**
+     * 解析 `feedItems`：非对象条目直接丢弃，最多 100 条。
+     *
+     * 标题/摘要按展示文本截断；机器标识与站内路由不截断（截断会指向错误目标），
+     * 超限按缺省处理。
+     */
+    private fun PluginJsonObject.optFeedItems(): List<FeedItem> {
+        val arr = optJSONArray("feedItems") ?: return emptyList()
+        val limit = minOf(arr.length(), MAX_FEED_ITEMS)
+        return (0 until limit).mapNotNull { i ->
+            val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+            val id = obj.optMachineString("id")?.takeIf { it.isNotBlank() }
+            val actionId = obj.optMachineString("actionId")?.takeIf { it.isNotBlank() }
+            val launchRoute = obj.optMachineString("launchRoute")?.takeIf { it.isNotBlank() }
+            val payload = obj.optMachineString("payload")
+            FeedItem(
+                id = id,
+                title = truncateDisplay(obj.optString("title"), JsTypeConverter.MAX_DISPLAY_TEXT_BYTES),
+                subtitle = truncateDisplay(obj.optString("subtitle"), JsTypeConverter.MAX_DISPLAY_TEXT_BYTES),
+                timestamp = obj.optLong("timestamp", 0L).coerceAtLeast(0L),
+                thumbnailUri = obj.optString("thumbnailUri"),
+                actionId = actionId,
+                payload = payload,
+                launchRoute = launchRoute,
+            )
         }
     }
 

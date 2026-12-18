@@ -198,6 +198,18 @@ data class GridNode(
     override val locked: Boolean = false,
 ) : NodeContainer
 
+/**
+ * 页签容器：直接子节点各是一个页签。
+ *
+ * 子节点是 `column` 时取它的 `title` 作页签名、`children` 作内容；出现在详情页
+ * 根上时由前端提升为页面级页签，嵌套在卡片里时就地切换。
+ */
+data class TabsNode(
+    override val children: List<PluginNode>,
+    override val id: String? = null,
+    override val locked: Boolean = false,
+) : NodeContainer
+
 // ---------------------------------------------------------------------------
 // 内容节点
 // ---------------------------------------------------------------------------
@@ -349,6 +361,34 @@ data class ListNode(
     override val id: String? = null,
     override val locked: Boolean = false,
 ) : NodeContent
+
+/**
+ * 信息流节点：一组可点条目（RSS、动态、消息列表等）。
+ *
+ * 条目字段与 Web 端 `NodeFeed` / `feedItemsOf` 对齐；行带 [FeedItem.launchRoute]
+ * 时点击交给宿主打开沉浸页站内位置，否则回传 `actionId` + `payload`。
+ */
+data class FeedNode(
+    val feedItems: List<FeedItem> = emptyList(),
+    val actionId: String? = null,
+    val emptyHint: String = "暂无内容",
+    override val id: String? = null,
+    override val locked: Boolean = false,
+) : NodeContent
+
+/** `feed` 节点的一条条目；空标题/空摘要由前端过滤 */
+data class FeedItem(
+    val id: String? = null,
+    val title: String = "",
+    val subtitle: String = "",
+    /** Unix 毫秒；<= 0 表示没有时间 */
+    val timestamp: Long = 0L,
+    /** 缩略图地址；只接受 https: 与 data:image 内联图片，过滤在前端完成 */
+    val thumbnailUri: String = "",
+    val actionId: String? = null,
+    val payload: String? = null,
+    val launchRoute: String? = null,
+)
 
 /** 表格。单元格是纯文本——表格里放富内容会立刻超出「表格」的表达力 */
 data class TableNode(

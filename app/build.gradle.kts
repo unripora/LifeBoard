@@ -3,6 +3,17 @@ plugins {
     alias(libs.plugins.kotlin.android)
 }
 
+// Android 分发：v7 / v8 分开打包（见 AGENTS.md「Android 分发：v7 / v8 分开打包」）。
+// 默认只打 v8（arm64-v8a，测试常用）；需要 v7 包时传 -PlifeboardAbi=armeabi-v7a，
+// 多 ABI 用逗号分隔（如 -PlifeboardAbi=arm64-v8a,armeabi-v7a）。
+val configuredAbis: List<String> =
+    (findProperty("lifeboardAbi") as String?)
+        ?.split(",")
+        ?.map { it.trim() }
+        ?.filter { it.isNotEmpty() }
+        ?.takeIf { it.isNotEmpty() }
+        ?: listOf("arm64-v8a")
+
 android {
     namespace = "com.lifeboard.app"
     compileSdk = 36
@@ -30,6 +41,12 @@ android {
         // 原 :server 的 androidTest 已并入本模块（M3-3.6）。
         // CredentialVault 依赖 Android Keystore / GCM，JVM 单测覆盖不到，只能真机跑。
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // jniLibs.srcDir 会打包 build/rust-jni 下所有 ABI 目录：本机试编过模拟器用的
+        // x86_64 时，APK 会凭空多出约 30MB。这里只保留 configuredAbis（默认 v8），
+        // 防止模拟器产物或其他 ABI 混进分发包。
+        ndk {
+            abiFilters += configuredAbis
+        }
     }
 
     // 内测分发用的签名：复用 AGP 自带的 debug 证书，这样 release 包也能直接安装，
@@ -131,6 +148,7 @@ tasks.matching { it.name == "mergeDebugAssets" || it.name.contains("Debug") && i
 android.sourceSets.getByName("main").jniLibs.srcDir(
     rootProject.layout.projectDirectory.dir("build/rust-jni"),
 )
+
 android.sourceSets.getByName("main").java.srcDir(
     rootProject.layout.projectDirectory.dir("app/src/uniffi/java"),
 )

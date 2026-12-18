@@ -9,7 +9,14 @@ fn scope_boundary_关闭核心范围不导出外观或沉浸配置() {
     let (path, db) = temp_db("scope-settings-disabled");
     let settings = ScopeSettings::with_scopes("pluginData");
     settings.put("custom_css", "private-css");
-    crate::services::surface_config::save(Some(&settings), "com.p", &["http://127.0.0.1:3000".into()], false).unwrap();
+    crate::services::surface_config::save(
+        Some(&settings),
+        "com.p",
+        &["http://127.0.0.1:3000".into()],
+        false,
+        crate::services::surface_config::BACK_MINIMIZE,
+    )
+    .unwrap();
     let snapshot = export_snapshot(&db, "local", Some(&settings)).unwrap();
     assert!(snapshot.settings.is_empty());
     drop(db);

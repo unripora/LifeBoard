@@ -306,7 +306,7 @@ function PluginPageContent({
 }: {
   pluginId: string
   instanceId: string
-  info: { trusted: boolean }
+  info: { trusted: boolean; displayName: string; logo?: string | null }
   root: PluginNodeDto | null
   page: PluginWebPageDto | null | undefined
   busy: boolean
@@ -362,7 +362,12 @@ function PluginPageContent({
                 } catch {
                   return
                 }
-                await surfaceContainer.open({ pluginId, instanceId })
+                await surfaceContainer.open({
+                  pluginId,
+                  instanceId,
+                  label: info.displayName,
+                  icon: info.logo ?? undefined,
+                })
               })()
             }}
           >

@@ -67,13 +67,10 @@ const mockTabs: PanelTabDto[] = [
   { tabId: 'builtin_panel', name: '面板', order: 0, isBuiltin: true, enabled: true, route: 'panel' },
   { tabId: 'builtin_rules', name: '规则', order: 1, isBuiltin: true, enabled: true, route: 'rules' },
   { tabId: 'builtin_trend', name: '趋势', order: 2, isBuiltin: true, enabled: true, route: 'trend' },
-  { tabId: 'builtin_metrics', name: '指标', order: 3, isBuiltin: true, enabled: true, route: 'metrics' },
-  { tabId: 'builtin_remind', name: '提醒', order: 4, isBuiltin: true, enabled: true, route: 'remind' },
-  { tabId: 'builtin_notice', name: '通知源', order: 5, isBuiltin: true, enabled: true, route: 'notice' },
-  { tabId: 'builtin_plugin', name: '插件', order: 6, isBuiltin: true, enabled: true, route: 'plugin' },
-  { tabId: 'builtin_debug', name: '自检', order: 7, isBuiltin: true, enabled: true, route: 'debug' },
-  { tabId: 'builtin_settings', name: '设置', order: 8, isBuiltin: true, enabled: true, route: 'settings' },
-  { tabId: 'builtin_tasks', name: '任务', order: 9, isBuiltin: true, enabled: true, route: 'tasks' },
+  { tabId: 'builtin_tasks', name: '任务', order: 3, isBuiltin: true, enabled: true, route: 'tasks' },
+  { tabId: 'builtin_devtools', name: '开发与检测', order: 4, isBuiltin: true, enabled: true, route: 'devtools' },
+  { tabId: 'builtin_plugin', name: '插件', order: 5, isBuiltin: true, enabled: true, route: 'plugin' },
+  { tabId: 'builtin_settings', name: '设置', order: 6, isBuiltin: true, enabled: true, route: 'settings' },
 ]
 /** 本地日期（yyyy-MM-dd），与 Kotlin 侧 `Dates.todayString()` 同格式 */
 function mockToday(): string {
@@ -1904,15 +1901,22 @@ const mockBridge: NativeBridge = {
       }
       case 'surface.config.get': {
         const { pluginId } = params as { pluginId: string }
-        return { pluginId, urls: [], preferFastest: false, maxUrls: 5 }
+        return {
+          pluginId,
+          urls: [],
+          preferFastest: false,
+          backBehavior: 'minimize' as const,
+          maxUrls: 5,
+        }
       }
       case 'surface.config.set': {
-        const { pluginId, urls, preferFastest } = params as {
+        const { pluginId, urls, preferFastest, backBehavior } = params as {
           pluginId: string
           urls: string[]
           preferFastest: boolean
+          backBehavior: 'minimize' | 'close'
         }
-        return { pluginId, urls, preferFastest }
+        return { pluginId, urls, preferFastest, backBehavior }
       }
       case 'surface.probe': {
         const { pluginId } = params as { pluginId: string }

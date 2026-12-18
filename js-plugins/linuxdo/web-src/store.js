@@ -12,6 +12,11 @@ export const state = {
     // categoryId -> 分类名，取不到时为 {}
     categories: null,
     list: { items: [], page: 0, hasMore: true, loading: false, error: null },
+    // 收藏 / 浏览历史：结构与 list 相同，按 kind 分别维护分页与加载态
+    library: {
+        bookmarks: { items: [], page: 0, hasMore: true, loading: false, error: null, loaded: false },
+        history: { items: [], page: 0, hasMore: true, loading: false, error: null, loaded: false },
+    },
     topic: {
         id: 0, title: '', posts: [], page: 0, hasMore: false, total: 0,
         loading: false, error: null, bookmarked: false,

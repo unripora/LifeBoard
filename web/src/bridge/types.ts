@@ -322,6 +322,8 @@ export interface SurfaceConfigDto {
   pluginId: string
   urls: string[]
   preferFastest: boolean
+  /** 在沉浸页首页连续两次返回时的动作：最小化到应用（默认）或关闭沉浸页 */
+  backBehavior: 'minimize' | 'close'
   /** 地址数量上限；`get` 会带，`set` 可不带 */
   maxUrls?: number
 }
@@ -1626,7 +1628,12 @@ export interface BridgeMethods {
     result: SurfaceConfigDto
   }
   'surface.config.set': {
-    params: { pluginId: string; urls: string[]; preferFastest: boolean }
+    params: {
+      pluginId: string
+      urls: string[]
+      preferFastest: boolean
+      backBehavior: 'minimize' | 'close'
+    }
     result: SurfaceConfigDto
   }
   /** 立即探测全部候选地址（TCP 连接，不发送应用层请求） */

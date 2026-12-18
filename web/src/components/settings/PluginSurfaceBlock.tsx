@@ -18,6 +18,7 @@ export function PluginSurfaceBlock({ pluginId }: { pluginId: string }) {
   const [open, setOpen] = useState(false)
   const [text, setText] = useState('')
   const [preferFastest, setPreferFastest] = useState(false)
+  const [backBehavior, setBackBehavior] = useState<'minimize' | 'close'>('minimize')
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
   const [probe, setProbe] = useState<SurfaceProbeDto | null>(null)
@@ -28,6 +29,7 @@ export function PluginSurfaceBlock({ pluginId }: { pluginId: string }) {
       setData(config)
       setText(config.urls.join('\n'))
       setPreferFastest(config.preferFastest)
+      setBackBehavior(config.backBehavior === 'close' ? 'close' : 'minimize')
     } catch (error) {
       setMessage(error instanceof Error ? error.message : String(error))
     }
@@ -45,9 +47,15 @@ export function PluginSurfaceBlock({ pluginId }: { pluginId: string }) {
         .split(/[\n,，]/)
         .map((item) => item.trim())
         .filter(Boolean)
-      const next = await bridge.call('surface.config.set', { pluginId, urls, preferFastest })
+      const next = await bridge.call('surface.config.set', {
+        pluginId,
+        urls,
+        preferFastest,
+        backBehavior,
+      })
       setData(next)
       setText(next.urls.join('\n'))
+      setBackBehavior(next.backBehavior === 'close' ? 'close' : 'minimize')
       setProbe(null)
       setMessage(next.urls.length === 0 ? '已清空地址，将回退到插件自身声明' : '地址已保存')
     } catch (error) {
@@ -97,6 +105,20 @@ export function PluginSurfaceBlock({ pluginId }: { pluginId: string }) {
           onChange={(event) => setPreferFastest(event.target.checked)}
         />
         <span>进入时自动测速，选最快的可达地址</span>
+      </label>
+
+      <label className="lb-field lb-mt-2">
+        <span>
+          返回手势（页面回到首页后连续返回两次）
+          <HintTip text="安卓返回手势会先在网页历史里后退；已经在首页时，连续返回两次才执行这里的动作。" />
+        </span>
+        <select
+          value={backBehavior}
+          onChange={(event) => setBackBehavior(event.target.value === 'close' ? 'close' : 'minimize')}
+        >
+          <option value="minimize">最小化到应用（默认）</option>
+          <option value="close">关闭沉浸页</option>
+        </select>
       </label>
 
       {probe && probe.candidates.length > 0 && (

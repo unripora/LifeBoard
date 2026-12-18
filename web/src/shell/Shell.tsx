@@ -16,7 +16,9 @@ import { surfaceContainer } from '../surface'
 import { TabManagerDialog } from './TabManagerDialog'
 import { TaskIndicator } from './TaskIndicator'
 import { TopBar, type ShellPlatform } from './TopBar'
-import { AndroidTopbarSheet, PULL_TRIGGER } from './AndroidTopbarSheet'
+import { AndroidTopbarSheet } from './AndroidTopbarSheet'
+import { SurfaceMorph } from './SurfaceMorph'
+import { attachTabSwipe } from './AndroidTabSwipe'
 import { defaultTabIcon } from './defaultTabIcon'
 
 /** 侧栏宽度偏好（U5）：存字符串到 settings，与其它设置项同一落库点 */
@@ -65,81 +67,15 @@ export function Shell() {
   const loadChrome = useChrome((state) => state.load)
   const navResize = useRef<{ startX: number; base: number } | null>(null)
   const contentRef = useRef<HTMLElement | null>(null)
-  const shellRef = useRef<HTMLDivElement | null>(null)
   const [sheetOpen, setSheetOpen] = useState(false)
   const navigate = useNavigate()
   const location = useLocation()
+  // 上一次渲染的路径与本次页签切换的进入方向（供 CSS 滑入动画选择方向）
+  const pageTransitionRef = useRef({ path: location.pathname, className: 'lb-page--fade' })
 
   useEffect(() => {
     void load()
   }, [load])
-
-  // Android 没有顶栏：列表滑到顶部后继续下拉，把整个壳向下拖出顶部卡片区。
-  // 拖动过程实时跟随手指（带阻尼），松手后按位移决定展开还是回弹；
-  // 只看 lb-content 的 scrollTop，页面内部滚动时不会误触。
-  useEffect(() => {
-    if (PLATFORM !== 'android' || sheetOpen) return
-    let startY: number | null = null
-    // 已进入下拉手势，后续 move 由这里接管
-    let pulling = false
-    // 最后一帧的实际位移，决定松手后是展开还是回弹
-    let lastOffset = 0
-    const applyOffset = (offset: number) => {
-      const shell = shellRef.current
-      if (shell) shell.style.transform = offset > 0 ? `translate3d(0, ${offset}px, 0)` : ''
-    }
-    const onTouchStart = (event: TouchEvent) => {
-      const scroller = contentRef.current
-      if (!scroller || scroller.scrollTop > 0) {
-        startY = null
-        return
-      }
-      startY = event.touches[0]?.clientY ?? null
-      pulling = false
-    }
-    const onTouchMove = (event: TouchEvent) => {
-      if (startY == null) return
-      const scroller = contentRef.current
-      // 内容开始滚动就放弃这次下拉，避免滚动与回弹互相拉扯
-      if (!scroller || scroller.scrollTop > 0) {
-        startY = null
-        applyOffset(0)
-        return
-      }
-      const raw = (event.touches[0]?.clientY ?? startY) - startY
-      if (raw <= 0) return
-      pulling = true
-      // 超过阈值后放慢，避免页面被拉出过长空白
-      const offset = raw <= PULL_TRIGGER ? raw : PULL_TRIGGER + (raw - PULL_TRIGGER) * 0.4
-      lastOffset = Math.min(offset, 160)
-      applyOffset(lastOffset)
-    }
-    const onTouchEnd = () => {
-      if (startY == null) return
-      const shell = shellRef.current
-      // 过渡：从当前位移平滑回到原位/展开位
-      if (shell) {
-        shell.classList.add('lb-shell-anim')
-        applyOffset(0)
-        window.setTimeout(() => shell.classList.remove('lb-shell-anim'), 220)
-      }
-      if (pulling && lastOffset >= PULL_TRIGGER) setSheetOpen(true)
-      startY = null
-      pulling = false
-      lastOffset = 0
-    }
-    window.addEventListener('touchstart', onTouchStart, { passive: true })
-    window.addEventListener('touchmove', onTouchMove, { passive: true })
-    window.addEventListener('touchend', onTouchEnd, { passive: true })
-    window.addEventListener('touchcancel', onTouchEnd, { passive: true })
-    return () => {
-      applyOffset(0)
-      window.removeEventListener('touchstart', onTouchStart)
-      window.removeEventListener('touchmove', onTouchMove)
-      window.removeEventListener('touchend', onTouchEnd)
-      window.removeEventListener('touchcancel', onTouchEnd)
-    }
-  }, [sheetOpen])
 
   // 本地预览用：浏览器模式不渲染自绘顶栏，点不到入口卡。
   // 带 ?surface=<pluginId> 直接进入覆盖层，方便核对 P0 效果；桌面壳内无此参数不触发。
@@ -255,6 +191,16 @@ export function Shell() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [location.pathname, navigate])
 
+  // 手机端左右滑动切换页签：仅在 Android 端生效，且只在页签页（首页）内响应
+  useEffect(() => {
+    if (PLATFORM !== 'android') return
+    return attachTabSwipe(
+      () => enabledTabs(usePanels.getState().data).map(tabPath),
+      () => location.pathname,
+      (path) => navigate(path),
+    )
+  }, [location.pathname, navigate])
+
   // 宿主要求跳转（M9）：通知点击直达插件详情。壳负责把事件落到路由上
   useEffect(() => {
     return bridge.on('app.navigate', (payload) => {
@@ -266,10 +212,57 @@ export function Shell() {
   const tabs = enabledTabs(data)
   // 数据到齐但没有可用页签时，给三个必备入口，避免壳里一片空白
   const fallback = ready && !error && tabs.length === 0
+  // 顶部卡片抽屉只在页签页（首页）生效，进入插件详情等子页面不响应下拉
+  const onTabPage = tabs.some((tab) => tabPath(tab) === location.pathname)
+
+  // 页签切换方向：仅页签之间切换时区分从左/右滑入；子页面切换走淡入
+  if (pageTransitionRef.current.path !== location.pathname) {
+    const prevIndex = tabs.findIndex((tab) => tabPath(tab) === pageTransitionRef.current.path)
+    const nextIndex = tabs.findIndex((tab) => tabPath(tab) === location.pathname)
+    const className =
+      prevIndex >= 0 && nextIndex >= 0 && prevIndex !== nextIndex
+        ? nextIndex > prevIndex
+          ? 'lb-page--from-right'
+          : 'lb-page--from-left'
+        : 'lb-page--fade'
+    pageTransitionRef.current = { path: location.pathname, className }
+  }
+  // 抽屉展开时页面内容区被锁住滚动，离开页签页必须收起
+
+  // 切换到子页面时收起抽屉，返回页签页不会莫名展开
+  useEffect(() => {
+    if (!onTabPage) setSheetOpen(false)
+  }, [onTabPage])
+
+  // 切页签后内容区回到顶部：.lb-content 是常驻节点，不重置会把上个页签的
+  // 滚动位置带过来；落到顶部以下的页面再下拉也唤不出抽屉
+  useEffect(() => {
+    const element = contentRef.current
+    if (element) element.scrollTop = 0
+  }, [location.pathname])
+
+  // 滚动条只在滚动时出现：滚动期间挂 data-scrolling，停止约 0.7s 后移除交由 CSS 淡出
+  useEffect(() => {
+    const element = contentRef.current
+    if (!element) return
+    let timer: number | undefined
+    const onScroll = () => {
+      element.dataset.scrolling = 'true'
+      window.clearTimeout(timer)
+      timer = window.setTimeout(() => {
+        delete element.dataset.scrolling
+      }, 700)
+    }
+    element.addEventListener('scroll', onScroll, { passive: true })
+    return () => {
+      window.clearTimeout(timer)
+      element.removeEventListener('scroll', onScroll)
+      delete element.dataset.scrolling
+    }
+  }, [])
 
   return (
     <div
-      ref={shellRef}
       className="lb-shell"
       data-nav-collapsed={navCollapsed ? 'true' : 'false'}
       data-platform={PLATFORM}
@@ -280,7 +273,12 @@ export function Shell() {
 
       <div className="lb-body">
         {PLATFORM === 'android' && (
-          <AndroidTopbarSheet open={sheetOpen} onClose={() => setSheetOpen(false)} />
+          <AndroidTopbarSheet
+            open={sheetOpen && onTabPage}
+            onOpen={onTabPage ? () => setSheetOpen(true) : () => undefined}
+            onClose={() => setSheetOpen(false)}
+            enabled={onTabPage}
+          />
         )}
 
         <nav className="lb-nav" aria-label="页签">
@@ -374,14 +372,19 @@ export function Shell() {
         </nav>
 
         <main className="lb-content" ref={contentRef}>
-          <Outlet />
+          <div
+            key={location.pathname}
+            className={`lb-page ${pageTransitionRef.current.className}`}
+          >
+            <Outlet />
+          </div>
         </main>
       </div>
 
       {managerOpen && <TabManagerDialog onClose={() => setManagerOpen(false)} />}
 
       {/* 点抽屉外区域收起；卡片区已把点击拦在自己的范围内 */}
-      {PLATFORM === 'android' && sheetOpen && (
+      {PLATFORM === 'android' && sheetOpen && onTabPage && (
         <button
           type="button"
           className="lb-topdeck-backdrop"
@@ -392,6 +395,8 @@ export function Shell() {
 
       {/* 沉浸式覆盖层：单实例、铺满视口，状态由 store/surface 驱动 */}
       <SurfaceHost />
+      {/* 沉浸页折叠/恢复的替身卡过渡（纯 CSS 动画，层级在浮标下方） */}
+      <SurfaceMorph />
     </div>
   )
 }

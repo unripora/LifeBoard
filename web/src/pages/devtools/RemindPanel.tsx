@@ -1,6 +1,5 @@
 import { useEffect } from 'react'
-import { Card, PageTitle } from '../components/Card'
-import { useRemind } from '../store/remind'
+import { useRemind } from '../../store/remind'
 
 type Level = 'NONE' | 'WEAK' | 'STRONG'
 
@@ -11,13 +10,13 @@ const LEVELS: Array<{ value: Level; label: string }> = [
 ]
 
 /**
- * 提醒自检页（S5）。
+ * 提醒自检面板（原「提醒」页签）。
  *
  * 结构对照 `RemindTestScreen`：权限状态 → 三档测试 → 任务列表 → 执行日志。
  * 桌面端没有系统权限模型时权限组为空，页面如实显示「无权限项」，
  * 不画一只点了没反应的「去开启」按钮。
  */
-export function RemindPage() {
+export function RemindPanel() {
   const data = useRemind((s) => s.data)
   const ready = useRemind((s) => s.ready)
   const error = useRemind((s) => s.error)
@@ -39,17 +38,15 @@ export function RemindPage() {
   const missing = data.permissions.filter((item) => !item.granted)
 
   return (
-    <div className="lb-stack">
-      <PageTitle>提醒</PageTitle>
-
-      <Card>
-        <strong>{missing.length === 0 ? '提醒权限已就绪' : '提醒权限待开启'}</strong>
+    <>
+      <section className="lb-fold-section">
+        <div className="lb-section-heading">
+          {missing.length === 0 ? '提醒权限已就绪' : '提醒权限待开启'}
+        </div>
         {data.permissions.length === 0 ? (
-          <div className="lb-card-muted lb-mt-2">
-            当前平台没有需要检查的提醒权限项
-          </div>
+          <div className="lb-card-muted">当前平台没有需要检查的提醒权限项</div>
         ) : (
-          <div className="lb-stack-2 lb-mt-2">
+          <div className="lb-stack-2">
             {data.permissions.map((item) => (
               <div key={item.key} className="lb-windowrow">
                 <div>
@@ -68,10 +65,10 @@ export function RemindPage() {
             重新检测
           </button>
         </div>
-      </Card>
+      </section>
 
-      <Card>
-        <strong>三档提醒测试</strong>
+      <section className="lb-fold-section">
+        <div className="lb-section-heading">三档提醒测试</div>
         <div className="lb-card-muted lb-my-2">
           测试任务的阈值设为 999，永远不达成，因此随时可以触发提醒。
         </div>
@@ -90,16 +87,14 @@ export function RemindPage() {
             清理测试任务
           </button>
         </div>
-      </Card>
+      </section>
 
-      <Card>
-        <strong>任务列表</strong>
+      <section className="lb-fold-section">
+        <div className="lb-section-heading">任务列表</div>
         {data.tasks.length === 0 ? (
-          <div className="lb-card-muted lb-mt-2">
-            暂无启用任务，先创建一个测试任务
-          </div>
+          <div className="lb-card-muted">暂无启用任务，先创建一个测试任务</div>
         ) : (
-          <div className="lb-stack-2 lb-mt-2">
+          <div className="lb-stack-2">
             {data.tasks.map((task) => (
               <div key={task.id} className="lb-windowrow">
                 <div>
@@ -119,16 +114,14 @@ export function RemindPage() {
             ))}
           </div>
         )}
-      </Card>
+      </section>
 
-      <Card>
-        <strong>执行日志</strong>
+      <section className="lb-fold-section">
+        <div className="lb-section-heading">执行日志</div>
         {log.length === 0 ? (
-          <div className="lb-card-muted lb-mt-2">
-            尚无操作
-          </div>
+          <div className="lb-card-muted">尚无操作</div>
         ) : (
-          <div className="lb-stack-xs lb-mt-2">
+          <div className="lb-stack-xs">
             {log.map((line, index) => (
               <div key={`${line}-${index}`} className="lb-card-muted">
                 {line}
@@ -136,7 +129,7 @@ export function RemindPage() {
             ))}
           </div>
         )}
-      </Card>
-    </div>
+      </section>
+    </>
   )
 }
