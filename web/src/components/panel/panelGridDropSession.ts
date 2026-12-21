@@ -138,6 +138,24 @@ export function previewStackDropPoint(args: {
   return plan.kind === 'stack' ? { targetId: plan.targetId, total: plan.total } : null
 }
 
+/** 停留满300ms的叠放预览：指定目标时只算纯成员/尺寸与将成数量，不写任何存储。 */
+export function previewStackForTarget(args: {
+  state: DropState | null
+  targetId: string
+  grid: Pick<DropGeometry, 'engine' | 'getColumn'>
+  stacks: readonly StackRecord[]
+}): { targetId: string; total: number } | null {
+  const { state, targetId, grid, stacks } = args
+  if (!state || !targetId || targetId === state.dragged) return null
+  const columns = Math.max(1, grid.getColumn())
+  const sizes = mergeSavedSizes(sizesFromGridNodes(grid.engine.nodes, columns), state.restoreItems)
+  if (!sameStackSize(sizes.get(state.dragged), sizes.get(targetId))) return null
+  const created = dropCardOntoStack(stacks, sizes, state.dragged, targetId, (anchor, incoming) => `stack-${anchor}-${incoming}-preview`)
+  if (!created.ok) return null
+  const mine = created.stacks.find((item) => item.cards.includes(state.dragged))
+  return { targetId, total: mine?.cards.length ?? 0 }
+}
+
 /** 当前 GridStack 引擎节点 → 12 列基准的最终布局（松手后供落点盲区兜底，不改动布局）。 */
 export function finalLayoutFromGrid(grid: {
   engine: { nodes: readonly { id?: unknown; x?: number; y?: number; w?: number; h?: number }[] }
