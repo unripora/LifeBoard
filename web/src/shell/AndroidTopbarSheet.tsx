@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { TopbarCards } from './TopbarCards'
+import { editSessionSnapshot, enterEditDomain, leaveEditDomain, subscribeEditSession } from './editSession'
 
 /** 顶部把手条高度：只剩卡片区间距，不再留白条与收起按钮 */
 const HEAD_H = 6
@@ -80,6 +81,7 @@ export function AndroidTopbarSheet({
   const deckRef = useRef<HTMLDivElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
+  const barRef = useRef<HTMLDivElement>(null)
   const [bodyHeight, setBodyHeight] = useState(120)
   // 拖动中的临时高度（px）；null 表示已落位，由 open 决定高度
   const [dragHeight, setDragHeight] = useState<number | null>(null)
@@ -93,15 +95,47 @@ export function AndroidTopbarSheet({
   onCloseRef.current = onClose
   enabledRef.current = enabled
 
+  // 移动端编辑态独立于面板网格：点「编辑顶栏」进入，确认后退出；展开时才有可见入口
+  const [editing, setEditing] = useState(false)
+  // 面板在「编辑布局」时，下拉手势也不能唤出顶栏（包括正在编辑中的半途下拉）；
+  // 不只是 header 编辑态锁内容，panel 编辑域同样屏蔽整个顶部卡片抽屉。
+  const [, bumpSheetDomain] = useState(0)
+  useEffect(() => subscribeEditSession(() => bumpSheetDomain((v) => v + 1)), [])
+  const layoutEditing = editSessionSnapshot() !== null
+  const toggleEditing = () => {
+    if (editing) {
+      setEditing(false)
+      leaveEditDomain('header')
+      return
+    }
+    if (!enterEditDomain('header')) return
+    setEditing(true)
+  }
+  useEffect(() => {
+    if (!open && editing) {
+      setEditing(false)
+      leaveEditDomain('header')
+    }
+    return () => undefined
+  }, [open, editing])
+  useEffect(() => {
+    if (layoutEditing && open) onCloseRef.current()
+  }, [layoutEditing, open])
+  useEffect(() => () => leaveEditDomain('header'), [])
+
   // 卡片区常驻挂载：收起时也能及时量到真实高度，展开过程无跳变
-  const cards = useMemo(() => <TopbarCards showEditButton={false} />, [])
+  const cards = useMemo(
+    () => <TopbarCards showEditButton={false} editing={editing} onEditingChange={setEditing} />,
+    [editing],
+  )
 
   useEffect(() => {
     const inner = contentRef.current
     if (!inner) return
     const measure = () => {
       const limit = Math.min(Math.round(window.innerHeight * 0.52), DECK_MAX)
-      const next = Math.max(Math.min(inner.scrollHeight, limit), 60)
+      const barHeight = barRef.current?.getBoundingClientRect().height ?? 0
+      const next = Math.max(Math.min(inner.scrollHeight + barHeight, limit), 60)
       setBodyHeight(next)
       expandedRef.current = HEAD_H + next
     }
@@ -165,7 +199,7 @@ export function AndroidTopbarSheet({
 
     const onTouchStart = (event: TouchEvent) => {
       phase = 'idle'
-      if (!enabledRef.current || !layoutMatches() || event.touches.length !== 1) return
+      if (!enabledRef.current || !layoutMatches() || event.touches.length !== 1 || editSessionSnapshot() !== null) return
       if (!isPullStart(event)) return
       const scroller = contentScroller()
       if (!scroller || scroller.scrollTop > 0) return
@@ -179,6 +213,11 @@ export function AndroidTopbarSheet({
 
     const onTouchMove = (event: TouchEvent) => {
       if (phase === 'idle' || phase === 'pass') return
+      // 面板正在编辑（或编辑接管）时，哪怕是已经 pending/pull 中的下拉也立刻作废，不能打开顶栏
+      if (editSessionSnapshot() !== null) {
+        settle(false)
+        return
+      }
       if (event.touches.length !== 1) {
         settle(false)
         return
@@ -269,7 +308,7 @@ export function AndroidTopbarSheet({
 
     const onTouchStart = (event: TouchEvent) => {
       phase = 'idle'
-      if (!enabledRef.current || !layoutMatches() || event.touches.length !== 1) return
+      if (!enabledRef.current || !layoutMatches() || event.touches.length !== 1 || editSessionSnapshot() !== null) return
       const touch = event.touches[0]
       startX = touch.clientX
       startY = touch.clientY
@@ -366,6 +405,28 @@ export function AndroidTopbarSheet({
     >
       <div className="lb-topdeck-head" aria-hidden="true" />
       <div ref={bodyRef} className="lb-topdeck-body" style={{ height: `${bodyHeight}px` }}>
+        <div
+          ref={barRef}
+          className="lb-topdeck-bar"
+          onTouchStart={(event) => {
+            // 工具栏上的按钮/滚动交给它们自己，不启动下拉/收起抽屉手势
+            event.stopPropagation()
+          }}
+        >
+          <span className="lb-topdeck-title">顶部卡片</span>
+          {open && (
+            <button
+              type="button"
+              className={`lb-btn lb-btn-mini lb-topdeck-edit${editing ? ' lb-topdeck-edit--active' : ''}`}
+              aria-label={editing ? '完成编辑顶栏卡片' : '编辑顶栏卡片'}
+              aria-pressed={editing}
+              onClick={toggleEditing}
+            onPointerDown={(event) => event.stopPropagation()}
+            >
+              {editing ? '完成' : '编辑顶栏'}
+            </button>
+          )}
+        </div>
         <div ref={contentRef} className="lb-topdeck-inner">
           {cards}
         </div>

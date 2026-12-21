@@ -17,8 +17,9 @@ import { TabManagerDialog } from './TabManagerDialog'
 import { TaskIndicator } from './TaskIndicator'
 import { TopBar, type ShellPlatform } from './TopBar'
 import { AndroidTopbarSheet } from './AndroidTopbarSheet'
+import { editSessionSnapshot, subscribeEditSession } from './editSession'
 import { SurfaceMorph } from './SurfaceMorph'
-import { attachTabSwipe } from './AndroidTabSwipe'
+import { attachTabBarDrag, attachTabSwipe } from './AndroidTabSwipe'
 import { defaultTabIcon } from './defaultTabIcon'
 
 /** 侧栏宽度偏好（U5）：存字符串到 settings，与其它设置项同一落库点 */
@@ -201,6 +202,12 @@ export function Shell() {
     )
   }, [location.pathname, navigate])
 
+  // 手机端顶部页签条显式横向拖动滚动：不依赖 WebView 原生横向平移
+  useEffect(() => {
+    if (PLATFORM !== 'android') return
+    return attachTabBarDrag()
+  }, [])
+
   // 宿主要求跳转（M9）：通知点击直达插件详情。壳负责把事件落到路由上
   useEffect(() => {
     return bridge.on('app.navigate', (payload) => {
@@ -210,6 +217,12 @@ export function Shell() {
   }, [navigate])
 
   const tabs = enabledTabs(data)
+  // 顶栏编辑时下方内容区整体不可交互（滚动/点击均不放到面板）；退出即恢复
+  const [, setEditDomainRevision] = useState(0)
+  useEffect(() => subscribeEditSession(() => setEditDomainRevision((v) => v + 1)), [])
+  const editDomain = editSessionSnapshot()
+  const headerEditing = editDomain === 'header'
+  const panelEditingAny = editDomain === 'panel'
   // 数据到齐但没有可用页签时，给三个必备入口，避免壳里一片空白
   const fallback = ready && !error && tabs.length === 0
   // 顶部卡片抽屉只在页签页（首页）生效，进入插件详情等子页面不响应下拉
@@ -275,9 +288,9 @@ export function Shell() {
         {PLATFORM === 'android' && (
           <AndroidTopbarSheet
             open={sheetOpen && onTabPage}
-            onOpen={onTabPage ? () => setSheetOpen(true) : () => undefined}
+            onOpen={onTabPage && !panelEditingAny ? () => setSheetOpen(true) : () => undefined}
             onClose={() => setSheetOpen(false)}
-            enabled={onTabPage}
+            enabled={onTabPage && !panelEditingAny}
           />
         )}
 
@@ -371,7 +384,12 @@ export function Shell() {
           />
         </nav>
 
-        <main className="lb-content" ref={contentRef}>
+        <main
+          className="lb-content"
+          ref={contentRef}
+          data-locked-by={headerEditing ? 'header' : undefined}
+          aria-disabled={headerEditing || undefined}
+        >
           <div
             key={location.pathname}
             className={`lb-page ${pageTransitionRef.current.className}`}

@@ -10,8 +10,11 @@ import { usePanelActions, usePanelEdit, usePanelFit } from './panelContext'
  *
  * props 只有两个字符串（cardId / tabId），数据全部从 Zustand store 订阅：
  * 拖动、缩放期间父组件即使重渲染，memo 也会跳过这里，卡片内容不跟着逐帧重建。
+ *
+ * `deck` 为 true 时是面板「叠放」模式：卡框尺寸由上层按组 `w×h` 固定给出，
+ * 不再按内容高度回写网格行数（也不触发 fitToContent）。
  */
-function PanelCardItemBase({ cardId, tabId }: { cardId: string; tabId: string }) {
+function PanelCardItemBase({ cardId, tabId, deck = false }: { cardId: string; tabId: string; deck?: boolean }) {
   const actions = usePanelActions()
   const card = usePanels((s) => s.data?.cardsByTab[tabId]?.find((item) => item.cardId === cardId))
   const current = usePanels((s) => (s.overviewTabId === tabId ? s.overview : null))
@@ -30,7 +33,7 @@ function PanelCardItemBase({ cardId, tabId }: { cardId: string; tabId: string })
    * 换算成行数交给网格；只在非编辑态生效，编辑态把高度控制权留给用户拖拽。
    */
   useEffect(() => {
-    if (editing || card?.type !== 'PLUGIN_WIDGET') return
+    if (editing || deck || card?.type !== 'PLUGIN_WIDGET') return
     const slot = fitSlotRef.current
     const cardEl = slot?.querySelector<HTMLElement>(':scope > .lb-card')
     if (!cardEl) return
@@ -66,14 +69,14 @@ function PanelCardItemBase({ cardId, tabId }: { cardId: string; tabId: string })
       observer.disconnect()
       mutation.disconnect()
     }
-  }, [card?.type, cardId, editing])
+  }, [card?.type, cardId, editing, deck])
 
   if (!card) return null
 
   return (
     <div
       ref={fitSlotRef}
-      className={`lb-cardslot${card.enabled ? '' : ' lb-card-hidden'}`}
+      className={`lb-cardslot${card.enabled ? '' : ' lb-card-hidden'}${deck ? ' lb-cardslot--deck' : ''}`}
     >
       <PanelCardView
         card={card}

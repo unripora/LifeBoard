@@ -6,10 +6,11 @@ import { PanelGrid } from '../components/panel/PanelGridView'
 import { enabledTabs, tabPath, usePanels } from '../store/panels'
 
 /**
- * 面板容器（M4 + M5b）。
+ * 面板容器（M4 + M5b + 海报墙）。
  *
  * `#/panel/:tabId` 决定画哪个页签：
- * - 面板页签与用户自建页签 → 卡片网格（可编辑、拖动、缩放、增删）
+ * - 面板页签（`route === 'panel'`）与用户自建页签 → 同一个卡片网格（可编辑、拖动、缩放、增删）；
+ *   叠放是网格编辑态里的行为（把同尺寸卡拖到另一张卡上），不再有独立的网格/叠放双模式。
  * - 规则 / 趋势 / 指标 / 提醒 / 通知源 / 自检 → 该页还没 Web 化，画占位说明
  * - 插件 / 设置 → 重定向到各自的独立路由
  *
@@ -126,7 +127,9 @@ function UnknownTab({ tabId, first }: { tabId: string; first: PanelTabDto }) {
   return (
     <Card>
       <div className="lb-section-heading">页签不存在</div>
-      <Muted>找不到页签「{tabId}」，它可能已被删除。</Muted>
+      <Muted>
+        找不到页签「{tabId}」，它可能已被删除。
+      </Muted>
       <div className="lb-mt-3 lb-text-md">
         <Link to={tabPath(first)} className="lb-link">
           回到第一个页签

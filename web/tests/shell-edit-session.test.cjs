@@ -1,0 +1,28 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { loadSource } = require('./helpers/load-source.cjs');
+const s = loadSource('src/shell/editSession.ts');
+test('顶栏/面板是两个互斥编辑域，不能互相踢掉；完成才释放且可响应变化', () => {
+  s.resetEditDomainForTest();
+  let n = 0; const off = s.subscribeEditSession(() => { n += 1; });
+  assert.equal(s.editSessionSnapshot(), null);
+  assert.equal(s.enterEditDomain('panel'), true);
+  assert.equal(s.editSessionSnapshot(), 'panel');
+  assert.equal(s.enterEditDomain('header'), false, '面板编辑中不能开始顶栏编辑');
+  assert.equal(s.editSessionSnapshot(), 'panel');
+  assert.equal(s.leaveEditDomain('header'), undefined, '其他域不能结束面板编辑');
+  assert.equal(s.editSessionSnapshot(), 'panel');
+  assert.equal(s.enterEditDomain('panel'), true, '重复进入不额外通知');
+  s.leaveEditDomain('panel');
+  assert.equal(s.editSessionSnapshot(), null);
+  assert.equal(s.enterEditDomain('header'), true);
+  assert.equal(s.enterEditDomain('panel'), false, '顶栏编辑中面板不能编辑布局');
+  assert.equal(s.leaveEditDomain('panel'), undefined);
+  assert.equal(s.editSessionSnapshot(), 'header');
+  assert.equal(s.leaveHeaderEditingIfAny(), true);
+  assert.equal(s.editSessionSnapshot(), null);
+  assert.equal(s.leaveHeaderEditingIfAny(), false);
+  assert.equal(n, 4, 'panel开始、panel结束、header开始、header结束各通知一次');
+  off();
+  s.resetEditDomainForTest();
+});

@@ -1,0 +1,71 @@
+/** 编辑态长按叠放组打开的成员管理（移出单张；最后不足两张自动散叠由持久化模型清理）。 */
+import { useEffect, useRef } from 'react'
+import { STACK_DIALOG_TEXT, stackDialogHandle } from './panelStackDialogText'
+
+export interface StackDialogMember {
+  id: string
+  title: string
+  type?: string
+}
+export { STACK_DIALOG_TEXT, stackDialogHandle } from './panelStackDialogText'
+
+export function PanelStackDialog({
+  members,
+  onDetach,
+  onClose,
+  notice,
+}: {
+  members: StackDialogMember[]
+  onDetach: (cardId: string) => void
+  notice?: string | null
+  onClose: () => void
+}) {
+  const ref = useRef<HTMLDivElement | null>(null)
+  const onDetachRef = useRef(onDetach)
+  onDetachRef.current = onDetach
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null
+    ref.current?.focus()
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onCloseRef.current() }
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => { window.removeEventListener('keydown', onKey, true); previous?.focus?.() }
+  }, [])
+  return (
+    <div className="lb-modal lb-stack-dialog-backdrop" role="presentation" onClick={() => onCloseRef.current()}>
+      <div
+        ref={ref}
+        className="lb-modal-card lb-stack-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label="管理叠放卡片"
+        tabIndex={-1}
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="lb-modal-head">
+          <strong>叠放组 · {members.length} 张</strong>
+          <button type="button" className="lb-btn lb-btn-ghost" aria-label={STACK_DIALOG_TEXT.close} onClick={() => onCloseRef.current()}>×</button>
+        </div>
+        <div className="lb-stack-dialog-hint">移出后卡片仍在本页签，并保留原来的网格位置。</div>
+        {notice && <div className="lb-stack-dialog-hint" role="status">{notice}</div>}
+        <ul className="lb-stack-dialog-list">
+          {members.map((member, index) => (
+            <li key={member.id}>
+              <span>{member.title}</span>
+              <span className="lb-stack-dialog-pos">{index === 0 ? '当前顶卡' : '叠内卡片'}</span>
+              <button type="button" className="lb-btn lb-btn-mini" onClick={(event) => { event.stopPropagation(); onDetachRef.current(member.id) }} aria-label={stackDialogHandle(member.title, members.length)}>
+                {members.length > 2 ? STACK_DIALOG_TEXT.detach : STACK_DIALOG_TEXT.dismantle}
+              </button>
+            </li>
+          ))}
+        </ul>
+        <div className="lb-stack-dialog-actions">
+          <button type="button" className="lb-btn lb-btn-mini" onClick={() => onCloseRef.current()}>{STACK_DIALOG_TEXT.done}</button>
+        </div>
+      </div>
+    </div>
+  )
+}

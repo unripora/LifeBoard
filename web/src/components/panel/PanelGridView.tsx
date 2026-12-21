@@ -1,21 +1,35 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   GridStack,
-  useGridStack,
   type GridStackHandle,
   type GridStackOptions,
 } from 'gridstack/dist/react'
 import 'gridstack/dist/gridstack.min.css'
 import type { PanelCardDto, PanelTabDto } from '../../bridge/types'
 import { Card } from '../Card'
+import { PanelGridChrome } from './PanelGridChrome'
+import { PanelGridDialogs } from './PanelGridDialogs'
+import { PanelStackDialog } from './PanelStackDialog'
 import { bridge } from '../../bridge'
-import { AddCardDialog } from './AddCardDialog'
-import { ChartConfigDialog } from './ChartConfigDialog'
-import { PanelCardEditSlot, PanelCardItem } from './PanelCardItem'
-import { RebindMetricDialog } from './RebindMetricDialog'
-import { PanelActionsContext, PanelEditContext, PanelFitContext } from './panelContext'
-import type { TodoActions } from './PanelCards'
+import {
+  PanelActionsContext,
+  PanelEditContext,
+  PanelFitContext,
+  PanelStackContext,
+} from './panelContext'
+import {
+  GridEditMode,
+  GridStackDropBridge,
+  PanelGridGestureBridge,
+  PanelCardWidget,
+  PanelSelectionContext,
+} from './PanelGridEditControls'
+import { usePanelStackState } from './usePanelStackState'
+import { enterEditDomain, editSessionSnapshot, leaveEditDomain, subscribeEditSession } from '../../shell/editSession'
+import { useGridContentFit } from './useGridContentFit'
+import { usePanelGridDrop } from './panelGridDropHook'
+import { labelOf, type TodoActions } from './PanelCards'
 import {
   PANEL_GRID_COMPONENT,
   PANEL_GRID_DRAG_CANCEL,
@@ -23,7 +37,6 @@ import {
   PANEL_GRID_ROW_HEIGHT,
   PANEL_GRID_VERSION,
   buildGridWidgets,
-  capturePanelGrid,
   panelGridColumns,
   panelGridStorageKey,
   parsePanelGrid,
@@ -33,62 +46,9 @@ import { useCharts } from '../../store/charts'
 import { usePanels } from '../../store/panels'
 import { useTasks } from '../../store/tasks'
 
-/**
- * 编辑态的卡片选择：点击卡片选中，操作条固定在页面底部。
- *
- * 操作条不放进网格单元，是为了让卡片在编辑态保持与非编辑态完全相同的高度，
- * 预览效果才与实际显示一致。
- */
-const PanelSelectionContext = createContext<{
-  editing: boolean
-  selectedId: string | null
-  select: (cardId: string) => void
-}>({ editing: false, selectedId: null, select: () => undefined })
-
-/**
- * GridStack 的受控 widget。
- *
- * `save()` 会把 `props` 一起序列化，所以这里只放 cardId / tabId 两个字符串；
- * 卡片内容与编辑条各自从 store/Context 取数据，不依赖 GridStack 的选项对象。
- */
-function PanelCardWidget({ cardId, tabId }: { cardId?: unknown; tabId?: unknown }) {
-  const { editing, selectedId, select } = useContext(PanelSelectionContext)
-  if (typeof cardId !== 'string' || typeof tabId !== 'string') return null
-  return (
-    <div
-      className={`lb-gsitem${selectedId === cardId ? ' lb-gsitem-selected' : ''}`}
-      // 编辑态点击只做选择：拦下卡片内部按钮，避免调布局时误触发签到等动作
-      onClickCapture={(event) => {
-        if (!editing) return
-        event.preventDefault()
-        event.stopPropagation()
-        select(cardId)
-      }}
-    >
-      <PanelCardItem cardId={cardId} tabId={tabId} />
-    </div>
-  )
-}
-
 /** 组件映射必须稳定，避免 GridStack 每次渲染都当成新的组件类型 */
 const PANEL_GRID_COMPONENTS = { [PANEL_GRID_COMPONENT]: PanelCardWidget }
 
-/**
- * 编辑态开关。
- *
- * 不把 disableDrag/disableResize 放进 options：选项签名一变，包装器就会调用
- * `updateOptions`，而它会重新 `load(children)`，把用户刚拖好的位置覆盖掉。
- * 这里用命令式开关，只切换拖拽/缩放手势。
- */
-function GridEditMode({ editing }: { editing: boolean }) {
-  const { grid, layoutVersion } = useGridStack()
-  useEffect(() => {
-    if (!grid) return
-    grid.enableMove(editing)
-    grid.enableResize(editing)
-  }, [grid, layoutVersion, editing])
-  return null
-}
 
 /**
  * 卡片网格与编辑态（M5b-B / GridStack 版）。
@@ -100,10 +60,13 @@ export function PanelGrid({
   tab,
   cards,
   targets,
+  controls,
 }: {
   tab: PanelTabDto
   cards: PanelCardDto[]
   targets: PanelTabDto[]
+  /** 由页面提供的工具条快捷入口（视图切换等），仅渲染在现有读数行右侧 */
+  controls?: React.ReactNode
 }) {
   const refreshCharts = useCharts((s) => s.refresh)
   const navigate = useNavigate()
@@ -114,7 +77,27 @@ export function PanelGrid({
   const reevaluateTasks = useTasks((s) => s.reevaluate)
 
   const [editing, setEditing] = useState(false)
+  useEffect(() => {
+    if (!editing) return
+    if (editSessionSnapshot() !== 'panel') setEditing(false)
+  }, [editing])
+  /** 顶栏编辑态变化后强制重渲染网格：编辑骨架不启动、所有点击/拖动不生效；退出后恢复。 */
+  const [, bumpEditSessionRevision] = useState(0)
+  useEffect(() => subscribeEditSession(() => bumpEditSessionRevision((v) => v + 1)), [])
+  const headerEditing = editSessionSnapshot() === 'header'
+  useEffect(() => {
+    if (headerEditing && editing) {
+      setEditing(false)
+      leaveEditDomain('panel')
+    }
+  }, [headerEditing, editing])
+  useEffect(() => () => leaveEditDomain('panel'), [])
+  useEffect(() => {
+    if (!editing || headerEditing) setStackDialogId(null)
+  }, [editing, headerEditing, tab.tabId])
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [stackDialogId, setStackDialogId] = useState<string | null>(null)
+  const [stackDialogNotice, setStackDialogNotice] = useState<string | null>(null)
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editingChartId, setEditingChartId] = useState<string | null>(null)
   const [rebindingId, setRebindingId] = useState<string | null>(null)
@@ -261,16 +244,17 @@ export function PanelGrid({
     [run, todoActions, reevaluate, openSourceHealth, refreshHealth, openChartConfig, openRebind],
   )
 
-  const editValue = useMemo(() => ({ editing, busy, targets }), [editing, busy, targets])
+  const editingActive = editing && !headerEditing
+  const editValue = useMemo(() => ({ editing: editingActive, busy, targets }), [editingActive, busy, targets])
 
   // 退出编辑态时清掉选中，避免下次进入时底部操作条还指着旧卡片
   useEffect(() => {
-    if (!editing) setSelectedId(null)
-  }, [editing])
+    if (!editingActive) setSelectedId(null)
+  }, [editingActive])
 
   const selectionValue = useMemo(
-    () => ({ editing, selectedId, select: setSelectedId }),
-    [editing, selectedId],
+    () => ({ editing: editingActive, selectedId, select: setSelectedId }),
+    [editingActive, selectedId],
   )
   const selectedCard = selectedId
     ? (cards.find((card) => card.cardId === selectedId) ?? null)
@@ -291,16 +275,25 @@ export function PanelGrid({
 
   const all = cards.length
   const hidden = cards.filter((card) => !card.enabled).length
-  // 引用保持稳定：否则每次渲染都会生成新数组，网格会反复同步
-  const visible = useMemo(
-    () => (editing ? cards : cards.filter((card) => card.enabled)),
-    [cards, editing],
-  )
 
   // 列数只由「网格容器实测宽度」决定：不读 window.innerWidth。
   // WebView 里 innerWidth 可能与可见宽度不一致，用它算列数会让卡片被挤成一条。
   const [wrapEl, setWrapEl] = useState<HTMLDivElement | null>(null)
   const [wrapWidth, setWrapWidth] = useState(0)
+  // 叠放（海报墙）状态：叠表持久化、清理、每叠锚点/显隐（独立 settings 键，不改布局与库结构）。
+  const { stacks, visible, contextValue: stackContextValue, persistStacks, cleanStacksWithLayout, stacksDataRef } = usePanelStackState({
+    tabId: tab.tabId,
+    cards,
+    editing,
+    gridItems,
+    gridRef,
+    onError: setError,
+    openStackDialog: (id: string) => {
+      setStackDialogNotice(null)
+      setStackDialogId(id)
+    },
+  })
+  const stackDialog = stackDialogId ? stacks.find((item) => item.cards.includes(stackDialogId)) ?? null : null
 
   useEffect(() => {
     if (!wrapEl) return
@@ -350,54 +343,35 @@ export function PanelGrid({
     () =>
       `${freeLayout === true ? 'free' : 'auto'}:${columns}:${widthBucket}:${visible
         .map((card) => card.cardId)
-        .join(',')}`,
-    [freeLayout, columns, widthBucket, visible],
+        .join(',')}:${stacks.map((item) => `${item.id}:${item.baseCardId}:${item.cards.join(',')}`).join(';')}`,
+    [freeLayout, columns, widthBucket, visible, stacks],
   )
 
-  /** 拖动或缩放结束后将几何折回 12 列并保存，切页后也能保留。 */
-  function captureLayout() {
-    const grid = gridRef.current?.getGrid()
-    if (!grid) return
-    const items = capturePanelGrid(grid.engine.nodes, grid.getColumn())
+  const writeLayout = useCallback((items: PanelGridItem[]) => {
     setGridItems(items)
     void bridge
-      .call('settings.set', {
-        key: storageKey,
-        value: JSON.stringify({ v: PANEL_GRID_VERSION, items }),
-      })
+      .call('settings.set', { key: storageKey, value: JSON.stringify({ v: PANEL_GRID_VERSION, items }) })
       .catch(() => setError('保存面板布局失败'))
-  }
+  }, [storageKey])
 
-  // 插件卡按内容像素高度自适应：把内容高度折算成 20px 行高下的行数，更新网格项
-  const captureRef = useRef<() => void>(() => undefined)
-  captureRef.current = captureLayout
-  const fitTimer = useRef<number | null>(null)
-  const fitToContent = useCallback((cardId: string, contentHeight: number) => {
-    const grid = gridRef.current?.getGrid()
-    if (!grid) return
-    const element = grid.getGridItems().find((item) => {
-      const node = (item as unknown as { gridstackNode?: { id?: string } }).gridstackNode
-      return node?.id === cardId
-    })
-    if (!element) return
-    const node = (element as unknown as { gridstackNode?: { h?: number } }).gridstackNode
-    // 项像素高度 = h × 行高 − 间距，因此 h = ceil((内容高度 + 间距) / 行高)
-    const desired = Math.max(
-      8,
-      Math.min(
-        40,
-        Math.ceil((contentHeight + PANEL_GRID_MARGIN) / PANEL_GRID_ROW_HEIGHT),
-      ),
-    )
-    if (Math.abs((node?.h ?? 0) - desired) < 1) return
-    grid.update(element, { h: desired })
-    if (fitTimer.current !== null) window.clearTimeout(fitTimer.current)
-    // 内容轮询会反复触发测量，保存做 400ms 防抖
-    fitTimer.current = window.setTimeout(() => {
-      fitTimer.current = null
-      captureRef.current()
-    }, 400)
-  }, [])
+  // 拖放/缩放结束：叠放几何计算在全屏像素域，GridStack 仍负责正常布局；逻辑见 panelGridDropHook.ts。
+  const { pickDragStart, pickDrop, finishResize, captureLayout } = usePanelGridDrop({
+    editing: editing && !headerEditing,
+    gridRef,
+    tabId: tab.tabId,
+    visible,
+    stacksDataRef,
+    writeLayout,
+    persistStacks,
+    cleanStacksWithLayout,
+    setNotice,
+    savedItems: gridItems ?? [],
+    allCards: cards,
+  })
+  const cardsContainerRef = useRef<HTMLDivElement | null>(null)
+
+  const commitFit = useCallback(() => captureLayout(), [captureLayout])
+  const fitToContent = useGridContentFit(gridRef, commitFit)
   const fitValue = useMemo(() => ({ fitToContent }), [fitToContent])
 
   const editingChart = editingChartId
@@ -409,47 +383,52 @@ export function PanelGrid({
 
   return (
     <PanelSelectionContext.Provider value={selectionValue}>
+      <PanelStackContext.Provider value={stackContextValue}>
       <PanelFitContext.Provider value={fitValue}>
         <PanelActionsContext.Provider value={actionsValue}>
       <PanelEditContext.Provider value={editValue}>
-        <div className="lb-panel-toolbar">
-          <span className="lb-card-muted">
-            {all} 张卡片{hidden > 0 ? ` · ${hidden} 张已隐藏` : ''}
-          </span>
-          <div className="lb-panel-toolbar-actions">
-            {editing && (
-              <button
-                className="lb-btn"
-                onClick={() => {
-                  const next = !(freeLayout === true)
-                  setFreeLayout(next)
-                  void bridge
-                    .call('settings.set', { key: freeKey, value: next ? 'true' : 'false' })
-                    .catch(() => undefined)
-                }}
-              >
-                {freeLayout === true ? '改为自动排列' : '改为自由排列'}
-              </button>
-            )}
-            {editing && (
-              <button className="lb-btn lb-btn-primary" onClick={() => setDialogOpen(true)}>
-                ＋ 添加卡片
-              </button>
-            )}
-            <button
-              className="lb-btn"
-              onClick={() => {
-                setEditing((value) => !value)
-                setError(null)
-              }}
-            >
-              {editing ? '完成' : '编辑布局'}
-            </button>
-          </div>
-        </div>
-
-        {error && <div className="lb-form-error lb-mt-2">{error}</div>}
-        {notice && <div className="lb-card-muted lb-mt-2">{notice}</div>}
+        <PanelGridChrome
+          total={all}
+          hiddenCount={hidden}
+          stackCount={stacks.length}
+          editing={editing}
+          lockedByHeader={headerEditing}
+          freeLayout={freeLayout}
+          notice={notice}
+          error={error}
+          controls={controls}
+          onToggleFree={() => {
+            if (headerEditing) return
+            const next = !(freeLayout === true)
+            setFreeLayout(next)
+            void bridge
+              .call('settings.set', { key: freeKey, value: next ? 'true' : 'false' })
+              .catch(() => undefined)
+          }}
+          onAdd={() => {
+            if (!headerEditing) setDialogOpen(true)
+          }}
+          onToggleEdit={() => {
+            setStackDialogId(null)
+            setStackDialogNotice(null)
+            if (headerEditing) return
+            if (editing) {
+              setEditing(false)
+              leaveEditDomain('panel')
+              setSelectedId(null)
+            } else if (enterEditDomain('panel')) {
+              setEditing(true)
+            }
+            setError(null)
+            setNotice(null)
+          }}
+        />
+        <div
+          className="lb-panel-body"
+          data-locked-by={headerEditing ? 'header' : undefined}
+          aria-hidden={headerEditing || undefined}
+          {...(headerEditing ? ({ inert: '' } as Record<string, string>) : {})}
+        >
 
         {all === 0 && !editing && (
           <div className="lb-mt-4">
@@ -462,7 +441,7 @@ export function PanelGrid({
 
         {gridItems !== null && freeLayout !== null && (
           <div
-            ref={setWrapEl}
+            ref={(el) => { cardsContainerRef.current = el; setWrapEl(el) }}
             className={`lb-gs-wrap${all === 0 && !editing ? ' lb-gs-wrap-empty' : ''}`}
           >
             {columns > 0 && (
@@ -472,79 +451,52 @@ export function PanelGrid({
                 options={options}
                 components={PANEL_GRID_COMPONENTS}
                 className={`lb-gs${editing ? ' lb-gs-editing' : ''}`}
-                onDragStop={captureLayout}
-                onResizeStop={captureLayout}
+                onResizeStop={finishResize}
               >
-                <GridEditMode editing={editing} />
+                <GridEditMode editing={editing && !headerEditing} />
+                <PanelGridGestureBridge enabled={editing && !headerEditing} />
+                <GridStackDropBridge enabled={editing && !headerEditing} onStart={pickDragStart} onDrop={pickDrop} />
               </GridStack>
             )}
           </div>
         )}
-
-        {dialogOpen && (
-          <AddCardDialog tabId={tab.tabId} cards={cards} onClose={() => setDialogOpen(false)} />
-        )}
-
-        {editingChart && (
-          <ChartConfigDialog
-            initial={editingChart.configJson}
-            onCancel={() => setEditingChartId(null)}
-            onConfirm={(configJson) => {
-              const card = editingChart
-              setEditingChartId(null)
-              run(
-                () => usePanels.getState().updateCardConfig(tab.tabId, card.cardId, configJson),
-                '图表配置保存失败：配置可能不完整',
-              )
+        {editing && stackDialog && !headerEditing && (
+          <PanelStackDialog
+            members={stackDialog.cards.map((id) => { const c = cards.find((item) => item.cardId === id); return { id, type: c?.type, title: labelOf(c?.type ?? '') || id } })}
+            onDetach={(id) => {
+              stackContextValue.detach?.(id)
+              setSelectedId(null)
+              // 只剩1张会自动散叠；仍有两张以上时留在该叠管理弹窗可逐张移出
+              const remaining = stackDialog.cards.filter((c) => c !== id).length
+              if (remaining <= 1) setStackDialogId(null)
+              else setStackDialogNotice(`已从叠放组移出 1 张，当前 ${remaining} 张同尺寸卡仍叠放`)
             }}
+            onClose={() => setStackDialogId(null)}
+            notice={stackDialogNotice}
           />
         )}
-
-        {rebinding && (
-          <RebindMetricDialog
-            disabled={occupiedBindings(cards, rebinding.cardId)}
-            onPick={(sourceKey, metricKey, instanceId) => {
-              const card = rebinding
-              run(async () => {
-                const ok = await usePanels
-                  .getState()
-                  .rebindCardMetric(tab.tabId, card.cardId, sourceKey, metricKey, instanceId)
-                if (ok) setRebindingId(null)
-                return ok
-              }, '换源失败：这个指标可能已被本页签的另一张卡使用')
-            }}
-            onClose={() => setRebindingId(null)}
-          />
+        {!headerEditing && (
+        <PanelGridDialogs
+          tab={tab}
+          cards={cards}
+          editing={editing}
+          selectedCard={selectedCard}
+          dialogOpen={dialogOpen}
+          editingChart={editingChart}
+          rebinding={rebinding}
+          run={run}
+          onDialogClose={() => setDialogOpen(false)}
+          onCancelChart={() => setEditingChartId(null)}
+          onCloseRebind={() => setRebindingId(null)}
+          onRebindPicked={() => setRebindingId(null)}
+          onClearSelection={() => setSelectedId(null)}
+        />
         )}
-
-        {editing && (
-          <div className="lb-edit-dock">
-            {selectedCard ? (
-              <>
-                <PanelCardEditSlot cardId={selectedCard.cardId} tabId={tab.tabId} />
-                <button className="lb-btn" onClick={() => setSelectedId(null)}>
-                  取消选择
-                </button>
-              </>
-            ) : (
-              <span className="lb-card-muted">点击卡片，在底部操作它</span>
-            )}
-          </div>
-        )}
+        </div>
       </PanelEditContext.Provider>
         </PanelActionsContext.Provider>
       </PanelFitContext.Provider>
+      </PanelStackContext.Provider>
   </PanelSelectionContext.Provider>
   )
-}
-
-/** 本页签其他指标卡已占用的绑定（换源时禁用）；账号实例不同不算占用 */
-function occupiedBindings(cards: PanelCardDto[], currentCardId: string): Set<string> {
-  const taken = new Set<string>()
-  for (const card of cards) {
-    if (card.type !== 'METRIC' || card.cardId === currentCardId) continue
-    if (!card.sourceKey) continue
-    taken.add(`${card.sourceKey}:${card.instanceId ?? ''}:${card.metricKey ?? ''}`)
-  }
-  return taken
 }

@@ -32,9 +32,35 @@ export interface PanelFitValue {
   fitToContent: (cardId: string, contentHeight: number) => void
 }
 
+/** 叠放卡堆成员在网格中的显示信息：每叠只由锚点格里渲染一个 PanelStack。 */
+export interface PanelStackMemberView {
+  stackId: string
+  /** 叠内顺序：cards[0] 为当前顶卡 */
+  cards: string[]
+  /** 本页叠放锚点（仍以普通网格项显示这个格） */
+  primaryCardId: string
+}
+
+/**
+ * 叠放（海报墙）上下文：只给网格卡片内部的叠放池用。
+ * `stacks` 是当前页签的叠放表（成员顺序），`detach` 供编辑态拆分单卡。
+ */
+export interface PanelStackValue {
+  stacks: { id: string; baseCardId: string; cards: string[] }[]
+  members: Map<string, PanelStackMemberView>
+  detach?: (cardId: string) => void
+  /** 编辑态：长按一个已叠卡组打开成员弹窗 */
+  openStack?: (cardId: string) => void
+}
+
 export const PanelActionsContext = createContext<PanelActionsValue | null>(null)
 export const PanelEditContext = createContext<PanelEditValue | null>(null)
 export const PanelFitContext = createContext<PanelFitValue | null>(null)
+export const PanelStackContext = createContext<PanelStackValue | null>(null)
+
+export function usePanelStack(): PanelStackValue | null {
+  return useContext(PanelStackContext)
+}
 
 export function usePanelActions(): PanelActionsValue {
   const value = useContext(PanelActionsContext)
