@@ -5283,6 +5283,22 @@ body {
 .lb-gs-editing .grid-stack-item.ui-draggable-dragging .lb-gsitem-stack::before { content: none; }
 
 .lb-stack-dialog-backdrop { z-index: 90; }
+/* 拖动跟手浮卡使用 GridStack 自己的 z-index；预览与插入提示在其上方，不被高亮静默遮住。 */
+.lb-gs .lb-gs-stack-preview-target { z-index: 135 !important; box-shadow: 0 0 0 2px var(--primary), 0 8px 22px rgba(20, 24, 44, .16); }
+.lb-gs .lb-gsitem-stack .lb-stack-card { overflow: visible; }
+.lb-stack-menu {
+  position: fixed;
+  z-index: 130;
+  min-width: 140px;
+  padding: 4px;
+  border: 1px solid var(--outline-variant);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--on-surface);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .2);
+}
+.lb-stack-menu .lb-menu-item { display: block; width: 100%; min-height: 34px; }
+.lb-gs-editing .lb-gsitem-stack { position: relative; touch-action: pan-y pinch-zoom; }
 .lb-stack-dialog { width: min(360px, calc(100vw - 32px)); max-height: min(78vh, 520px); overflow: auto; box-sizing: border-box; text-align: left; }
 .lb-stack-dialog-hint { margin: 2px 0 12px; font-size: 12px; color: var(--on-surface-variant); line-height: 1.55; }
 .lb-stack-dialog-list { list-style: none; display: flex; flex-direction: column; gap: 8px; padding: 0; margin: 0; }

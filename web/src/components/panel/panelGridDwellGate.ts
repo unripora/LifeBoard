@@ -35,6 +35,8 @@ export function attachGridDwellGate(
     onStackPreview: (targetId: string) => void
     onStackPreviewClear: () => void
     onGridAzul: () => void
+    /** 同一落点再次计时前，先清上一目标的橙色叠放预览，不保留旧目标高亮。 */
+    onPreviewClear?: () => void
     /** 让位预览被手指拖离：宿主用原生 cancelDrag 回滚到亲本次拖动前布局并同步DOM（不保存）。 */
     onGridPreviewUndo?: () => void
   },
@@ -48,6 +50,10 @@ export function attachGridDwellGate(
   let nativeLocked = false
   let restoring = false
   let lastLockedOpts = ''
+  /** 当前锁定预览的指针落点；真实手指/鼠标的微小抖动都在容差内，保持原位不取消。 */
+  let lockedAt: { x: number; y: number } | null = null
+  /** 当前悬停的起点（本候选最近一轮 300ms 判定）。 */
+  let candidateAt: { x: number; y: number } | null = null
   let pointerRevision = 0
   let nativeRevision = 0
 
@@ -57,6 +63,8 @@ export function attachGridDwellGate(
     if (!kind) return false
     dwell.unlock()
     nativeLocked = false
+    lockedAt = null
+    candidateAt = null
     if (kind === 'stack') clearStack()
     else {
       const restore = callbacks.onGridPreviewUndo
@@ -84,6 +92,30 @@ export function attachGridDwellGate(
     if (!live) return
     point = p
     if (!p) return
+    const now = performance.now()
+    const lockedNow = dwell.lockedKind()
+    const held = !!lockedAt && (lockedNow === 'stack' || (lockedNow === 'grid' && nativeLocked)) && dwell.stays(
+      { key: lockedNow === 'stack' ? `stack:${stackPreview}:onto` : 'grid', kind: lockedNow ?? 'grid', targetId: stackPreview ?? '', zone: 'cell' },
+      p, lockedAt, now,
+    )
+    // 锁定后容差内（轻微抖动、目标被挤动仍有被判锁定的指针余量）只保持预览，不因进入目标边缘/原生候选改动而撤掉。
+    if (held) {
+      dwell.touchLocked(now)
+      return
+    }
+    // 超出容差 / 停顿时间超过允许窗口才真正撤下旧预览，接着按新落点重新计时。
+    if (lockedNow) releaseLockedPreview()
+    // 新的 pointermove 即将开始新的落点；清理本段定位参考，后面若进入候选重新记下起点。
+    lockedAt = null
+    // 没有锁定但正在等待同一张叠放卡时，允许指针在目标附近轻微抖动（从计时起点算16px内）：
+    // 不重置候选；只有明显移动/换张才重新计300ms。不会把真正离开目标后仍等它到点。
+    if (dwell.lockedKind() === null && dwell.currentKey()?.startsWith('stack:') && pending && candidateAt) {
+      const candidateId = dwell.currentKey()!.split(':')[1]
+      const near = dwell.stays({ key: dwell.currentKey()!, kind: 'stack', targetId: candidateId, zone: 'onto' }, p, candidateAt, now, 2000)
+      if (near) { dwell.keep(now); return }
+      cancelTimer()
+      dwell.move(null, now)
+    }
     // 一次 pointermove 之后若引擎并未给出新的让位候选（移到空白/移走），作废旧的让位计时；
     // 同一区域 pointermove 伴随原生候选时保留计时，不因微小移动重置。
     const revision = ++pointerRevision
@@ -103,30 +135,25 @@ export function attachGridDwellGate(
     const target = findDropTarget(cards, String(dragged.id), grid.el.getBoundingClientRect(), grid.cellWidth(), PANEL_GRID_ROW_HEIGHT, cols, p)
     const n = typeof dragged.id === 'string' ? target?.id ? cards.find((c) => c.id === target.id) : null : null
     const isStackTarget = target?.zone === 'onto' && !!n && n.w === Math.round((dragged.w ?? 1) * ratio) && n.h === dragged.h
-    // 叠放预览已锁：手指继续拖离该格，必须立即撤下高亮及其计时，不能只在抬手时恢复。
-    if (dwell.lockedKind() === 'stack' && (target?.zone !== 'onto' || target.id !== stackPreview)) {
-      releaseLockedPreview()
-      if (dwell.currentKey()?.startsWith('stack:') === true) dwell.move(null, performance.now())
-    }
-    // 已锁定的让位预览后，手指不松直接跳到另一张同尺寸卡中心：这里先释放旧让位并回滚，
-    // 不能等下一条原生 moveNodeCheck（mousemove 随后会把它当成新的 grid 候选而覆盖叠放计时）。
-    if (dwell.lockedKind() === 'grid' && nativeLocked && isStackTarget) {
-      releaseLockedPreview()
-    }
+    // 锁定时微抖已由 inserted 容差处理；超出容差/有效时间后走到这里，直接按新落点决定并重计300ms。
     if (isStackTarget && n) {
       const zone: DwellZone = { key: `stack:${n.id}:onto`, kind: 'stack', targetId: n.id, zone: 'onto' }
         const effect = dwell.move(zone, performance.now())
       if (effect.kind === 'schedule') {
         cancelTimer()
         clearStack()
+        callbacks.onPreviewClear?.()
         const token = effect.token
         const timer = window.setTimeout(() => {
           if (!live || !pending || pending.token !== token || !dwell.confirm(token, performance.now())) return
           pending = null
           stackPreview = n.id
+          lockedAt = { x: p.x, y: p.y }
+          dwell.keep(performance.now())
           // 不调用 original moveNodeCheck：被拖卡保持浮起；目标格展示叠放候选。
           callbacks.onStackPreview(n.id)
         }, effect.ms)
+        candidateAt = { x: p.x, y: p.y }
         pending = { x: p.x, y: p.y, token, timer }
       } else if (pending === null && stackPreview !== n.id) {
         clearStack()
@@ -142,6 +169,23 @@ export function attachGridDwellGate(
     if (restoring) return original.call(engine, node, opts)
     if (node === dragged) nativeRevision = ++pointerRevision
     if (!live || node !== dragged) return original.call(engine, node, opts)
+    // 已锁定的让位/叠放预览在当前容差内：让 GridStack 的下一帧候选计算不能覆盖锁定状态或重新排走。
+    if (point && lockedAt && dwell.lockedKind() !== null) {
+      const now = performance.now()
+      const lockedKind = dwell.lockedKind()!
+      // 鼠标同一次 move 的 pointer 与 mousemove 会让原生 moveNodeCheck 进入这里；即使 pointer 坐标参考不同，
+      // 不能因第二次广播同一点把刚锁好的300ms确认释放掉（比较的是屏幕像素，容差内/或同一原生移动事件）。
+      if (dwell.stays(
+        { key: lockedKind === 'stack' ? `stack:${stackPreview}:onto` : 'grid', kind: lockedKind, targetId: stackPreview ?? '', zone: 'cell' },
+        point, lockedAt, now, 900,
+      )) {
+        dwell.touchLocked(now)
+        if (lockedKind === 'grid') lastLockedOpts = JSON.stringify(opts)
+        return false
+      }
+      // 锁定后的下一次 pointermove 会按坐标容差一致判定；计时/微动不因原生预计算提高提前释放风险。
+      if (lockedKind === 'grid' || lockedKind === 'stack') return false
+    }
     // 每次锁定只属于一次区域停留；移动改区后离开旧格必须重新计满 0.3s。
     // 还没进入锁定的让位候选：先看手指是否命中同尺寸中心；否则用原生候选格重新计时。
     if (point) {
@@ -175,6 +219,10 @@ export function attachGridDwellGate(
       pending = null
       callbacks.onGridAzul()
       nativeLocked = true
+      // 容差比较的单位是屏幕像素（pointer 的 clientX/Y），不是网格 o.x/o.y 列/行号！
+      // 计时器到点时取当前指针像素位置，作为之后微抖保持预览的锚点；静止时不偏向中心。
+      lockedAt = point ? { x: point.x, y: point.y } : null
+      dwell.keep(performance.now())
       lastLockedOpts = JSON.stringify(opts)
       original.call(engine, node, opts)
     }, effect.ms)
@@ -185,9 +233,21 @@ export function attachGridDwellGate(
   // 拖动点是全局 pointer/touchmove；鼠标 pointer 坐标也由事件带。捕获时早于原生调用。
   const onMove = (e: Event) => {
     const t = e as PointerEvent
+    // Mouse path is already observed through mousemove below; avoid counting the same movement twice
+    // in a single frame (second handler runs after the native moveNodeCheck advanced pointerRevision).
+    if (t.pointerType === 'mouse') return
+    if (typeof t.clientX === 'number' && typeof t.clientY === 'number') applyPoint({ x: t.clientX, y: t.clientY })
+  }
+  // 原生 GridStack 鼠标拖拽通过 document mousemove 跟手；同时监听它保证目标点被记录（移动端 touchmove 桥单独合成 mousemove）。
+  const onMouseMove = (e: Event) => {
+    const t = e as MouseEvent
     if (typeof t.clientX === 'number' && typeof t.clientY === 'number') applyPoint({ x: t.clientX, y: t.clientY })
   }
   window.addEventListener('pointermove', onMove, true)
+  window.addEventListener('mousemove', onMouseMove, true)
+  // 锁住让位后原生让位触发 pointerup 前会先把 target 设 locked，避免其它格后续 move 又在锁处覆盖原布局。
+  // 锁上 dragstart 到此预览原位的所有同尺寸 target？不能：同尺寸仍需换位，仅阻止「已经锁定的预览让位」重排。
+  // 上面 gatedMoveNodeCheck 已拦截所有 dragged move；保持无额外 engine hook。
 
   return {
     updatePoint: (p: { x: number; y: number } | null) => applyPoint(p),
@@ -197,6 +257,7 @@ export function attachGridDwellGate(
       clearStack()
       engine.moveNodeCheck = original
       window.removeEventListener('pointermove', onMove, true)
+      window.removeEventListener('mousemove', onMouseMove, true)
     },
   }
 }

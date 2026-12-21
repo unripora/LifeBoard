@@ -209,6 +209,35 @@ export function removeCardFromStacks(
   )
 }
 
+/**
+ * 把卡片插入已有叠组内指定位置（保留原有成员的顺序与归属；移入卡若原属另一叠，
+ * 原叠按 normalizeStacks 的规则出现不足2张自动散开）。不会改变被叠组的锚点/genuine stack id，
+ * 隐藏成员坐标仍由完整 layout 表保存，因此插入后拆出/重排仍能恢复。
+ */
+export function insertCardIntoStack(
+  stacks: readonly PanelStack[],
+  sizes: ReadonlyMap<string, StackCardSize>,
+  cardId: string,
+  anchorCardId: string,
+  index: number,
+): { ok: boolean; stacks: PanelStack[]; reason?: 'missing' | 'same' | 'size' } {
+  const ownSize = sizeOf(sizes, cardId)
+  const anchorSize = sizeOf(sizes, anchorCardId)
+  if (!ownSize || !anchorSize) return { ok: false, stacks: [...stacks], reason: 'missing' }
+  if (cardId === anchorCardId) return { ok: false, stacks: [...stacks], reason: 'same' }
+  if (!sameStackSize(ownSize, anchorSize)) return { ok: false, stacks: [...stacks], reason: 'size' }
+  const target = stacks.find((s) => s.cards.includes(anchorCardId) && s.cards.length >= 2)
+  if (!target) return { ok: false, stacks: [...stacks], reason: 'missing' }
+  const targetIndex = stacks.indexOf(target)
+  const restOfTarget = target.cards.filter((id) => id !== cardId)
+  const slot = Math.max(0, Math.min(restOfTarget.length, index))
+  const inserted = [...restOfTarget.slice(0, slot), cardId, ...restOfTarget.slice(slot)]
+  const next = stacks.map((stack, i) => i === targetIndex
+    ? { ...stack, cards: inserted, baseCardId: inserted.includes(stack.baseCardId) ? stack.baseCardId : inserted[0] }
+    : { ...stack, cards: stack.cards.filter((id) => id !== cardId) })
+  return { ok: true, stacks: normalizeStacks(next, sizes) }
+}
+
 /** 叠放展示：返回 `cardId → 顶层是否/成员数`；第一项是顶卡（cards[0]） */
 export function stackMemberMap(stacks: readonly PanelStack[]): Map<string, { stackId: string; index: number; count: number; top: string }> {
   const map = new Map<string, { stackId: string; index: number; count: number; top: string }>()

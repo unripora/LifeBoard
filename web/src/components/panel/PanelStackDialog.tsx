@@ -1,4 +1,4 @@
-/** 编辑态长按叠放组打开的成员管理（移出单张；最后不足两张自动散叠由持久化模型清理）。 */
+/** 各叠组小菜单（非模态、无遮罩）与成员管理（移出单张；最后不足两张自动散叠由持久化模型清理）。 */
 import { useEffect, useRef } from 'react'
 import { STACK_DIALOG_TEXT, stackDialogHandle } from './panelStackDialogText'
 
@@ -8,6 +8,59 @@ export interface StackDialogMember {
   type?: string
 }
 export { STACK_DIALOG_TEXT, stackDialogHandle } from './panelStackDialogText'
+
+export function PanelStackMenu({
+  label,
+  x,
+  y,
+  onEdit,
+  onClose,
+}: {
+  label: string
+  x: number
+  y: number
+  onEdit: () => void
+  onClose: () => void
+}) {
+  const ref = useRef<HTMLDivElement | null>(null)
+  const onEditRef = useRef(onEdit)
+  onEditRef.current = onEdit
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const onDown = (event: Event) => {
+      if (!el.contains(event.target as Node)) onCloseRef.current()
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onCloseRef.current() }
+    }
+    const timer = window.setTimeout(() => document.addEventListener('pointerdown', onDown, true), 80)
+    window.addEventListener('keydown', onKey, true)
+    return () => {
+      window.clearTimeout(timer)
+      document.removeEventListener('pointerdown', onDown, true)
+      window.removeEventListener('keydown', onKey, true)
+    }
+  }, [])
+  return (
+    <div
+      ref={ref}
+      className="lb-stack-menu"
+      role="menu"
+      aria-label={label}
+      style={{
+        left: Math.max(8, Math.min(x, document.documentElement.clientWidth - 158)),
+        top: Math.max(8, Math.min(y - 46, document.documentElement.clientHeight - 54)),
+      }}
+    >
+      <button type="button" role="menuitem" autoFocus className="lb-menu-item" onClick={() => onEditRef.current()}>
+        编辑卡片组
+      </button>
+    </div>
+  )
+}
 
 export function PanelStackDialog({
   members,

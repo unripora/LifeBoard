@@ -77,6 +77,65 @@ export function findDropTarget(
   return findTargetOnCards(items, dragged, gridRect, cellW, rowH, columns, point)
 }
 
+export interface StackInsertSlot {
+  id: string
+  /** 插入已有叠组的第几个成员位置；0 = 新顶卡，length = 新底卡。 */
+  index: number
+}
+
+/**
+ * 停在已有叠组与原卡之间的落点意图：
+ * - 以拖动前完整原布局判断，pointer 贴近叠组锚点格的内边/外缘都能看到独立插入槽；
+ * - 返回 top / bottom（纵向边）或 left / right（横向边），不是把整组当成目标 onto；
+ * - 目标必须是可见的同尺寸叠组；拖入卡若自身也是被拖的组的顶卡，移动只涉及这一张。
+ */
+export function findStackInsertSlot(
+  items: readonly { id: string; x: number; y: number; w: number; h: number }[],
+  dragged: string,
+  stacks: readonly { cards: readonly string[]; baseCardId: string }[],
+  gridRect: { left: number; top: number },
+  cellW: number,
+  rowH: number,
+  columns: number,
+  point: { x: number; y: number },
+): StackInsertSlot | null {
+  const self = items.find((item) => item.id === dragged)
+  if (!self) return null
+  let best: (StackInsertSlot & { distance: number }) | null = null
+  for (const stack of stacks) {
+    if (!stack.cards.includes(stack.baseCardId) || stack.cards.length < 2 || stack.cards[0] === dragged) continue
+    const anchor = items.find((item) => item.id === stack.baseCardId)
+    if (!anchor || anchor.w !== self.w || anchor.h !== self.h) continue
+    const box = gridItemBoxPx(anchor, gridRect, cellW, rowH, columns)
+    if (!box) continue
+    const x0 = box.left, x1 = box.left + box.width, y0 = box.top, y1 = box.top + box.height
+    const reach = Math.max(32, Math.round(rowH * 2.4))
+    if (point.x < x0 - reach || point.x > x1 + reach || point.y < y0 - reach || point.y > y1 + reach) continue
+    const dLeft = Math.abs(point.x - x0)
+    const dRight = Math.abs(point.x - x1)
+    const dTop = Math.abs(point.y - y0)
+    const dBottom = Math.abs(point.y - y1)
+    const vertical = Math.min(dTop, dBottom) <= Math.min(dLeft, dRight, Math.max(20, Math.round(rowH * 1.7)))
+    const onEdge = vertical ? dTop <= dBottom : dLeft <= dRight
+    const edgeDistance = vertical ? Math.min(dTop, dBottom) : Math.min(dLeft, dRight)
+    const inside = point.x >= x0 && point.x <= x1 && point.y >= y0 && point.y <= y1
+    // 边带是目标原框内先命中的区域（顶/底/左/右不超过60%的边带，含边框外缝隙）；
+    // 中间60%中心才按叠到卡上处理，避免明明是边带却因为原中心判定先抢走。
+    const inEdgeBand = inside && (
+      point.x < x0 + box.width * 0.2 || point.x > x1 - box.width * 0.2 ||
+      point.y < y0 + box.height * 0.2 || point.y > y1 - box.height * 0.2
+    )
+    if (!inEdgeBand && inside) continue
+    if (!inside && edgeDistance > reach) continue
+    const slot: StackInsertSlot = {
+      id: `${stack.baseCardId}:${vertical ? (onEdge ? 'top' : 'bottom') : (onEdge ? 'left' : 'right')}`,
+      index: onEdge ? 0 : stack.cards.length,
+    }
+    if (!best || edgeDistance < best.distance) best = { ...slot, distance: edgeDistance }
+  }
+  return best ? { id: best.id, index: best.index } : null
+}
+
 function findTargetOnCards(
   items: readonly { id: string; x: number; y: number; w: number; h: number }[],
   dragged: string,

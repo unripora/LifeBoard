@@ -10,7 +10,7 @@ import type { PanelCardDto, PanelTabDto } from '../../bridge/types'
 import { Card } from '../Card'
 import { PanelGridChrome } from './PanelGridChrome'
 import { PanelGridDialogs } from './PanelGridDialogs'
-import { PanelStackDialog } from './PanelStackDialog'
+import { PanelStackDialog, PanelStackMenu } from './PanelStackDialog'
 import { bridge } from '../../bridge'
 import {
   PanelActionsContext,
@@ -24,6 +24,7 @@ import {
   PanelGridGestureBridge,
   PanelCardWidget,
   PanelSelectionContext,
+  PanelStackMenuContext,
 } from './PanelGridEditControls'
 import { usePanelStackState } from './usePanelStackState'
 import { enterEditDomain, editSessionSnapshot, leaveEditDomain, subscribeEditSession } from '../../shell/editSession'
@@ -93,11 +94,12 @@ export function PanelGrid({
   }, [headerEditing, editing])
   useEffect(() => () => leaveEditDomain('panel'), [])
   useEffect(() => {
-    if (!editing || headerEditing) setStackDialogId(null)
+    if (!editing || headerEditing) { setStackDialogId(null); setStackMenu(null) }
   }, [editing, headerEditing, tab.tabId])
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [stackDialogId, setStackDialogId] = useState<string | null>(null)
   const [stackDialogNotice, setStackDialogNotice] = useState<string | null>(null)
+  const [stackMenu, setStackMenu] = useState<{ stackId: string; x: number; y: number } | null>(null)
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editingChartId, setEditingChartId] = useState<string | null>(null)
   const [rebindingId, setRebindingId] = useState<string | null>(null)
@@ -294,6 +296,10 @@ export function PanelGrid({
     },
   })
   const stackDialog = stackDialogId ? stacks.find((item) => item.cards.includes(stackDialogId)) ?? null : null
+  const stackMenuRecord = stackMenu ? stacks.find((item) => item.id === stackMenu.stackId) ?? null : null
+  const stackMenuValue = useMemo(() => ({
+    openMenu: (stackId: string, x: number, y: number) => setStackMenu({ stackId, x, y }),
+  }), [])
 
   useEffect(() => {
     if (!wrapEl) return
@@ -384,6 +390,7 @@ export function PanelGrid({
   return (
     <PanelSelectionContext.Provider value={selectionValue}>
       <PanelStackContext.Provider value={stackContextValue}>
+      <PanelStackMenuContext.Provider value={stackMenuValue}>
       <PanelFitContext.Provider value={fitValue}>
         <PanelActionsContext.Provider value={actionsValue}>
       <PanelEditContext.Provider value={editValue}>
@@ -460,6 +467,19 @@ export function PanelGrid({
             )}
           </div>
         )}
+        {editing && !headerEditing && stackMenuRecord && stackMenu && (
+          <PanelStackMenu
+            label={`叠放组 · ${stackMenuRecord.cards.length} 张`}
+            x={stackMenu.x}
+            y={stackMenu.y}
+            onClose={() => setStackMenu(null)}
+            onEdit={() => {
+              setStackMenu(null)
+              setStackDialogNotice(null)
+              setStackDialogId(stackMenuRecord.baseCardId)
+            }}
+          />
+        )}
         {editing && stackDialog && !headerEditing && (
           <PanelStackDialog
             members={stackDialog.cards.map((id) => { const c = cards.find((item) => item.cardId === id); return { id, type: c?.type, title: labelOf(c?.type ?? '') || id } })}
@@ -496,6 +516,7 @@ export function PanelGrid({
       </PanelEditContext.Provider>
         </PanelActionsContext.Provider>
       </PanelFitContext.Provider>
+      </PanelStackMenuContext.Provider>
       </PanelStackContext.Provider>
   </PanelSelectionContext.Provider>
   )

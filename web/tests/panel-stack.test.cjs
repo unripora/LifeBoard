@@ -5,11 +5,11 @@ const { loadSource } = require('./helpers/load-source.cjs');
 const {
   panelStackStorageKey, parsePanelStacks, serializePanelStacks, sameStackSize, normalizeStacks,
   dropCardOntoStack, removeCardFromStacks, stackMemberMap, dropZoneAt, stackDropMessage, stackOfCard,
-  visibleStackCards,
+  visibleStackCards, insertCardIntoStack,
   shouldShowStandaloneCard, pointerPoint, detachStackPreview, isStackMember, stackAnchorId, createStackForDrop, editVisibleCards,
 } = loadSource('src/components/panel/panelStackModel.ts');
 const gridDropMod = loadSource('src/components/panel/panelGridDrop.ts', { './panelGrid': { PANEL_GRID_MARGIN: 8 }, './panelStackModel': { dropZoneAt } });
-const { sizesFromGridNodes, findDropTarget, gridItemBoxPx, mergeSavedSizes } = gridDropMod;
+const { sizesFromGridNodes, findDropTarget, gridItemBoxPx, mergeSavedSizes, findStackInsertSlot } = gridDropMod;
 const { beginDrop, captureDropItems, resolveDrop, previewStackForTarget } = loadSource('src/components/panel/panelGridDropSession.ts', {
   './panelGrid': { PANEL_GRID_ROW_HEIGHT: 20 }, './panelGridDrop': gridDropMod,
   './panelStackModel': { dropCardOntoStack, sameStackSize, pointerPoint },
@@ -331,4 +331,36 @@ test('rev16 停留叠放预览：仅同尺寸，计数含已有叠组隐藏成�
   assert.equal(previewStackForTarget({ state: beginDrop('c', restore, 0), targetId: 'missing', grid, stacks: [] }), null);
   const old = [{ id: 'stack-b-a', baseCardId: 'b', cards: ['a', 'b'] }];
   assert.deepEqual(plain(previewStackForTarget({ state: beginDrop('c', restore, 0), targetId: 'b', grid, stacks: old })), { targetId: 'b', total: 3 }, '原隐藏成员不能被预览计数漏掉');
+});
+
+
+test('rev17 已锁定预览的移动容差：小抖动保持，超过阈值才释放；用到时刷新不误判旧锁', () => {
+  const { HoverDwell, DWELL_HOLD_SLOP_PX, GRID_ZONE_SLOP_PX } = loadSource('src/components/panel/panelGridDwell.ts');
+  assert.ok(DWELL_HOLD_SLOP_PX >= 12 && DWELL_HOLD_SLOP_PX <= 20);
+  assert.ok(GRID_ZONE_SLOP_PX >= DWELL_HOLD_SLOP_PX);
+  const d = new HoverDwell(); const stack = { key: 'stack:b:onto', kind: 'stack', targetId: 'b', zone: 'onto' }; const r = d.move(stack, 0); assert.equal(d.confirm(r.token, 300), true);
+  assert.equal(d.stays(stack, { x: 106, y: 204 }, { x: 100, y: 200 }, 600), true, '12px微移不撤掉叠放预览');
+  assert.equal(d.stays(stack, { x: 117, y: 200 }, { x: 100, y: 200 }, 600), false, '明显向右移17px立即退出重计');
+  d.touchLocked(1100); assert.equal(d.stays(stack, { x: 120, y: 200 }, { x: 100, y: 200 }, 1500), false, '真正移动后刷新不能无限保旧预览');
+  const g = { key: 'grid:1,0', kind: 'grid', targetId: '', zone: 'cell' }; const gr = d.move(g, 2000); assert.equal(d.confirm(gr.token, 2300), true);
+  assert.equal(d.stays(g, { x: 124, y: 215 }, { x: 100, y: 200 }, 2600), true, 'grid让位容差可略大');
+  assert.equal(d.stays(g, { x: 130, y: 229 }, { x: 100, y: 200 }, 2600), false);
+});
+
+test('rev17 同尺寸卡停在已有叠组边槽：识别原框边缘环，中心仍是叠放；插入保留顺序/隐藏尺寸', () => {
+  const items = [{ id: 'a', x: 0, y: 0, w: 4, h: 10 }, { id: 'b', x: 4, y: 0, w: 4, h: 10 }, { id: 'c', x: 8, y: 0, w: 4, h: 10 }];
+  const stacks = [{ id: 's', baseCardId: 'b', cards: ['c', 'b'] }];
+  const rect = { left: 100, top: 50 }; const box = gridItemBoxPx(stacks[0] && items[1], rect, 330, 20, 3);
+  // top band is inside box outer 20%, replaces center onto for edge slot preview.
+  assert.deepEqual(plain(findStackInsertSlot(items, 'a', stacks, rect, 330, 20, 3, { x: box.left + box.width / 2, y: box.top + 3 })), { id: 'b:top', index: 0 });
+  assert.deepEqual(plain(findStackInsertSlot(items, 'a', stacks, rect, 330, 20, 3, { x: box.left + box.width / 2, y: box.top + box.height / 2 })), null, '中心仍按叠到卡上');
+  assert.deepEqual(plain(findStackInsertSlot(items, 'a', stacks, rect, 330, 20, 3, { x: box.left + box.width / 2, y: box.top + box.height - 3 })), { id: 'b:bottom', index: 2 }, '底边插入叠组底部');
+  assert.equal(findStackInsertSlot(items, 'a', [], rect, 330, 20, 3, { x: box.top + 2, y: box.top + 3 }), null, '无叠组不出插入预览');
+  // Real insertion preserves hidden c (no sizes for it in engine map, supplied by saved layout)
+  const sizes = mergeSavedSizes(sizesFromGridNodes([{ id: 'a', w: 1, h: 10 }], 3), items);
+  const inserted = insertCardIntoStack(stacks, sizes, 'a', 'b', 0);
+  assert.equal(inserted.ok, true); assert.deepEqual(plain(inserted.stacks), [{ id: 's', baseCardId: 'b', cards: ['a', 'c', 'b'] }], '插顶且保留原有两张');
+  const bottom = insertCardIntoStack(stacks, sizes, 'a', 'b', 2);
+  assert.deepEqual(plain(bottom.stacks[0].cards), ['c', 'b', 'a']);
+  assert.equal(insertCardIntoStack(stacks, sizes, 'a', 'missing', 0).ok, false);
 });

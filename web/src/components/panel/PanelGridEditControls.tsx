@@ -19,6 +19,11 @@ export const PanelSelectionContext = createContext<{
   select: (cardId: string) => void
 }>({ editing: false, selectedId: null, select: () => undefined })
 
+/** 已叠组（锚点卡）长按命中后通知面板弹小菜单；它本身不进入管理弹窗，由「编辑卡片组」项再进入。 */
+export const PanelStackMenuContext = createContext<{
+  openMenu: (stackId: string, x: number, y: number) => void
+} | null>(null)
+
 /**
  * GridStack 的受控 widget：
  * - 普通卡：卡片本体；
@@ -30,6 +35,7 @@ export const PanelSelectionContext = createContext<{
 export function PanelCardWidget({ cardId, tabId }: { cardId?: unknown; tabId?: unknown }) {
   const { selectedId, select, editing } = useContext(PanelSelectionContext)
   const stackContext = useContext(PanelStackContext)
+  const stackMenu = useContext(PanelStackMenuContext)
   if (typeof cardId !== 'string' || typeof tabId !== 'string') return null
   const stack: PanelStackMemberView | undefined = stackContext?.members.get(cardId)
   // 编辑态也按现有卡堆渲染顶卡/后层（与完成后的效果一致），并允许长按该组管理成员。
@@ -41,11 +47,33 @@ export function PanelCardWidget({ cardId, tabId }: { cardId?: unknown; tabId?: u
   const onStackPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!editing || !isStackAnchor || !stack || !stackContext?.openStack) return
     if (e.pointerType === 'mouse' && e.button !== 0) return
+    e.stopPropagation()
     const t = e.target as Element | null
     if (t?.closest('button, a, input, select, textarea, .lb-stack-controls')) return
     cancelHold()
     const id = e.pointerId
-    const timer = window.setTimeout(() => { cancelHold(); stackContext.openStack?.(cardId) }, 550)
+    // 锚点的原生 mousedown 可能使卡内可滚动层重排，指针一进入滚动条/网格拖动就被视作 leave，
+    // 在长按期间捕获指针（只捕获到该元素，不拦 GridStack 拖卡），保证按住不动的整个手势计时不被 pointerleave 截断。
+    try { (e.currentTarget as HTMLElement).setPointerCapture?.(id) } catch {}
+    const startedAt = performance.now()
+    const timer = window.setTimeout(() => {
+      cancelHold()
+      // 起手呼出长按菜单只用于「按住不动」。长时间按住锚点的上半区域时，触摸适配可能在
+      // 80ms 后已把锚点当普通卡给原生拖起，即使还没移动（armed / touch-dragging 出现），
+      // 此时不能弹菜单；仅当抬起前确实始终未拖起才弹。还要保证真正等够了550ms。
+      // lb-gs-touch-dragging/armed 只表示已进入触摸起手准备（80ms 给原生可控），此时手指仍可按住不动；
+      // 真正的拖动是 GridStack 的 ui-draggable-dragging / grid-stack-dragging。这样长按不动出菜单，
+      // 长按后位移真正拖起时由原生 draggable 类阻止菜单，同时动画/点击不被误取消。
+      const moving = !!document.querySelector('.ui-draggable-dragging, .lb-gs-editing.grid-stack-dragging')
+      if (performance.now() - startedAt < 545) return
+      if (moving || !stack) return
+      if (stackMenu?.openMenu) {
+        const rect = (e.currentTarget as HTMLElement | null)?.getBoundingClientRect()
+        stackMenu.openMenu(stack.stackId, rect ? rect.left + rect.width / 2 : e.clientX, rect ? rect.bottom : e.clientY)
+      } else {
+        stackContext.openStack?.(cardId)
+      }
+    }, 550)
     holdRef.current = { timer, x: e.clientX, y: e.clientY, pointerId: id }
   }
   const onStackPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
