@@ -11,7 +11,17 @@ import {
 export type DropPlan =
   | { kind: 'noop' }
   | { kind: 'normal'; notice: string }
-  | { kind: 'stack'; notice: string; restoreItems: { id: string; w: number; h: number; x: number; y: number }[]; stacks: StackRecord[] }
+  | { kind: 'stack'; notice: string; targetId: string; total: number; restoreItems: { id: string; w: number; h: number; x: number; y: number }[]; stacks: StackRecord[] }
+
+/** 命中计算所需的网格几何（不依赖 GridStack 类，便于单测与拖动中预览共用）。 */
+export interface DropGeometry {
+  engine: { nodes: readonly { id?: unknown; w?: number; h?: number }[] }
+  getColumn: () => number
+  cellWidth: () => number
+  el: { getBoundingClientRect: () => { left: number; top: number } }
+  /** 按 GridStack 排好的当前最终布局（4→12列布局）；未给则只用原始布局命中 */
+  getFinalLayout?: () => { id: string; x: number; y: number; w: number; h: number }[]
+}
 
 export interface DropState {
   dragged: string
@@ -49,30 +59,23 @@ export function captureDropItems(
 }
 
 /**
- * 一次拖动松手后的决策（纯 CPU，不再依赖 GridStack 对象）：
- * - 松手最终落点在拖动前布局其他卡的中心区（宽高内 60%）且同尺寸 → stack：拖入卡成顶卡，落点卡原格为锚点
- * - 松手最终落点在原目标卡边缘带（内 20%）或框外 40px → normal，按 GridStack 已排好的布局调换位置
- * - 不同尺寸即使落中心 → normal + 提示；不在任何卡附近 → noop（按拖动后的正常网格落位）
+ * 指针位置对应的落点计划（纯 CPU）：拖动中预览与松手提交共用同一判定，
+ * 避免「预览说会叠，松手却没叠」。判定基准始终是拖动前完整布局：
+ * - 同尺寸其他卡原框内 60%×60% 中心 → stack（拖入卡成顶卡，目标原格为锚点）
+ * - 其他有效区域 → normal（GridStack 原生让位后的布局）
+ * - 不在任何候选、不同尺寸命中中心 → 不生成 stack 预览，按原生落位/提示处理
  */
-export function resolveDrop(args: {
+export function resolveDropPoint(args: {
   state: DropState | null
-  event: Event
-  grid: {
-    engine: { nodes: readonly { id?: unknown; w?: number; h?: number }[] }
-    getColumn: () => number
-    cellWidth: () => number
-    el: { getBoundingClientRect: () => { left: number; top: number } }
-    /** 按 GridStack 排好的当前最终布局（4→12列布局）；未给则只用原始布局命中 */
-    getFinalLayout?: () => { id: string; x: number; y: number; w: number; h: number }[]
-  }
+  point: { x: number; y: number } | null
+  grid: DropGeometry
   stacks: readonly StackRecord[]
   handledToken: number
   now?: () => string
 }): DropPlan {
-  const { state, event, grid, stacks, handledToken } = args
+  const { state, point, grid, stacks, handledToken } = args
   if (!state) return { kind: 'noop' }
   if (state.token <= handledToken) return { kind: 'noop' }
-  const point = pointerPoint(event)
   if (!point) return { kind: 'noop' }
   const dragged = state.dragged
   if (!dragged) return { kind: 'noop' }
@@ -102,12 +105,37 @@ export function resolveDrop(args: {
   const mine = created.stacks.find((item) => item.cards.includes(dragged))
   return {
     kind: 'stack',
+    targetId: target.id,
+    total: mine?.cards.length ?? 0,
     notice: mine
       ? `已叠成 ${mine.cards.length} 张的卡堆（当前顶卡：刚拖入的这张）· 左右滑动或按 ‹ › 循环切换`
       : '已叠放：左右滑动或按 ‹ › 循环切换',
     restoreItems: state.restoreItems,
     stacks: created.stacks,
   }
+}
+
+/** 一次拖动松手后的决策：把事件坐标交给与预览共用的 resolveDropPoint。 */
+export function resolveDrop(args: {
+  state: DropState | null
+  event: Event
+  grid: DropGeometry
+  stacks: readonly StackRecord[]
+  handledToken: number
+  now?: () => string
+}): DropPlan {
+  return resolveDropPoint({ ...args, point: pointerPoint(args.event) })
+}
+
+/** 标准实时拖动中的叠放预览：只预测最终是否会产生叠放，不修改任何节点/存储。 */
+export function previewStackDropPoint(args: {
+  state: DropState | null
+  point: { x: number; y: number } | null
+  grid: DropGeometry
+  stacks: readonly StackRecord[]
+}): { targetId: string; total: number } | null {
+  const plan = resolveDropPoint({ ...args, handledToken: 0, now: () => 'preview' })
+  return plan.kind === 'stack' ? { targetId: plan.targetId, total: plan.total } : null
 }
 
 /** 当前 GridStack 引擎节点 → 12 列基准的最终布局（松手后供落点盲区兜底，不改动布局）。 */

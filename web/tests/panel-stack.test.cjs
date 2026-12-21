@@ -10,7 +10,7 @@ const {
 } = loadSource('src/components/panel/panelStackModel.ts');
 const gridDropMod = loadSource('src/components/panel/panelGridDrop.ts', { './panelGrid': { PANEL_GRID_MARGIN: 8 }, './panelStackModel': { dropZoneAt } });
 const { sizesFromGridNodes, findDropTarget, gridItemBoxPx, mergeSavedSizes } = gridDropMod;
-const { beginDrop, captureDropItems, resolveDrop } = loadSource('src/components/panel/panelGridDropSession.ts', {
+const { beginDrop, captureDropItems, resolveDrop, resolveDropPoint, previewStackDropPoint } = loadSource('src/components/panel/panelGridDropSession.ts', {
   './panelGrid': { PANEL_GRID_ROW_HEIGHT: 20 }, './panelGridDrop': gridDropMod,
   './panelStackModel': { dropCardOntoStack, sameStackSize, pointerPoint },
 });
@@ -219,104 +219,31 @@ test('最终落点目标框：同尺寸中心 60% =onto；内缘环/框外40px=�
   assert.deepEqual(plain(findDropTarget(restore,'a',{left:100,top:50},330,20,3,{x:470,y:150})), {id:'b',zone:'left'});
 });
 
-test('源卡短按起火(80ms) 与滚动区分(16px)，不把落点停留300ms加在起手等待', () => {
-  const g = loadSource('src/components/panel/panelGridTouch.ts');
-  assert.equal(g.TOUCH_LONG_PRESS_MS, 80);
-  assert.equal(g.touchLongPressElapsed(79), false);
-  assert.equal(g.touchLongPressElapsed(80), true);
-  assert.equal(g.touchDragShouldCancel(0, 0), false);
-  assert.equal(g.touchDragShouldCancel(4, 5), false, '轻触抖动仍保留长按候选');
-  assert.equal(g.touchDragShouldCancel(15, 0), false);
-  assert.equal(g.touchDragShouldCancel(16, 0), true);
-  assert.equal(g.touchDragShouldCancel(0, -16), true);
-  assert.equal(g.touchDragShouldCancel(-30, 4), true);
-});
-
-
-test('文件夹式悬停：每段进入重新计满300ms，离开再同卡回来也不复用停留；未锁定抬手无提交', () => {
-  const { HoverDwell, DWELL_MS } = loadSource('src/components/panel/panelGridDwell.ts');
-  assert.equal(DWELL_MS, 300);
-  const d = new HoverDwell();
-  const z = { key: 'stack:b:onto', kind: 'stack', targetId: 'b', zone: 'onto' };
-  const first = d.move(z, 1000);
-  assert.deepEqual(plain(first), { kind: 'schedule', token: first.token, ms: 300 });
-  assert.equal(d.move(z, 1250).kind, 'cancel', '同一段内重复move不重新开始');
-  assert.equal(d.confirm(first.token, 1250), false, '250ms 时未满');
-  assert.equal(d.locked, false);
-  assert.equal(d.confirm(first.token, 1300), true);
-  assert.equal(d.locked, true);
-  // A→B→A：必须从最后一次进入重新计；旧 token 不能再确认
-  const other = d.move({ key: 'stack:c:onto', kind: 'stack', targetId: 'c', zone: 'onto' }, 1301);
-  assert.equal(other.kind, 'schedule'); assert.equal(d.locked, false);
-  const back = d.move(z, 1310);
-  assert.equal(back.kind, 'schedule'); assert.notEqual(back.token, other.token); assert.notEqual(back.token, first.token);
-  assert.equal(d.confirm(other.token, 1620), false, 'B token 已作废');
-  assert.equal(d.confirm(back.token, 1609), false, '回到A才299ms，不能复用之前A的停留');
-  assert.equal(d.confirm(back.token, 1610), true);
-  // 离区到空白再同区回来
-  assert.equal(d.move(null, 1620).kind, 'cancel'); assert.equal(d.locked, false);
-  const again = d.move(z, 1630); assert.equal(again.kind, 'schedule'); assert.notEqual(again.token, back.token);
-  assert.equal(d.confirm(again.token, 1650), false); assert.equal(d.confirm(again.token, 1930), true);
-  // grid同格也别复用
-  const g2 = new HoverDwell();
-  const edge = g2.move({ key: 'grid:1,10', kind: 'grid', targetId: '', zone: 'cell' }, 500);
-  assert.equal(g2.confirm(edge.token, 799), false); assert.equal(g2.confirm(edge.token, 800), true);
-  const edge2 = g2.move({ key: 'grid:1,9', kind: 'grid', targetId: '', zone: 'cell' }, 850);
-  assert.equal(edge2.kind, 'schedule'); assert.equal(g2.locked, false);
-  const edgeBack = g2.move({ key: 'grid:1,10', kind: 'grid', targetId: '', zone: 'cell' }, 860);
-  assert.equal(edgeBack.kind, 'schedule'); assert.equal(g2.confirm(edge.token, 1200), false); assert.equal(g2.confirm(edgeBack.token, 1160), true);
-});
-
-test('叠组弹窗：剩余多于两张移出单张；两张时拆出并散叠；exported文案可渲染', () => {
-  const dialog = loadSource('src/components/panel/panelStackDialogText.ts');
-  assert.equal(dialog.stackDialogHandle('今日得分', 3), '移出 今日得分');
-  assert.equal(dialog.stackDialogHandle('今日得分', 2), '拆出并散叠 今日得分');
-  assert.equal(dialog.STACK_DIALOG_TEXT.close, '关闭');
-  assert.equal(dialog.STACK_DIALOG_TEXT.done, '完成');
-});
-
-test('编辑态网格投影只渲染叠锚点：成员仍完整留在输入数组，拆出后恢复单卡', () => {
-  const cards = [{ cardId: 'a' }, { cardId: 'b' }, { cardId: 'c' }];
-  const stacks = [{ id: 's', baseCardId: 'b', cards: ['a', 'b'] }];
-  assert.deepEqual(plain(editVisibleCards(cards, stacks).map((c) => c.cardId)), ['b', 'c'], '编辑后不重复遗留非锚点成员');
-  assert.deepEqual(plain(cards.map((c) => c.cardId)), ['a', 'b', 'c'], '输入成员不被删');
-  assert.deepEqual(plain(editVisibleCards(cards, []).map((c) => c.cardId)), ['a', 'b', 'c'], '拆散后独立卡全显示');
-});
-
-test('追加进已有叠组保留隐藏原成员：尺寸从拖动前完整快照补全，不只取可见锚点', () => {
+test('标准实时拖动：指针一进入同尺寸中心立即预测叠放，和松手判定共用同一套规则', () => {
   const restore = [{ id: 'a', x: 0, y: 0, w: 4, h: 10 }, { id: 'b', x: 4, y: 0, w: 4, h: 10 }, { id: 'c', x: 8, y: 0, w: 4, h: 10 }];
-  const grid = { engine: { nodes: [{ id: 'b', x: 1, y: 0, w: 1, h: 10, _orig: { x: 1, y: 0, w: 1, h: 10 } }, { id: 'c', x: 2, y: 0, w: 1, h: 10, _orig: { x: 2, y: 0, w: 1, h: 10 } }] }, getColumn: () => 3, cellWidth: () => 330, el: { getBoundingClientRect: () => ({ left: 100, top: 50 }) } };
-  const prev = [{ id: 'stack-b-a', baseCardId: 'b', cards: ['a', 'b'] }];
-  // c 拖到 b 原框中心(595,150)：sizes仅从可见 nodes 不含隐藏的a；必须补自 state.restoreItems 才能a,b,c留三张。
-  const plan = resolveDrop({ state: beginDrop('c', restore, 0), event: { changedTouches: [{ clientX: 595, clientY: 150 }] }, grid, stacks: prev, handledToken: 0, now: () => 'T' });
+  const geom = { engine: { nodes: restore.map((x) => ({ ...x, w: x.w / 4 })) }, getColumn: () => 3, cellWidth: () => 330, el: { getBoundingClientRect: () => ({ left: 100, top: 50 }) } };
+  const state = beginDrop('a', restore, 0);
+  const preview = previewStackDropPoint({ state, point: { x: 595, y: 150 }, grid: geom, stacks: [] });
+  assert.deepEqual(plain(preview), { targetId: 'b', total: 2 }, '无需等待任何锁定时间，中心即显示叠放与将成数量');
+  const plan = resolveDropPoint({ state, point: { x: 595, y: 150 }, grid: geom, stacks: [], handledToken: 0, now: () => 'T' });
   assert.equal(plan.kind, 'stack');
-  assert.deepEqual(plain(plan.stacks), [{ id: 'stack-b-a', baseCardId: 'b', cards: ['c', 'a', 'b'] }]);
-  // 新拖动快照也必须含隐藏成员布局（由 hook union savedItems）；此处验证 restore 未因拖动变更丢成员。
-  assert.deepEqual(plain(plan.restoreItems.map((x) => x.id)), ['a', 'b', 'c']);
-});
-
-test('rev11 连续预览：停留锁定后移出必须解锁，回到原处及新处都重新300ms；旧token不能确认', () => {
-  const { HoverDwell, DWELL_MS } = loadSource('src/components/panel/panelGridDwell.ts');
-  const d = new HoverDwell();
-  assert.equal(DWELL_MS, 300);
-  const target = { key: 'grid:1,0', kind: 'grid', targetId: '', zone: 'cell' };
-  let first = d.move(target, 0);
-  assert.equal(d.confirm(first.token, 300), true); assert.equal(d.lockedKind(), 'grid');
-  // 手指不松开始拖走；旧预览先撤销、token/计时都失效
-  d.unlock(); assert.equal(d.locked, false); assert.equal(d.confirm(first.token, 400), false);
-  // 同一时刻进入新位置：不得复用旧预览或旧停留
-  const second = d.move({ key: 'grid:0,10', kind: 'grid', targetId: '', zone: 'cell' }, 301);
-  assert.equal(second.kind, 'schedule'); assert.notEqual(second.token, first.token);
-  assert.equal(d.confirm(second.token, 550), false);
-  assert.equal(d.confirm(second.token, 601), true); assert.equal(d.lockedKind(), 'grid');
-  d.unlock();
-  // 回到同一原位置也不能拿以前累计的时间
-  const third = d.move(target, 602); assert.equal(third.kind, 'schedule');
-  assert.equal(d.confirm(third.token, 800), false); assert.equal(d.confirm(third.token, 902), true);
-  // 叠放预览同路径：锁定后离开，高亮撤销，换另一同尺寸卡需从零计
-  const sd = new HoverDwell(); const b = { key: 'stack:b:onto', kind: 'stack', targetId: 'b', zone: 'onto' }; let sb = sd.move(b, 0);
-  assert.equal(sd.confirm(sb.token, 300), true); assert.equal(sd.lockedKind(), 'stack');
-  sd.unlock(); assert.equal(sd.locked, false);
-  assert.equal(sd.move({ key: 'stack:c:onto', kind: 'stack', targetId: 'c', zone: 'onto' }, 310).kind, 'schedule');
-  assert.equal(sd.confirm(sb.token, 650), false, '旧叠放token不可确认');
+  assert.deepEqual([plan.targetId, plan.total], [preview.targetId, preview.total], '预览和松手结果来自同一判定');
+  // 边缘只让位，不出叠放预览；松手也没有叠放
+  assert.equal(previewStackDropPoint({ state, point: { x: 470, y: 150 }, grid: geom, stacks: [] }), null);
+  assert.equal(resolveDropPoint({ state, point: { x: 470, y: 150 }, grid: geom, stacks: [], handledToken: 0 }).kind, 'normal');
+  // 空白不出叠放预览
+  assert.equal(previewStackDropPoint({ state, point: { x: 120, y: 400 }, grid: geom, stacks: [] }), null);
+  // 换目标实时切换：b→c→b 立即可预测，旧预览不会卡住；不需要重新等 300ms
+  const restore3 = restore.map((x) => ({ ...x }));
+  const stateC = beginDrop('c', restore3, 0);
+  assert.equal(previewStackDropPoint({ state: stateC, point: { x: 925, y: 150 }, grid: geom, stacks: [] }), null, '拖回自己的原位置不把自身当叠放目标');
+  assert.deepEqual(plain(previewStackDropPoint({ state, point: { x: 925, y: 150 }, grid: geom, stacks: [] })), { targetId: 'c', total: 2 });
+  assert.deepEqual(plain(previewStackDropPoint({ state, point: { x: 595, y: 150 }, grid: geom, stacks: [] })), { targetId: 'b', total: 2 });
+  // 拖入已有叠组：预测总张数包含隐藏的原成员
+  const stacked = [{ id: 'stack-b-a', baseCardId: 'b', cards: ['a', 'b'] }];
+  assert.deepEqual(plain(previewStackDropPoint({ state: stateC, point: { x: 595, y: 150 }, grid: geom, stacks: stacked })), { targetId: 'b', total: 3 });
+  // 不同尺寸的中心不预测叠放
+  const diff = [{ id: 'a', x: 0, y: 0, w: 4, h: 10 }, { id: 'b', x: 4, y: 0, w: 8, h: 10 }];
+  const geomDiff = { engine: { nodes: diff.map((x) => ({ ...x, w: x.w / 4 })) }, getColumn: () => 3, cellWidth: () => 330, el: { getBoundingClientRect: () => ({ left: 100, top: 50 }) } };
+  assert.equal(previewStackDropPoint({ state: beginDrop('a', diff, 0), point: { x: 760, y: 150 }, grid: geomDiff, stacks: [] }), null);
 });

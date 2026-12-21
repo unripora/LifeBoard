@@ -3998,15 +3998,11 @@ body {
 .lb-gs-editing .lb-gsitem,
 .lb-gs-editing .grid-stack-item-content {
   cursor: grab;
-  /* 滚动优先：触摸纵向滚动必须交给浏览器，编辑态不再对所有卡片施 touch-action:none。
-     拖动手臂由 JS 的 Pointer 手势（长按/横滑）开启，拖拽中的卡片才禁止触摸滚动。 */
+  /* 滚动优先：触摸起手阶段允许浏览器纵向滚动；GridStack 原生 DDTouch 按住约300ms才进入拖动。 */
   touch-action: pan-y pinch-zoom;
 }
-.lb-gs-editing.is-pointer-dragging .grid-stack-item.ui-draggable-dragging,
-.lb-gs-editing.is-pointer-dragging .grid-stack-item-content,
-.lb-gs-editing.is-touch-dragging .grid-stack-item,
-.lb-gs-editing.is-touch-dragging .lb-gsitem,
-.lb-gs-editing.is-touch-dragging .grid-stack-item-content { touch-action: none; }
+.lb-gs-editing .grid-stack-item.ui-draggable-dragging,
+.lb-gs-editing .grid-stack-item.ui-draggable-dragging .grid-stack-item-content { touch-action: none; }
 
 /* 编辑态禁止选中文字：手机长按会先弹选择/放大镜，取消后拖拽状态就丢了 */
 .lb-gs-editing .grid-stack-item,
@@ -4026,7 +4022,7 @@ body {
   z-index: 2;
   background: transparent;
   cursor: grab;
-  touch-action: none;
+  touch-action: pan-y pinch-zoom;
 }
 
 .lb-gs .grid-stack-item.ui-draggable-dragging > .grid-stack-item-content {
@@ -5219,38 +5215,41 @@ body {
 .lb-panel-body[data-locked-by='header'] { pointer-events: none; }
 .lb-panel-toolbar[data-locked-by='header'] .lb-btn:disabled { opacity: .55; cursor: default; }
 
-/* 拖动中：面板横向滑动交给拖动，非编辑态只保留浏览器原生纵向滚动 */
-.lb-gs-editing.lb-gs--press-drag .lb-gsitem { cursor: grabbing; }
-.lb-gs--pointer-active .lb-card { -webkit-touch-callout: none; }
-
-
-/* 文件夹式停留预览：手指按在目标上满 0.3s 后，在拖起的卡仍浮着时显形目标叠放；
-   边缘/让位由原生引擎同样在停留后开始重排。可手动释放无拖动按钮。 */
-.lb-gs.lb-gs-stack-preview .grid-stack-item.lb-gs-stack-preview-target > .grid-stack-item-content {
-  transform: translate(7px, 7px) scale(.955);
-  transition: transform .18s cubic-bezier(.2, .8, .2, 1);
-  box-shadow: -7px -7px 0 -1px var(--surface), -7px -7px 0 1px var(--primary), 0 10px 22px rgba(20, 24, 44, .24);
-  border-radius: var(--radius-card);
-}
-.grid-stack-item.lb-gs-stack-preview-target::before {
-  content: '松手叠放';
+/* 标准实时拖动：GridStack 负责跟手和让位；指针命中同尺寸中心时，在目标拖动前所占的位置
+   显示一层明确的叠放卡堆，提示松手后的数量。它不参与排版、不接收指针、不写数据。 */
+.lb-gs.lb-gs-stack-preview::after {
+  content: attr(data-lb-stack-label);
   position: absolute;
-  z-index: 12;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  padding: 6px 12px;
-  border-radius: 999px;
+  /* 高于 GridStack 跟手浮卡(10000)，命中叠放区时让预览盖在浮卡上，明确显示松手后的卡堆。 */
+  z-index: 10050;
+  left: var(--lb-stack-left);
+  top: var(--lb-stack-top);
+  width: var(--lb-stack-width);
+  height: var(--lb-stack-height);
+  box-sizing: border-box;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 0 14px 15px;
+  text-align: center;
+  white-space: normal;
   color: var(--on-primary, #fff);
-  background: var(--primary);
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: .04em;
+  background: linear-gradient(135deg, var(--primary), color-mix(in srgb, var(--primary) 72%, var(--surface)));
+  border: 2px solid var(--primary);
+  border-radius: var(--radius-card);
+  box-shadow:
+    8px 8px 0 -2px var(--surface),
+    8px 8px 0 0 var(--primary),
+    16px 16px 0 -4px var(--surface),
+    16px 16px 0 -2px color-mix(in srgb, var(--primary) 55%, var(--surface)),
+    0 14px 26px rgba(20, 24, 44, .28);
+  font-size: clamp(14px, 1.4vw, 18px);
+  font-weight: 700;
+  line-height: 1.35;
+  letter-spacing: .02em;
   pointer-events: none;
-  box-shadow: 0 4px 12px rgba(20, 24, 44, .25);
 }
-.lb-gs-editing .grid-stack-item.lb-gs-stack-preview-target > .lb-gsitem { opacity: .72; }
-.lb-gs-editing .ui-draggable-dragging { touch-action: none; }
+.lb-gs-editing .grid-stack-item.lb-gs-stack-preview-target { opacity: .14; }
 
 
 /* 编辑态也能看到已叠卡组（与完成后同一套层叠外观）+ 长按管理提示 */

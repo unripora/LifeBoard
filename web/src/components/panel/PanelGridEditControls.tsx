@@ -7,7 +7,6 @@ import { PanelStack } from './PanelStack'
 import { PanelCardItem } from './PanelCardItem'
 import { PanelStackContext } from './panelContext'
 import type { PanelStackMemberView } from './panelContext'
-import { TOUCH_LONG_PRESS_MS, TOUCH_MOVE_SLOP_PX } from './panelGridTouch'
 
 /**
  * 编辑态的选中态：点击卡片选中，操作条固定在页面底部。操作条不放进网格单元，
@@ -98,118 +97,8 @@ export function GridEditMode({ editing }: { editing: boolean }) {
 }
 
 /**
- * 触摸编辑手势（GridStack 原生 DDTouch 移动时会无条件抢滚动，这里做输入闸门）：
- * - 直接按卡片：短按约 80ms 后源卡即跟手（进入后可沿任意方向拖），不会与目标停留相加；
- * - 不加拖动按钮；进入拖拽后，落在卡片目标上需继续按住并停留 300ms 才由 panelGridDwell 锁定预览；
- * - 按住期间手指移动 ≥16px（防止真实手指轻微抖动）即取消候选，完全交给浏览器滚动/滑页；
- * - 通过后仍调用 GridStack 自己的 DDDraggable._mouseDown，并用合成鼠标事件驱动其原生引擎；
- * - 桌面鼠标继续走 GridStack 原生鼠标拖拽，不经过此桥。退出编辑/卸载还原监听。
- */
-export function PanelGridGestureBridge({ enabled }: { enabled: boolean }) {
-  const { grid, layoutVersion } = useGridStack()
-  useEffect(() => {
-    if (!grid || !enabled) return
-    type NativeDrag = { _mouseDown?: (e: MouseEvent) => boolean; dragEls?: HTMLElement[] }
-    type Host = HTMLElement & { ddElement?: { ddDraggable?: NativeDrag } }
-    type ActiveGesture = { pointerId: number; x0: number; y0: number; x: number; y: number; timer: number | null; drag: boolean; el: Host; itemTarget: HTMLElement }
-    let active: ActiveGesture | null = null
-    const root = grid.el
-    const interactive = (target: EventTarget | null): boolean => {
-      const t = target as Element | null
-      return !!t?.closest?.("button, a, input, select, textarea, label, [role='button'], [contenteditable='true'], .lb-card-edit, .lb-no-drag, .ui-resizable-handle")
-    }
-    const stop = () => {
-      if (!active) return
-      if (active.timer !== null) window.clearTimeout(active.timer)
-      active.el.classList.remove('lb-gs-press-target')
-      active = null
-      root.classList.remove('lb-gs-press-pending', 'lb-gs-touch-dragging')
-    }
-    const beginNativeDrag = (a: ActiveGesture) => {
-      if (a.drag) return
-      const dd = a.el.ddElement?.ddDraggable
-      if (!dd?._mouseDown) { stop(); return }
-      a.drag = true
-      if (a.timer !== null) window.clearTimeout(a.timer)
-      a.timer = null
-      // 只触及原生鼠标路径：mousedown 在卡片内容、后续 move/up 到 document（同 DDTouch 模拟器）
-      a.itemTarget.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window, button: 0, buttons: 1, clientX: a.x0, clientY: a.y0 }))
-    }
-    const setGestureClass = (name: 'lb-gs-press-pending' | 'lb-gs-touch-dragging' | null) => {
-      root.classList.remove('lb-gs-press-pending', 'lb-gs-touch-dragging')
-      if (name) root.classList.add(name)
-    }
-    const startNativeAt = (gesture: ActiveGesture) => {
-      setGestureClass('lb-gs-touch-dragging')
-      beginNativeDrag(gesture)
-    }
-    const onTouchStartCapture = (e: TouchEvent) => {
-      if (e.touches.length !== 1) return
-      if (interactive(e.target)) return
-      const first = e.touches[0]
-      const origin = e.target as Element | null
-      const item = (origin && typeof origin.closest === 'function' ? origin.closest('.grid-stack-item') : null) as Host | null
-      if (!first || !origin || !item?.ddElement?.ddDraggable?._mouseDown) return
-      // 阻止 GridStack 原生 DDTouch 在这个 touchstart 后排 300ms 无条件抢占：本桥在把手/长按/明确横滑时启动。
-      e.stopPropagation()
-      const itemTarget = (origin.closest('.grid-stack-item-content') as HTMLElement | null) || item
-      const gesture: ActiveGesture = { pointerId: first.identifier, x0: first.clientX, y0: first.clientY, x: first.clientX, y: first.clientY, timer: null, drag: false, el: item, itemTarget }
-      active = gesture
-      // 卡身：短按抬手不拖，起手移动 ≥16px 则滚屏。约 80ms 进入原生跟手拖动；目标另有独立 300ms 停留。
-      item.classList.add('lb-gs-press-target')
-      setGestureClass('lb-gs-press-pending')
-      gesture.timer = window.setTimeout(() => {
-        if (!active || active !== gesture || gesture.drag) return
-        startNativeAt(gesture)
-      }, TOUCH_LONG_PRESS_MS)
-    }
-    const onPointerMoveCapture = (e: PointerEvent) => {
-      if (!active || active.drag) return
-      const dx = e.clientX - active.x0
-      const dy = e.clientY - active.y0
-      const absX = Math.abs(dx), absY = Math.abs(dy)
-      // 起手阈值放宽到 16px（dnd-kit Delay tolerance 思路，考虑真手指按住时轻微晃动），
-      // 超过即取消长按候选交给浏览器滚动；不再要求必须先横向才能拖动。
-      if (absX < TOUCH_MOVE_SLOP_PX && absY < TOUCH_MOVE_SLOP_PX) return
-      stop()
-      setGestureClass(null)
-    }
-    const onTouchMoveCapture = (e: TouchEvent) => {
-      if (!active || !active.drag) return
-      const t = Array.from(e.touches).find((x) => x.identifier === active!.pointerId)
-      if (!t) return
-      e.preventDefault()
-      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, view: window, button: 0, buttons: 1, clientX: t.clientX, clientY: t.clientY }))
-    }
-    const finish = (e: TouchEvent) => {
-      if (!active) return
-      const a = active
-      if (!a.drag) { stop(); return }
-      e.preventDefault()
-      const t = e.changedTouches?.[0]
-      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window, button: 0, buttons: 0, clientX: t?.clientX ?? a.x0, clientY: t?.clientY ?? a.y0 }))
-      stop()
-    }
-    root.addEventListener('touchstart', onTouchStartCapture, { capture: true, passive: true })
-    root.addEventListener('touchmove', onTouchMoveCapture, { capture: true, passive: false })
-    root.addEventListener('touchend', finish, { capture: true, passive: false })
-    root.addEventListener('touchcancel', finish, { capture: true, passive: false })
-    window.addEventListener('pointermove', onPointerMoveCapture, true)
-    return () => {
-      stop()
-      root.removeEventListener('touchstart', onTouchStartCapture, true)
-      root.removeEventListener('touchmove', onTouchMoveCapture, true)
-      root.removeEventListener('touchend', finish, true)
-      root.removeEventListener('touchcancel', finish, true)
-      window.removeEventListener('pointermove', onPointerMoveCapture, true)
-    }
-  }, [grid, layoutVersion, enabled])
-  return null
-}
-
-/**
- * 编辑态监听 GridStack 的 dragstart / dragstop。不替换它的移动逻辑：左右前后换位照旧由
- * GridStack 自己完成，且它的 dragstop 事件仍带松手时的指针坐标（鼠标或触屏）。
+ * 编辑态监听 GridStack 的 dragstart / dragstop。不替换它的触摸/鼠标或移动逻辑：
+ * 长按起手、跟手、实时让位都由 GridStack 原生完成，dragstop 仍带松手时的指针坐标。
  */
 export function GridStackDropBridge({
   enabled,
@@ -237,10 +126,4 @@ export function GridStackDropBridge({
     }
   }, [grid, layoutVersion, enabled])
   return null
-}
-
-/** 从 GridStack 的拖拽事件上拿被拖卡 node id */
-export function getDraggedCardId(event: Event): string {
-  const node = (event as Event & { target?: { gridstackNode?: { id?: string } } }).target?.gridstackNode
-  return typeof node?.id === 'string' ? node.id : ''
 }
