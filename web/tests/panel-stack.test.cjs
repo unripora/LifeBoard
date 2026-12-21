@@ -219,6 +219,18 @@ test('最终落点目标框：同尺寸中心 60% =onto；内缘环/框外40px=�
   assert.deepEqual(plain(findDropTarget(restore,'a',{left:100,top:50},330,20,3,{x:470,y:150})), {id:'b',zone:'left'});
 });
 
+test('触摸起手适配：约80ms交出原生拖动，起手前先移动≥16px则让给滚动', () => {
+  const g = loadSource('src/components/panel/panelGridTouch.ts');
+  assert.equal(g.TOUCH_LONG_PRESS_MS, 80);
+  assert.equal(g.touchLongPressElapsed(79), false);
+  assert.equal(g.touchLongPressElapsed(80), true);
+  assert.equal(g.touchDragShouldCancel(0, 0), false);
+  assert.equal(g.touchDragShouldCancel(4, 5), false, '轻触抖动仍保留抓起候选');
+  assert.equal(g.touchDragShouldCancel(15, 0), false);
+  assert.equal(g.touchDragShouldCancel(16, 0), true);
+  assert.equal(g.touchDragShouldCancel(0, -16), true);
+});
+
 test('标准实时拖动：指针一进入同尺寸中心立即预测叠放，和松手判定共用同一套规则', () => {
   const restore = [{ id: 'a', x: 0, y: 0, w: 4, h: 10 }, { id: 'b', x: 4, y: 0, w: 4, h: 10 }, { id: 'c', x: 8, y: 0, w: 4, h: 10 }];
   const geom = { engine: { nodes: restore.map((x) => ({ ...x, w: x.w / 4 })) }, getColumn: () => 3, cellWidth: () => 330, el: { getBoundingClientRect: () => ({ left: 100, top: 50 }) } };

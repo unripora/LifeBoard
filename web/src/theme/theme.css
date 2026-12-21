@@ -4003,6 +4003,13 @@ body {
 }
 .lb-gs-editing .grid-stack-item.ui-draggable-dragging,
 .lb-gs-editing .grid-stack-item.ui-draggable-dragging .grid-stack-item-content { touch-action: none; }
+/* 触摸适配在约80ms交给原生 DDDraggable 后立即给起手卡一个边界反馈，手指移动才真正进入拖动。 */
+.lb-gs-editing.lb-gs-touch-dragging .grid-stack-item.lb-gs-press-target > .grid-stack-item-content {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+  border-radius: var(--radius-card);
+  box-shadow: 0 10px 24px rgba(20, 24, 44, .2);
+}
 
 /* 编辑态禁止选中文字：手机长按会先弹选择/放大镜，取消后拖拽状态就丢了 */
 .lb-gs-editing .grid-stack-item,

@@ -74,7 +74,7 @@ export function PanelGridChrome({
 
       {editing && !lockedByHeader && (
         <div className="lb-hint lb-mt-2" role="status">
-          编辑提示：触摸<strong>长按卡片约 0.3 秒</strong>抓起（鼠标直接拖），快速上下滑仍可滚动。拖动时实时预览：拖到同尺寸卡片中心会显示<strong>松手叠成几张</strong>，其他位置按网格实时让位；<strong>松手即落定</strong>。
+          编辑提示：手指<strong>按住卡片约 0.1 秒</strong>即可拖起（鼠标直接拖），快速上下滑仍可滚动。拖动时实时预览：拖到同尺寸卡片中心会显示<strong>松手叠成几张</strong>，其他位置按网格实时让位；<strong>松手即落定</strong>。
         </div>
       )}
       {error && !lockedByHeader && <div className="lb-form-error lb-mt-2">{error}</div>}

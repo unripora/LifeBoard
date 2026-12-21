@@ -21,6 +21,7 @@ import {
 import {
   GridEditMode,
   GridStackDropBridge,
+  PanelGridGestureBridge,
   PanelCardWidget,
   PanelSelectionContext,
 } from './PanelGridEditControls'
@@ -453,6 +454,7 @@ export function PanelGrid({
                 onResizeStop={finishResize}
               >
                 <GridEditMode editing={editing && !headerEditing} />
+                <PanelGridGestureBridge enabled={editing && !headerEditing} />
                 <GridStackDropBridge enabled={editing && !headerEditing} onStart={pickDragStart} onDrop={pickDrop} />
               </GridStack>
             )}
