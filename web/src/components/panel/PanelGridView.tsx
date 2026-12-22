@@ -9,6 +9,7 @@ import 'gridstack/dist/gridstack.min.css'
 import type { PanelCardDto, PanelTabDto } from '../../bridge/types'
 import { Card } from '../Card'
 import { PanelGridChrome } from './PanelGridChrome'
+import { applyConfirmedFreeLayout } from './panelGridGapApply'
 import { PanelGridDialogs } from './PanelGridDialogs'
 import { PanelStackDialog, PanelStackMenu } from './PanelStackDialog'
 import { bridge } from '../../bridge'
@@ -282,6 +283,8 @@ export function PanelGrid({
   // WebView 里 innerWidth 可能与可见宽度不一致，用它算列数会让卡片被挤成一条。
   const [wrapEl, setWrapEl] = useState<HTMLDivElement | null>(null)
   const [wrapWidth, setWrapWidth] = useState(0)
+  // 松手确认的计划随下一次React重挂载直接用于网格输入，不再额外写一次旧DOM/旧布局。
+  const [confirmedGap, setConfirmedGap] = useState<{ layout: PanelGridItem[]; revision: number } | null>(null)
   // 叠放（海报墙）状态：叠表持久化、清理、每叠锚点/显隐（独立 settings 键，不改布局与库结构）。
   const { stacks, visible, contextValue: stackContextValue, persistStacks, cleanStacksWithLayout, stacksDataRef } = usePanelStackState({
     tabId: tab.tabId,
@@ -314,16 +317,22 @@ export function PanelGrid({
   }, [wrapEl])
 
   const columns = wrapWidth > 0 ? panelGridColumns(wrapWidth) : 0
+  // 间隙落点一经松手确认，下一次重挂载必须直接带同一份布局进GridStack；
+  // 不能先以旧画面挂载、再load新坐标（原拖拽仍在收尾时会还原旧位置）。
+  const liveLayout = confirmedGap?.layout ?? gridItems
   const widgets = useMemo(
     () =>
-      gridItems && columns > 0
-        ? buildGridWidgets(visible, gridItems, columns, tab.tabId)
+      liveLayout && columns > 0
+        ? buildGridWidgets(visible, liveLayout, columns, tab.tabId)
         : [],
-    [visible, gridItems, columns, tab.tabId],
+    // 间隙插入时布局先后是用户确认的精确计划；叠放表变化也必须进入 options，避免React GridStack包装
+    // 以旧gridItems再load而覆盖刚写入的计划。平时同一stacks对象引用不变，不影响拖拽性能。
+    [visible, liveLayout, stacks, columns, tab.tabId],
   )
 
   const options = useMemo<GridStackOptions>(
     () => ({
+      // 本次交由GridStack初始化的准确布局；React包装器比较options签名决定是否load。
       // 固定列数，不再交给 GridStack 的 columnOpts 动态判断：
       // 列数由上面的容器实测宽度算出，避免 WebView 里二次测量不一致。
       column: Math.max(1, columns),
@@ -331,7 +340,10 @@ export function PanelGrid({
       margin: PANEL_GRID_MARGIN,
       // 自动补充（默认）会向上压实；自由排列停在放置位置，可留空行/空列
       float: freeLayout === true,
-      draggable: { cancel: PANEL_GRID_DRAG_CANCEL },
+      // 编辑拖动由300ms落点门确认，GridStack 自带边缘自动滚动会把正在瞄准的间隙滚走；
+      // 只在编辑态禁用（普通浏览、起手快速上下滑滚屏不经过原生drag，不受影响）。
+      // 自由排列间隙判定时需要画面原地稳定；其他编辑/浏览仍保留浏览器正常滚动。
+      draggable: { cancel: PANEL_GRID_DRAG_CANCEL, scroll: editing && freeLayout !== true },
       // 右侧/底部/右下角都能缩放；编辑态由 CSS 常显手柄
       resizable: { handles: 'e, se, s', autoHide: false },
       // 初始关闭手势，编辑态由 GridEditMode 打开（见其注释）
@@ -339,7 +351,7 @@ export function PanelGrid({
       disableResize: true,
       children: widgets,
     }),
-    [columns, freeLayout, widgets],
+    [columns, editing, freeLayout, widgets],
   )
 
   // GridStack 的 updateOptions 不会自动增删 widget：卡片集合、列数、排列模式或容器宽度
@@ -349,8 +361,8 @@ export function PanelGrid({
     () =>
       `${freeLayout === true ? 'free' : 'auto'}:${columns}:${widthBucket}:${visible
         .map((card) => card.cardId)
-        .join(',')}:${stacks.map((item) => `${item.id}:${item.baseCardId}:${item.cards.join(',')}`).join(';')}`,
-    [freeLayout, columns, widthBucket, visible, stacks],
+        .join(',')}:${stacks.map((item) => `${item.id}:${item.baseCardId}:${item.cards.join(',')}`).join(';')}:${confirmedGap?.revision ?? 0}`,
+    [freeLayout, columns, widthBucket, visible, stacks, confirmedGap?.revision],
   )
 
   const writeLayout = useCallback((items: PanelGridItem[]) => {
@@ -361,7 +373,7 @@ export function PanelGrid({
   }, [storageKey])
 
   // 拖放/缩放结束：叠放几何计算在全屏像素域，GridStack 仍负责正常布局；逻辑见 panelGridDropHook.ts。
-  const { pickDragStart, pickDrop, finishResize, captureLayout } = usePanelGridDrop({
+  const { pickDragStart, pickDrop, finishResize, captureLayout, gapRevision, gapLayout } = usePanelGridDrop({
     editing: editing && !headerEditing,
     gridRef,
     tabId: tab.tabId,
@@ -374,11 +386,15 @@ export function PanelGrid({
     savedItems: gridItems ?? [],
     allCards: cards,
   })
+  useEffect(() => {
+    if (gapLayout) setConfirmedGap({ layout: gapLayout, revision: gapRevision })
+  }, [gapRevision, gapLayout])
   const cardsContainerRef = useRef<HTMLDivElement | null>(null)
 
   const commitFit = useCallback(() => captureLayout(), [captureLayout])
   const fitToContent = useGridContentFit(gridRef, commitFit)
   const fitValue = useMemo(() => ({ fitToContent }), [fitToContent])
+  useEffect(() => applyConfirmedFreeLayout(gridRef.current?.getGrid(), confirmedGap?.layout, PANEL_GRID_ROW_HEIGHT), [confirmedGap])
 
   const editingChart = editingChartId
     ? cards.find((card) => card.cardId === editingChartId) ?? null

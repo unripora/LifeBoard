@@ -9,7 +9,7 @@ const {
   shouldShowStandaloneCard, pointerPoint, detachStackPreview, isStackMember, stackAnchorId, createStackForDrop, editVisibleCards,
 } = loadSource('src/components/panel/panelStackModel.ts');
 const gridDropMod = loadSource('src/components/panel/panelGridDrop.ts', { './panelGrid': { PANEL_GRID_MARGIN: 8 }, './panelStackModel': { dropZoneAt } });
-const { sizesFromGridNodes, findDropTarget, gridItemBoxPx, mergeSavedSizes, findStackInsertSlot } = gridDropMod;
+const { sizesFromGridNodes, findDropTarget, gridItemBoxPx, mergeSavedSizes, findStackInsertSlot, resolveFreePlacement } = gridDropMod;
 const { beginDrop, captureDropItems, resolveDrop, previewStackForTarget } = loadSource('src/components/panel/panelGridDropSession.ts', {
   './panelGrid': { PANEL_GRID_ROW_HEIGHT: 20 }, './panelGridDrop': gridDropMod,
   './panelStackModel': { dropCardOntoStack, sameStackSize, pointerPoint },
@@ -363,4 +363,51 @@ test('rev17 同尺寸卡停在已有叠组边槽：识别原框边缘环，中�
   const bottom = insertCardIntoStack(stacks, sizes, 'a', 'b', 2);
   assert.deepEqual(plain(bottom.stacks[0].cards), ['c', 'b', 'a']);
   assert.equal(insertCardIntoStack(stacks, sizes, 'a', 'missing', 0).ok, false);
+});
+
+
+
+
+test('rev18 自由排列上实际间隙 1|3|12：预览计划不把1下推，原隐藏成员几何保留', () => {
+  const arg=(y) => ({
+    items:[{id:'score',x:0,y:0,w:6,h:10},{id:'metric',x:0,y:0,w:6,h:10},{id:'todo',x:0,y:10,w:6,h:20},
+      {id:'week',x:0,y:30,w:6,h:10}],
+    dragged:'todo',stacks:[{id:'s',baseCardId:'metric',cards:['score','metric']}],
+    gridRect:{left:16,top:-291},cellW:185,cellH:20,columns:2,slop:36,point:{x:150,y},
+  });
+  // 原布局 metric锚点位于0行，score隐藏成员占位同为0，todo原在10行；落在 current top -291 + 0行中心、贴近底带。
+  const lower=resolveFreePlacement(arg(-291+182));
+  assert.ok(lower);assert.equal(lower.slot.afterId,'metric');assert.equal(lower.slot.beforeId,'week');
+  assert.equal(lower.slot.stackId,null,'相邻1后的空隙不按重叠组底边伪装成叠组插槽');
+  const at=Object.fromEntries(lower.items.map(i=>[i.id,i]));
+  assert.equal(at.metric.y,0);assert.equal(at.todo.y,10,'3排在锚点1的底边之后');
+  assert.equal(at.week.y,30);assert.equal(at.score.y,0);assert.equal(at.score.h,10);
+  assert.equal(at.metric.h,10);
+  // 原卡中心不是插入：仍由同尺寸中心的叠放规则处理，只有到原框边带才让本次间隙接管。
+  assert.equal(resolveFreePlacement(arg(-291+120)),null,'原卡中心不在插入槽，保留原位叠放流程');
+});
+
+test('rev18 同尺寸组顶边仍由既有叠组插槽接管，普通重排不抢已有组', () => {
+  const its=[{id:'a',x:0,y:0,w:6,h:10},{id:'b',x:0,y:0,w:6,h:10},{id:'c',x:0,y:20,w:6,h:10}];
+  const grp=[{id:'s',baseCardId:'b',cards:['a','b']}];
+  const args={items:its,dragged:'c',stacks:grp,gridRect:{left:0,top:0},cellW:185,cellH:20,columns:2,slop:36};
+  assert.equal(resolveFreePlacement({...args,point:{x:60,y:900}}),null,'远离原卡片/间隙不接管');
+  const top=resolveFreePlacement({...args,point:{x:60,y:5}});
+  assert.equal(top,null,'同尺寸叠组顶部20%留给专属边槽；新网格重排不能抢走顶部插入');
+  const box=gridItemBoxPx(its[1],{left:0,top:0},185,20,2);
+  assert.deepEqual(plain(findStackInsertSlot(its,'c',grp,{left:0,top:0},185,20,2,{x:60,y:5})),{id:'b:top',index:0});
+  // 组的上方不与本组顶边重合的间隙则是普通上插，新卡续排后组原成员坐标不动。
+  const gap=resolveFreePlacement({...args,point:{x:60,y:-5}});
+  assert.equal(gap,null,'离开原框范围不偷接外部拖动');
+  const c1={cardId:'c',w:6,h:10};
+  const inserted=insertCardIntoStack(grp,new Map([['a',{cardId:'a',w:6,h:10}],['b',{cardId:'b',w:6,h:10}],['c',c1]]),'c','b',0);
+  assert.equal(inserted.ok,true);assert.deepEqual(plain(inserted.stacks[0].cards),['c','a','b']);
+});
+
+
+
+test('rev18 同列远处同尺寸卡不屏蔽当前相邻间隙', () => {
+  const items=[{id:'anchor',x:0,y:0,w:6,h:10},{id:'next',x:0,y:20,w:6,h:10},{id:'moving',x:0,y:40,w:6,h:10},{id:'far',x:0,y:60,w:6,h:10}];
+  const plan=resolveFreePlacement({items,dragged:'moving',stacks:[],gridRect:{left:0,top:0},cellW:185,cellH:20,columns:2,point:{x:80,y:190},slop:36});
+  assert.ok(plan);assert.equal(plan.slot.afterId,'anchor');assert.equal(plan.slot.beforeId,'next');assert.equal(plan.items.find(i=>i.id==='moving').y,10);
 });

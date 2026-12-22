@@ -2,7 +2,7 @@
  * 面板网格拖放 / 缩放提交的副作用 hook：只负责把 GridStack 事件接入持久化与叠表，
  * 纯决策计算留在 panelGridDropSession.ts。
  */
-import { useCallback, useEffect, useRef, type RefObject } from 'react'
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import type { GridStackHandle } from 'gridstack/dist/react'
 import type { PanelCardDto } from '../../bridge/types'
 import type { PanelGridItem } from './panelGrid'
@@ -12,7 +12,7 @@ import type { GridStack } from 'gridstack'
 import { editVisibleCards, insertCardIntoStack, type PanelStack as StackRecord } from './panelStackModel'
 import { HoverDwell } from './panelGridDwell'
 import { attachGridDwellGate } from './panelGridDwellGate'
-import { findStackInsertSlot, sizesFromGridNodes, mergeSavedSizes } from './panelGridDrop'
+import { findStackInsertSlot, sizesFromGridNodes, mergeSavedSizes, resolveFreePlacement } from './panelGridDrop'
 
 const PREVIEW_VARS = ['--lb-stack-left', '--lb-stack-top', '--lb-stack-width', '--lb-stack-height'] as const
 
@@ -49,6 +49,9 @@ export function usePanelGridDrop(args: {
   const completedRef = useRef<{ state: DropState; plan: ReturnType<typeof resolveDrop> } | null>(null)
   const pointRef = useRef<{ x: number; y: number } | null>(null)
   const pointCleanupRef = useRef<(() => void) | null>(null)
+  const gapPlanRef = useRef<{ state: DropState; plan: NonNullable<ReturnType<typeof resolveFreePlacement>>; stacks: StackRecord[]; items: PanelGridItem[] } | null>(null)
+  const nextGapRef = useRef<{ layout: PanelGridItem[]; stacks: StackRecord[] } | null>(null)
+  const [gapRevision, setGapRevision] = useState(0)
 
   const clearPreview = useCallback(() => {
     const grid = gridRef.current?.getGrid()
@@ -74,6 +77,7 @@ export function usePanelGridDrop(args: {
     pointCleanupRef.current = null
     completedRef.current = null
     pointRef.current = null
+    gapPlanRef.current = null
     clearPreview()
     dwellRef.current = null
   }, [clearPreview])
@@ -163,9 +167,48 @@ export function usePanelGridDrop(args: {
         onPreviewClear: clearPreview,
         onGridAzul: () => {
           const p = pointRef.current
+          const gap = p ? resolveGapPlan(grid, next, p.x, p.y) : null
+          const group = gap?.plan.slot.stackId ? gap.stacks.find((it) => it.id === gap.plan.slot.stackId) : null
+          if (gap) {
+            clearPreview()
+            insertSlotRef.current = null
+            gapPlanRef.current = gap
+            const rect = grid.el.getBoundingClientRect()
+            const ratio = Math.max(1, grid.getColumn()) / 12
+            const cellW = grid.cellWidth()
+            const pos = (id: string | null) => {
+              const it = gap.items.find((i) => i.id === id)
+              return it ? { left: rect.left + it.x * ratio * cellW, top: rect.top + it.y * PANEL_GRID_ROW_HEIGHT, w: it.w * ratio * cellW, h: it.h * PANEL_GRID_ROW_HEIGHT } : null
+            }
+            const after = pos(gap.plan.slot.afterId)
+            const before = pos(gap.plan.slot.beforeId)
+            const moved = pos(next.dragged)
+            // 橙色块画在被拖卡插入后的实际格；不把前面的卡提前，不让前面的卡向下让。
+            if (moved) {
+              grid.el.style.setProperty('--lb-stack-left', `${moved.left - rect.left}px`)
+              grid.el.style.setProperty('--lb-stack-top', `${moved.top - rect.top}px`)
+              grid.el.style.setProperty('--lb-stack-width', `${moved.w}px`)
+              grid.el.style.setProperty('--lb-stack-height', `${moved.h}px`)
+              grid.el.classList.add('lb-gs-stack-preview', 'lb-gs-stack-preview-slot', 'lb-gs-gap-preview')
+              const gapPoint = after && before
+                ? { x: (after.left + after.w + before.left) / 2, y: (after.top + after.h + before.top) / 2 }
+                : before ? { x: before.left, y: before.top } : after ? { x: after.left, y: after.top + after.h } : { x: rect.left, y: rect.top }
+              grid.el.style.setProperty('--lb-gap-x', `${gapPoint.x - rect.left}px`)
+              grid.el.style.setProperty('--lb-gap-y', `${gapPoint.y - rect.top}px`)
+              grid.el.dataset.lbStackLabel = group ? `松手插入叠组 · ${gap.plan.slot.stackEnd === 'top' ? '顶部' : '底部'}` : '松手插入此处'
+              const targetId = group ? group.baseCardId : gap.plan.slot.beforeId ?? gap.plan.slot.afterId
+              const target = targetId ? grid.getGridItems().find((el) => el.gridstackNode?.id === targetId) : null
+              if (target) {
+                target.classList.add('lb-gs-stack-preview-target')
+                previewTargetRef.current = target
+              }
+            }
+            setNotice(group ? `已停留 0.3 秒：插入叠组${gap.plan.slot.stackEnd === 'top' ? '顶部' : '底部'}（${group.cards.length} 张），松手确认` : `已停留 0.3 秒：插入指定间隙（${gap.plan.slot.axis === 'y' ? '上下' : '左右'}），松手确认`)
+            return
+          }
+          gapPlanRef.current = null
           const currentSlot = p ? resolveInsertSlot(grid, next, p.x, p.y) : null
           if (currentSlot) {
-            // 边槽按原位已有叠组的锚点预览，区别于普通单卡中心的「叠成」橙色卡堆。
             clearPreview()
             insertSlotRef.current = { id: currentSlot.id, index: currentSlot.index, baseCardId: currentSlot.id.split(':')[0] }
             const target = grid.getGridItems().find((el) => el.gridstackNode?.id === insertSlotRef.current?.baseCardId)
@@ -234,6 +277,38 @@ export function usePanelGridDrop(args: {
   )
 
   /** 锁定让位后卡在已有叠组边槽：预览与提交都按合成器期望的原位/插入后成员顺序。 */
+  /** 按拖动前原布局解出自由排列的精确间隙/叠组插入；结果包含将保存的完整布局与叠表，不提前落盘。 */
+  const resolveGapPlan = useCallback((grid: GridStack, state: DropState, x: number, y: number) => {
+    const raw = resolveFreePlacement({
+      items: state.restoreItems,
+      dragged: state.dragged,
+      stacks: stacksDataRef.current?.stacks ?? [],
+      gridRect: grid.el.getBoundingClientRect(),
+      cellW: grid.cellWidth(),
+      cellH: PANEL_GRID_ROW_HEIGHT,
+      columns: Math.max(1, grid.getColumn()),
+      point: { x, y },
+      slop: 36,
+    })
+    if (!raw) return null
+    const stacks = stacksDataRef.current?.stacks ?? []
+    let nextStacks: StackRecord[] = stacks
+    if (raw.slot.stackId && raw.slot.stackBaseId && raw.slot.stackEnd) {
+      const columns = Math.max(1, grid.getColumn())
+      const sizes = mergeSavedSizes(sizesFromGridNodes(grid.engine.nodes, columns), state.restoreItems)
+      const group = stacks.find((item) => item.id === raw.slot.stackId)
+      if (!group) return null
+      const inserted = insertCardIntoStack(stacks, sizes, state.dragged, raw.slot.stackBaseId, raw.slot.stackEnd === 'top' ? 0 : group.cards.length)
+      if (!inserted.ok) return null
+      nextStacks = inserted.stacks
+    }
+    const occupied = new Set(editVisibleCards(allCards, nextStacks).map((card) => card.cardId))
+    const moved = raw.items.map((item) => ({ ...item }))
+    // 被正常占位的卡用新几何；叠组隐藏成员绝不能被求解器占位后丢坐标。
+    const items: PanelGridItem[] = moved.map((item) => occupied.has(item.id) ? item : captureAllLayout(moved).find((old) => old.id === item.id) ?? item)
+    return { state, plan: raw, stacks: nextStacks, items }
+  }, [allCards, captureAllLayout, stacksDataRef])
+
   const resolveInsertSlot = useCallback((grid: GridStack, state: DropState, x: number, y: number) => {
     const slot = findStackInsertSlot(
       state.restoreItems,
@@ -258,6 +333,7 @@ export function usePanelGridDrop(args: {
       const state = dropStateRef.current
       const dwell = dwellRef.current
       const slot = insertSlotRef.current
+      const gap = gapPlanRef.current
       // cleanupGate 会释放并清空这次拖动的 dwell；必须先把锁定结果取出来，再决定提交还是取消。
       // slot 也要在 cleanupGate 清 preview 之前拷贝，否则叠组边槽插入永远被当成未锁定取消。
       const wasLocked = dwell?.lockedKind() ?? null
@@ -270,6 +346,21 @@ export function usePanelGridDrop(args: {
       dropStateRef.current = null
       cleanupGate()
       if (!grid || !state) return
+      if (wasLocked === 'grid' && gap && gap.state === state) {
+        const committed = gap.items.map((item) => ({ ...item }))
+        handledDropTokenRef.current = state.token
+        const group = gap.plan.slot.stackId ? gap.stacks.find((it) => it.id === gap.plan.slot.stackId) : null
+        setNotice(group ? `已插入叠组${gap.plan.slot.stackEnd === 'top' ? '顶部' : '底部'}（${group.cards.length} 张），前面的卡保持原位` : '已插入到指定间隙，前面的卡保持原位')
+        // dragstop期间只缓存已确认计划并同步持久化，不操作正被原生拖拽句柄持有的DOM。
+        // 下一轮渲染用同一份计划替换受控网格，由页面在新的原生实例完成拖拽收尾后应用既定几何。
+        nextGapRef.current = { layout: committed, stacks: gap.stacks }
+        writeAllLayout(committed)
+        persistStacks(gap.stacks, committed)
+        // GridStack 在 dragstop 回调之后仍收尾原网格（恢复被拖元素/读取布局），这里只排期；
+        // 等原生收尾和同轮回调全部结束后，切换受控key由React用确认计划整体重建，DOM不会走回312。
+        window.setTimeout(() => setGapRevision(value => value + 1), 0)
+        return
+      }
       // 只有本次确实提交（叠组/叠放/已锁让位）才记 token；未锁定抬手是取消，不能提前标记，
       // 否则把取消误当已处理，真正的锁定提交反而会被 token 判断过滤掉。
       if (wasLocked === 'grid' && slot) {
@@ -319,7 +410,7 @@ export function usePanelGridDrop(args: {
       }
       queueMicrotask(captureLayout)
     },
-    [captureLayout, cleanupGate, gridRef, persistStacks, setNotice, stacksDataRef, tabId, writeAllLayout],
+    [allCards, captureLayout, cleanupGate, gridRef, persistStacks, setNotice, stacksDataRef, tabId, writeAllLayout],
   )
 
   const finishResize = useCallback(() => {
@@ -332,5 +423,5 @@ export function usePanelGridDrop(args: {
     if (JSON.stringify(next) !== JSON.stringify(stacksDataRef.current?.stacks ?? [])) persistStacks(next, allItems)
   }, [cleanStacksWithLayout, gridRef, persistStacks, stacksDataRef, writeLayout])
 
-  return { pickDragStart, pickDrop, finishResize, captureLayout }
+  return { pickDragStart, pickDrop, finishResize, captureLayout, gapRevision, gapLayout: nextGapRef.current?.layout ?? null }
 }

@@ -84,6 +84,174 @@ export interface StackInsertSlot {
 }
 
 /**
+ * 在自由排列中按**卡片原位置**把一次拖动解释为明确的插入，而非把落点交给
+ * GridStack 的覆盖碰撞来猜（后者能产生 3 把 1 往下推成 3 1 2）。
+ * - 垂直间隙只认同一列有宽度交叠的相邻卡片；横向同理认同一行有高度交叠；
+ * - 间隙中点/目标锚点上下边带都归为插入，不因相邻组多出一块阴影或后层而丢失间隙；
+ * - 只在落点位于间隙两侧原框/中间空隙（含狭缝容差）时触发，卡片中心仍留给原位叠放。
+ */
+export interface PlacementSlot {
+  id: string
+  axis: 'y' | 'x'
+  /** 紧邻所拖卡之前的卡片（插入后放在它后面）；null 表示插到该列/行首位。 */
+  afterId: string | null
+  /** 插入间隙的下一个网格项（用于显示插入槽，在已有同尺寸叠组上时可以是一个叠组锚点）。 */
+  beforeId: string | null
+  /** 若间隙后面紧邻已有同尺寸叠组，可插入其顶部/底部成员位置，而不是叠成单张卡。 */
+  stackId: string | null
+  stackBaseId: string | null
+  /** 如已有组原先为 [1,2]，插到其首位作为新顶卡或末尾作为新底卡；新成员排在堆的相应端。 */
+  stackEnd: 'top' | 'bottom' | null
+  /*** 3拖到1与12之间：afterId=1, beforeId=该叠锚点；预览会画到实际间隙。 */
+}
+
+export interface FreePlacement {
+  items: { id: string; x: number; y: number; w: number; h: number }[]
+  slot: PlacementSlot
+}
+
+/**
+ * 基于拖动前的完整网格几何（12列）解析自由布局上下/左右插入顺序。
+ * 空列/空行允许，不受拖入卡自身尺寸影响；只有与某个明确间隙相邻才接管，不是全屏吸附。
+ */
+export function resolveFreePlacement(args: {
+  items: readonly { id: string; x: number; y: number; w: number; h: number }[]
+  dragged: string
+  stacks: readonly { id: string; baseCardId: string; cards: readonly string[] }[]
+  gridRect: { left: number; top: number }
+  cellW: number
+  cellH: number
+  columns: number
+  point: { x: number; y: number }
+  slop?: number
+}): FreePlacement | null {
+  const { items, dragged, stacks, gridRect, cellW, cellH, point } = args
+  const self = items.find((item) => item.id === dragged)
+  if (!self) return null
+  // 注意：入参为拖动前的 12 列标准几何，不能用当前屏幕列数做 ratio。px 仅用于锚点组预览。
+  const ratio = 1
+  const visible = items.filter((i) => i.id !== dragged)
+  let best: (PlacementSlot & { distance: number }) | null = null
+  const stackForAnchor = new Map<string, { id: string; baseCardId: string; cards: readonly string[] }>()
+  for (const st of stacks) if (st.cards.length >= 2 && st.cards.includes(st.baseCardId)) stackForAnchor.set(st.baseCardId, st)
+  // 间隙检测按同一主轴邻列（垂直时需与原拖卡左右相交），避免把旁列卡片误当上下邻居。
+  for (const axis of ['y', 'x'] as const) {
+    const main = axis === 'y' ? 'y' : 'x'
+    const cross = axis === 'y' ? 'x' : 'y'
+    const mainPx = axis === 'y' ? cellH : ratio * cellW
+    const pAxis = axis === 'y' ? point.y : point.x
+    const origin = axis === 'y' ? gridRect.top : gridRect.left
+    const c0 = self[cross]
+    const c1 = c0 + self[cross === 'y' ? 'h' : 'w']
+    // 组内可见锚点/普通卡是物理占位；隐藏成员的原布局坐标只用于之后还原位置，不单独造格。
+    const hiddenMembers = new Set(stacks.flatMap((st) => st.cards.filter((id) => id !== st.baseCardId)))
+    const span = visible
+      .filter((i) => !hiddenMembers.has(i.id) && i[cross] < c1 && i[cross] + i[cross === 'y' ? 'h' : 'w'] > c0)
+      .map((i) => ({ ...i, startPx: origin + i[main] * mainPx, endPx: origin + (i[main] + i[main === 'y' ? 'h' : 'w']) * mainPx }))
+      .sort((a, b) => a.startPx - b.startPx || a.endPx - b.endPx)
+    const gaps: { before: (typeof span)[number] | null; after: (typeof span)[number] | null; at: number; lo: number; hi: number }[] = []
+    const slopPx = args.slop ?? 32
+    if (span.length > 0) {
+      const first = span[0]
+      const firstAt = first.startPx
+      gaps.push({ before: first, after: null, at: firstAt, lo: firstAt - slopPx, hi: first.startPx + (first.endPx - first.startPx) * 0.2 + slopPx })
+      for (let i = 0; i < span.length - 1; i += 1) {
+        const cur = span[i], next = span[i + 1]
+        const beforeLen = cur.endPx - cur.startPx
+        const nextLen = next.endPx - next.startPx
+        // 原槽带覆盖整条间隙：上半归前卡、底部窄边 / 空隙归该间隙。卡片中心留给叠放。
+        // 两侧按原框主区域给边带对称容差，未拖动时变大不动；密集贴边卡也能命中。
+        const lo = cur.endPx - beforeLen * 0.2 - slopPx
+        const hi = next.startPx + nextLen * 0.2 + slopPx
+        gaps.push({ before: next, after: cur, at: (cur.endPx + next.startPx) / 2, lo, hi })
+      }
+      // 每个成员原格各自是同一个空间的槽；叠组隐藏成员的旧坐标不能另外制造候选。
+      // 选主间隙（离指针最近）后，插在相邻原格中点下方都能触发间隙；上方优先级归槽和捕捉。
+      const last = span[span.length - 1]
+      const lastAt = last.endPx
+      gaps.push({ before: null, after: last, at: lastAt, lo: lastAt - (last.endPx - last.startPx) * 0.2 - slopPx, hi: lastAt + slopPx })
+    } else {
+      const emptyAt = origin + self[main] * mainPx
+      gaps.push({ before: null, after: null, at: emptyAt, lo: emptyAt - slopPx, hi: emptyAt + slopPx })
+    }
+    for (const gap of gaps) {
+      if (pAxis < gap.lo || pAxis > gap.hi) continue
+      const distance = Math.abs(pAxis - gap.at)
+      // 只保护当前间隙两侧的直接邻卡中间60%，留给原位叠放；同列其他行的卡不参与本次判定。
+      const inProtectedCenter = [gap.before, gap.after].some((owner) => {
+        const i = owner
+        if (!i || i.w !== self.w || i.h !== self.h || i.x !== self.x) return false
+        const o0 = origin + i[main] * mainPx
+        const o1 = o0 + i[main === 'y' ? 'h' : 'w'] * mainPx
+        return pAxis >= o0 + (o1 - o0) * 0.2 && pAxis <= o1 - (o1 - o0) * 0.2
+      })
+      if (inProtectedCenter) continue
+      const beforeStack = gap.before ? stackForAnchor.get(gap.before.id) ?? null : null
+      const afterStack = gap.after ? stackForAnchor.get(gap.after.id) ?? null : null
+      const edgeStack = beforeStack ?? afterStack
+      // 普通自由排序不接管任何已有组锚点的一格；同尺寸组边槽继续由既有规则处理。
+      if (edgeStack && edgeStack.cards.length > 1 && visible.some((i) => i.id === edgeStack.baseCardId && i.w === self.w && i.h === self.h)) continue
+      const stack = beforeStack
+      // 组在间隙后则插到顶部，在间隙前则插到底部；已有成员舍顺序不变。
+      const canonical = stack && stack.cards.includes(dragged) ? null : stack
+      const sl: PlacementSlot = {
+        id: `${axis}:${gap.after?.id ?? 'START'}`, axis,
+        afterId: gap.after?.id ?? null, beforeId: gap.before?.id ?? null,
+        stackId: canonical?.id ?? null, stackBaseId: canonical?.baseCardId ?? null,
+        // 小组预览采用同尺寸卡「中心=叠到锚点」、邻接边带=插单卡；不把整个紧凑卡框误解为组内间隙。
+        stackEnd: canonical ? (beforeStack ? 'top' : null) : null,
+      }
+      if (!best || distance < best.distance) best = { ...sl, distance }
+    }
+  }
+  if (!best) return null
+  const out = items.map((i) => ({ ...i }))
+  const moving = out.find((i) => i.id === dragged)!
+  // 只重排被拖卡所在列（垂直）/行（水平）后续主区域内的项。锚点组 occupies单个锚点格，组隐藏成员位置原样保留。
+  if (best.axis === 'y') {
+    const after = best.afterId ? out.find((i) => i.id === best.afterId) : null
+    const before = best.beforeId ? out.find((i) => i.id === best.beforeId) : null
+    const lenOther = (i: { x: number; w: number }, j: { x: number; w: number }) => Math.min(i.x + i.w, j.x + j.w) - Math.max(i.x, j.x)
+    if (after) {
+      const targetRow = after.y + after.h
+      for (const it of out) {
+        if (it.id === dragged || it.id === after.id || it.id === before?.id) continue
+        // 原本就在插槽后面的卡才让位：不管比after早/晚开始，只要重叠到被拖块列且主区在after底之后。
+        if (it.y >= targetRow - 1e-4 && lenOther(it, moving) > 0) it.y += moving.h
+      }
+      moving.y = targetRow
+    } else if (before) {
+      const targetRow = before.y
+      for (const it of out) {
+        if (it.id === dragged || it.id === before.id) continue
+        if (it.y >= targetRow - 1e-4 && lenOther(it, moving) > 0) it.y += moving.h
+      }
+      moving.y = targetRow
+    }
+  } else {
+    const after = best.afterId ? out.find((i) => i.id === best.afterId) : null
+    const before = best.beforeId ? out.find((i) => i.id === best.beforeId) : null
+    const lenOther = (i: { y: number; h: number }, j: { y: number; h: number }) => Math.min(i.y + i.h, j.y + j.h) - Math.max(i.y, j.y)
+    if (after) {
+      const targetCol = after.x + after.w
+      for (const it of out) {
+        if (it.id === dragged || it.id === after.id || it.id === before?.id) continue
+        if (lenOther(it, moving) > 0 && it.x >= targetCol - 1e-4) it.x += moving.w
+      }
+      moving.x = targetCol
+    } else if (before) {
+      const targetCol = before.x
+      for (const it of out) {
+        if (it.id === dragged || it.id === before.id) continue
+        if (lenOther(it, moving) > 0 && it.x >= targetCol - 1e-4) it.x += moving.w
+      }
+      moving.x = targetCol
+    }
+  }
+  return { items: out, slot: { id: best.id, axis: best.axis, afterId: best.afterId, beforeId: best.beforeId, stackId: best.stackId, stackBaseId: best.stackBaseId, stackEnd: best.stackEnd } }
+}
+
+/**
  * 停在已有叠组与原卡之间的落点意图：
  * - 以拖动前完整原布局判断，pointer 贴近叠组锚点格的内边/外缘都能看到独立插入槽；
  * - 返回 top / bottom（纵向边）或 left / right（横向边），不是把整组当成目标 onto；
