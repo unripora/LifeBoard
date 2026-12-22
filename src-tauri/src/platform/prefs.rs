@@ -76,6 +76,35 @@ impl PrefsSettingsStore {
             })
         }
     }
+
+    /// 导出全部逻辑键值（已反解 Java Preferences 转义），用于一次性迁移到 SQLite。
+    ///
+    /// 只读不写；注册表里不是字符串的值跳过（当前设置均为 `REG_SZ`）。
+    pub fn snapshot(&self) -> Vec<(String, String)> {
+        #[cfg(windows)]
+        {
+            let guard = self.key.lock().unwrap_or_else(|error| error.into_inner());
+            let mut out = Vec::new();
+            for item in guard.enum_values().flatten() {
+                let (encoded_name, _) = item;
+                if let Ok(raw) = guard.get_value::<String, _>(&encoded_name) {
+                    out.push((parse(&encoded_name), parse(&raw)));
+                }
+            }
+            out.sort_by(|left, right| left.0.cmp(&right.0));
+            out
+        }
+        #[cfg(not(windows))]
+        {
+            let guard = self.fallback.lock().unwrap_or_else(|error| error.into_inner());
+            let mut out: Vec<(String, String)> = guard
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            out.sort_by(|left, right| left.0.cmp(&right.0));
+            out
+        }
+    }
 }
 
 impl SettingsStore for PrefsSettingsStore {

@@ -35,10 +35,11 @@ function animationMs(element: HTMLElement): number {
  */
 export function SurfaceMorph() {
   const morph = useSurface((s) => s.morph)
-  const pluginId = useSurface((s) => s.pluginId)
-  const label = useSurface((s) => s.pluginLabel)
-  const icon = useSurface((s) => s.pluginIcon)
-  const badgePos = useSurface((s) => s.badgePos)
+  const storeBadgePos = useSurface((s) => s.badgePos)
+  const pluginId = morph?.pluginId ?? null
+  const label = morph?.pluginLabel ?? null
+  const icon = morph?.pluginIcon ?? null
+  const badgePos = morph?.badgePos ?? storeBadgePos
   const pluginPage = usePlugins((s) => s.page)
   const loadPlugins = usePlugins((s) => s.load)
   const cardRef = useRef<HTMLDivElement>(null)
@@ -100,7 +101,7 @@ export function SurfaceMorph() {
     }
   }, [morphId, morphKind])
 
-  if (!morph || !pluginId) return null
+  if (!morph || !morph.pluginId) return null
 
   // 目标浮标矩形：与 SurfaceBadge 的 right/top 定位口径一致（56×56 方块）
   const width = Math.max(window.innerWidth, 1)
@@ -113,7 +114,7 @@ export function SurfaceMorph() {
   const radiusX = Math.round(BADGE_RADIUS / sx)
   const radiusY = Math.round(BADGE_RADIUS / sy)
 
-  const identity = resolveSurfaceIdentity(pluginPage, pluginId, label, icon)
+  const identity = resolveSurfaceIdentity(pluginPage, morph.pluginId, label, icon)
   const style = {
     '--lb-morph-x': `${left}px`,
     '--lb-morph-y': `${top}px`,

@@ -181,12 +181,26 @@ pub fn list(
         if !instances.iter().any(|item| item.instance_id.is_empty()) {
             instances.insert(0, PluginInstanceInfo::default());
         }
-        for instance in instances {
+        // 多账号并行取卡片：某个账号的 headerUi 网络慢时，不把所有账号的耗时串起来
+        let scopes: Vec<PluginScope> = instances
+            .iter()
+            .map(|instance| PluginScope::new(&summary.plugin_id, &instance.instance_id))
+            .collect();
+        let raws: Vec<Option<Value>> = std::thread::scope(|threads| {
+            let handles: Vec<_> = scopes
+                .iter()
+                .map(|scope| threads.spawn(move || invoker.header_ui(scope)))
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().unwrap_or(None))
+                .collect()
+        });
+        for (instance, (scope, raw)) in instances.iter().zip(scopes.iter().zip(raws)) {
             if cards.len() >= MAX_CARDS_TOTAL {
                 break;
             }
-            let scope = PluginScope::new(&summary.plugin_id, &instance.instance_id);
-            let Some(raw) = invoker.header_ui(&scope) else {
+            let Some(raw) = raw else {
                 continue;
             };
             let Some(items) = raw.as_array() else {
@@ -198,7 +212,7 @@ pub fn list(
                 }
                 if let Some(card) = parse_card(
                     item,
-                    &scope,
+                    scope,
                     &summary.display_name,
                     &instance.label,
                 ) {

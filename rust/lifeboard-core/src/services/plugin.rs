@@ -14,8 +14,31 @@ use crate::platform::plugin::{
 };
 use crate::services::plugin_task;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// 列表行健康度/登录态缓存有效期：过期后由后台线程刷新，不阻塞首屏。
+const ROW_CACHE_TTL: Duration = Duration::from_secs(30);
+/// 详情页 `detailUi` 缓存有效期：先展示缓存，过期后后台刷新。
+const DETAIL_CACHE_TTL: Duration = Duration::from_secs(15);
+/// 列表后台刷新并发上限。
+const ROW_REFRESH_CONCURRENCY: usize = 2;
+
+#[derive(Debug, Clone)]
+struct CachedRow {
+    cache_key: String,
+    health: Option<PluginHealth>,
+    auth: Option<AuthState>,
+    updated_at: Instant,
+}
+
+#[derive(Debug, Clone)]
+struct CachedDetail {
+    cache_key: String,
+    root: Value,
+    updated_at: Instant,
+}
 
 /// 上一次扫描的快照与覆盖冲突的包名；信任/启停的身份从这里取。
 #[derive(Debug, Default)]
@@ -23,6 +46,28 @@ pub struct PluginPageState {
     pub installed: Vec<PluginSummary>,
     pub pending: Vec<PendingPlugin>,
     pub conflict_package: Option<String>,
+    row_cache: HashMap<String, CachedRow>,
+    row_refreshing: HashSet<String>,
+    detail_cache: HashMap<String, CachedDetail>,
+    detail_refreshing: HashSet<String>,
+}
+
+fn row_cache_key(summary: &PluginSummary) -> String {
+    format!(
+        "{}#{}#{}",
+        summary.plugin_id,
+        summary.version_name,
+        summary.signature_hashes.first().cloned().unwrap_or_default()
+    )
+}
+
+fn detail_cache_key(summary: &PluginSummary, scope: &PluginScope) -> String {
+    format!(
+        "{}#{}#{}",
+        scope.key(),
+        summary.version_name,
+        summary.signature_hashes.first().cloned().unwrap_or_default()
+    )
 }
 
 /// 插件页入口；持 Arc，桥层每个方法克隆一份即可，不共享可变引用。
@@ -151,32 +196,122 @@ impl PluginService {
         let installed = host.refresh();
         let pending = host.pending();
         let broken = host.broken();
-        // 每行都要跑一次插件代码（health/authState），个别插件会在 health 里发网络请求。
-        // 串行会把整页拖到最慢的那个插件；按插件并行，最坏只多等一个。
-        let rows: Vec<Value> = std::thread::scope(|threads| {
-            let handles: Vec<_> = installed
-                .iter()
-                .map(|item| {
-                    let scope = PluginScope::plugin(&item.plugin_id);
-                    threads.spawn(move || self.row_json(item, &scope))
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|handle| handle.join().unwrap_or(Value::Null))
-                .collect()
-        });
+        let invoker = self.invoker.clone();
+        let now = Instant::now();
+        let mut to_refresh: Vec<PluginSummary> = Vec::new();
+        let rows: Vec<Value>;
+        let refreshing: Vec<String>;
         {
             let mut state = self.lock();
-            state.installed = installed;
+            state.installed = installed.clone();
             state.pending = pending.clone();
+            // 清理已不存在的插件缓存，避免卸载后残留
+            let live_ids: HashSet<&str> =
+                installed.iter().map(|item| item.plugin_id.as_str()).collect();
+            state
+                .row_cache
+                .retain(|plugin_id, _| live_ids.contains(plugin_id.as_str()));
+            let mut built = Vec::with_capacity(installed.len());
+            for item in &installed {
+                let key = row_cache_key(item);
+                let cached = state
+                    .row_cache
+                    .get(&item.plugin_id)
+                    .filter(|entry| entry.cache_key == key)
+                    .cloned();
+                let stale = cached
+                    .as_ref()
+                    .map(|entry| now.duration_since(entry.updated_at) >= ROW_CACHE_TTL)
+                    .unwrap_or(true);
+                if item.trusted
+                    && invoker.is_some()
+                    && stale
+                    && state.row_refreshing.insert(item.plugin_id.clone())
+                {
+                    to_refresh.push(item.clone());
+                }
+                built.push(self.row_json_with(item, cached.as_ref()));
+            }
+            refreshing = installed
+                .iter()
+                .filter(|item| state.row_refreshing.contains(&item.plugin_id))
+                .map(|item| item.plugin_id.clone())
+                .collect();
+            rows = built;
+        }
+        if let Some(invoker) = invoker {
+            if !to_refresh.is_empty() {
+                Self::spawn_row_refresh(invoker, self.state.clone(), to_refresh);
+            }
         }
         json!({
             "engineUnavailable": false,
             "installed": rows,
             "pending": pending.iter().map(pending_json).collect::<Vec<_>>(),
             "broken": broken.iter().map(pending_json).collect::<Vec<_>>(),
+            "refreshing": refreshing,
         })
+    }
+
+    /// 列表行健康度/登录态后台刷新：并发上限 2，结果写入状态缓存。
+    fn spawn_row_refresh(
+        invoker: Arc<dyn PluginInvoker>,
+        state: Arc<Mutex<PluginPageState>>,
+        targets: Vec<PluginSummary>,
+    ) {
+        let cleanup_state = state.clone();
+        let target_ids: Vec<String> = targets.iter().map(|item| item.plugin_id.clone()).collect();
+        let spawned = std::thread::Builder::new()
+            .name("plugin-row-refresh".to_string())
+            .spawn(move || {
+                for chunk in targets.chunks(ROW_REFRESH_CONCURRENCY) {
+                    std::thread::scope(|threads| {
+                        for summary in chunk {
+                            let invoker = invoker.clone();
+                            let state = state.clone();
+                            let summary = summary.clone();
+                            threads.spawn(move || {
+                                let scope = PluginScope::plugin(&summary.plugin_id);
+                                let result = std::panic::catch_unwind(
+                                    std::panic::AssertUnwindSafe(|| {
+                                        let health = if summary.trusted {
+                                            invoker.health(&scope)
+                                        } else {
+                                            None
+                                        };
+                                        let auth = if summary.needs_login && summary.trusted {
+                                            invoker.auth_state(&scope)
+                                        } else {
+                                            None
+                                        };
+                                        (health, auth)
+                                    }),
+                                );
+                                let (health, auth) = result.unwrap_or((None, None));
+                                let mut guard =
+                                    state.lock().unwrap_or_else(|error| error.into_inner());
+                                guard.row_cache.insert(
+                                    summary.plugin_id.clone(),
+                                    CachedRow {
+                                        cache_key: row_cache_key(&summary),
+                                        health,
+                                        auth,
+                                        updated_at: Instant::now(),
+                                    },
+                                );
+                                guard.row_refreshing.remove(&summary.plugin_id);
+                            });
+                        }
+                    });
+                }
+            });
+        if spawned.is_err() {
+            // 起线程失败时清掉刷新标记，否则这些插件会一直“刷新中”且不再重试
+            let mut guard = cleanup_state.lock().unwrap_or_else(|error| error.into_inner());
+            for id in target_ids {
+                guard.row_refreshing.remove(&id);
+            }
+        }
     }
 
     /// `plugin.install`：选文件 → 安装 → 停在待信任。
@@ -376,20 +511,59 @@ impl PluginService {
         super::plugin_auth::auth(self.invoker(), &scope, &display_name, intent, values)
     }
 
-    /// `plugin.detail`：未信任的插件不调用 `detailUi`。
+    /// `plugin.detail`：先返回宿主信息 + 缓存 `detailUi`，后台刷新。
+    ///
+    /// 未信任插件不调用 `detailUi`；任务运行中也不会因为等插件调用而卡住进入。
     pub fn detail(&self, plugin_id: &str, instance_id: &str) -> Value {
         let summary = self.find_installed(plugin_id);
         let Some(summary) = summary else {
             return json!({ "info": Value::Null, "root": Value::Null });
         };
         let scope = PluginScope::new(plugin_id, instance_id);
-        let raw = if summary.trusted {
-            self.invoker()
-                .and_then(|invoker| invoker.detail_ui(&scope))
-                .unwrap_or(Value::Null)
-        } else {
-            Value::Null
-        };
+        let cache_key = detail_cache_key(&summary, &scope);
+        let now = Instant::now();
+        let mut should_refresh = false;
+        let cached_root: Option<Value>;
+        let mut root_loading = false;
+        {
+            let mut state = self.lock();
+            // 撤销信任后不能再展示缓存里的旧界面（那是未受信代码的产物）
+            let cached = if summary.trusted {
+                state
+                    .detail_cache
+                    .get(&scope.key())
+                    .filter(|entry| entry.cache_key == cache_key)
+                    .cloned()
+            } else {
+                None
+            };
+            let stale = cached
+                .as_ref()
+                .map(|entry| now.duration_since(entry.updated_at) >= DETAIL_CACHE_TTL)
+                .unwrap_or(true);
+            cached_root = cached.as_ref().map(|entry| entry.root.clone());
+            root_loading = cached.is_none() && summary.trusted;
+            if summary.trusted
+                && self.invoker.is_some()
+                && stale
+                && state.detail_refreshing.insert(scope.key())
+            {
+                should_refresh = true;
+            }
+        }
+        if should_refresh {
+            if let Some(invoker) = self.invoker.clone() {
+                Self::spawn_detail_refresh(
+                    invoker,
+                    self.state.clone(),
+                    self.sessions.clone(),
+                    scope.clone(),
+                    cache_key,
+                );
+            }
+        }
+        let raw = cached_root.unwrap_or(Value::Null);
+        let refreshing = self.lock().detail_refreshing.contains(&scope.key());
 
         // 出现 `session:<key>:*` 绑定就把会话驱动起来；宿主只投递、不等网络，
         // 消息随后经 `ctx.session.emit` 推回，前端轮询再取到。
@@ -402,6 +576,12 @@ impl PluginService {
             let sessions = self.sessions.as_deref()?;
             session_binding_value(&scope, sessions, reference)
         });
+        let row_cached = self
+            .lock()
+            .row_cache
+            .get(plugin_id)
+            .filter(|entry| entry.cache_key == row_cache_key(&summary))
+            .cloned();
         let instances = self
             .host()
             .map(|host| host.instances(plugin_id))
@@ -415,11 +595,55 @@ impl PluginService {
             })
             .collect::<Vec<_>>();
         json!({
-            "info": self.row_json(&summary, &scope),
+            "info": self.row_json_with(&summary, row_cached.as_ref()),
             "root": root,
             "instances": instances,
             "instanceId": instance_id,
+            "rootLoading": root_loading,
+            "refreshing": refreshing,
         })
+    }
+
+    /// 详情 `detailUi` 后台刷新；结果写入缓存供下一次请求立即返回。
+    fn spawn_detail_refresh(
+        invoker: Arc<dyn PluginInvoker>,
+        state: Arc<Mutex<PluginPageState>>,
+        sessions: Option<Arc<dyn PluginSessions>>,
+        scope: PluginScope,
+        cache_key: String,
+    ) {
+        let cleanup_state = state.clone();
+        let cleanup_key = scope.key();
+        let spawned = std::thread::Builder::new()
+            .name("plugin-detail-refresh".to_string())
+            .spawn(move || {
+                let raw = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    invoker.detail_ui(&scope)
+                }))
+                .ok()
+                .flatten()
+                .unwrap_or(Value::Null);
+                if let Some(sessions) = sessions.as_deref() {
+                    if let Some(key) = super::plugin_node::first_session_key(&raw) {
+                        sessions.ensure(&scope, &key);
+                    }
+                }
+                let mut guard = state.lock().unwrap_or_else(|error| error.into_inner());
+                guard.detail_cache.insert(
+                    scope.key(),
+                    CachedDetail {
+                        cache_key,
+                        root: raw,
+                        updated_at: Instant::now(),
+                    },
+                );
+                guard.detail_refreshing.remove(&scope.key());
+            });
+        if spawned.is_err() {
+            // 起线程失败时清掉刷新标记，否则该插件会一直显示“刷新中”且不再重试
+            let mut guard = cleanup_state.lock().unwrap_or_else(|error| error.into_inner());
+            guard.detail_refreshing.remove(&cleanup_key);
+        }
     }
 
     /// `plugin.detail.raw`：只读宿主已存数据，不触发采集。
@@ -487,17 +711,13 @@ impl PluginService {
         {
             return Some(found.clone());
         }
-        self.host()
-            .map(|host| host.refresh())
-            .unwrap_or_default()
-            .into_iter()
-            .find(|item| item.plugin_id == plugin_id)
+        self.host().and_then(|host| host.find(plugin_id))
     }
 
-    /// 列表行：健康度与登录态只对已信任插件求值（列表按默认实例展示）。
-    fn row_json(&self, summary: &PluginSummary, scope: &PluginScope) -> Value {
+    /// 列表行：只读缓存里的健康度/登录态，不在这里执行插件代码。
+    fn row_json_with(&self, summary: &PluginSummary, cached: Option<&CachedRow>) -> Value {
         let health = if summary.trusted {
-            self.invoker().and_then(|invoker| invoker.health(scope))
+            cached.and_then(|entry| entry.health.clone())
         } else {
             None
         };
@@ -510,7 +730,7 @@ impl PluginService {
 
         let asked = summary.needs_login && summary.trusted && self.invoker().is_some();
         let auth: Option<AuthState> = if asked {
-            self.invoker().and_then(|invoker| invoker.auth_state(scope))
+            cached.and_then(|entry| entry.auth.clone())
         } else {
             None
         };
@@ -799,5 +1019,110 @@ mod tests {
         let out = service.sync("p1", "inst_b");
         assert_eq!(out["ok"], true);
         assert_eq!(invoker.seen(), vec!["inst_b"]);
+    }
+
+    /// 慢插件：health/authState 阻塞 800ms，详情首次返回 None，第二次返回节点。
+    struct SlowInvoker {
+        health_calls: Mutex<usize>,
+        detail_calls: Mutex<usize>,
+    }
+
+    impl PluginInvoker for SlowInvoker {
+        fn health(&self, _: &PluginScope) -> Option<PluginHealth> {
+            if let Ok(mut guard) = self.health_calls.lock() {
+                *guard += 1;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(800));
+            Some(PluginHealth::Healthy)
+        }
+        fn auth_state(&self, _: &PluginScope) -> Option<AuthState> {
+            None
+        }
+        fn detail_ui(&self, _: &PluginScope) -> Option<Value> {
+            let mut guard = self.detail_calls.lock().unwrap();
+            *guard += 1;
+            if *guard == 1 {
+                std::thread::sleep(std::time::Duration::from_millis(800));
+            }
+            Some(json!([{ "type": "text", "body": format!("v{}", *guard) }]))
+        }
+        fn collect_now(&self, _: &PluginScope) -> crate::platform::plugin::CollectOutcome {
+            crate::platform::plugin::CollectOutcome::NoData
+        }
+        fn login(
+            &self,
+            _: &PluginScope,
+            _: &str,
+            _: &BTreeMap<String, String>,
+        ) -> crate::platform::plugin::LoginResult {
+            crate::platform::plugin::LoginResult::Success
+        }
+        fn logout(&self, _: &PluginScope) {}
+        fn action(
+            &self,
+            _: &PluginScope,
+            _: &str,
+            _: Option<&str>,
+        ) -> crate::platform::plugin::ActionResult {
+            crate::platform::plugin::ActionResult::Done
+        }
+        fn submit_session(&self, _: &PluginScope, _: &str, _: &str) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn 列表与详情首屏不等待慢插件调用() {
+        let invoker = Arc::new(SlowInvoker {
+            health_calls: Mutex::new(0),
+            detail_calls: Mutex::new(0),
+        });
+        let service = PluginService::new(
+            Some(Arc::new(InstanceHost)),
+            Some(invoker.clone()),
+            None,
+            None,
+            Arc::new(Mutex::new(PluginPageState::default())),
+        );
+        let started = std::time::Instant::now();
+        let page = service.page();
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(400),
+            "列表首屏不应等待慢插件，实际 {:?}",
+            started.elapsed()
+        );
+        assert_eq!(page["installed"][0]["pluginId"], "p1");
+        // 后台刷新应启动且最终回填健康度
+        let mut healthy = false;
+        for _ in 0..60 {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            let again = service.page();
+            if again["installed"][0]["healthy"] == json!(true) {
+                healthy = true;
+                break;
+            }
+        }
+        assert!(healthy, "后台刷新应回填列表健康度缓存");
+
+        let started = std::time::Instant::now();
+        let detail = service.detail("p1", "");
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(400),
+            "详情首屏不应等待 detailUi，实际 {:?}",
+            started.elapsed()
+        );
+        assert_eq!(detail["rootLoading"], true);
+        assert_eq!(detail["root"], Value::Null);
+        // 等后台详情刷新完成后再次进入应命中缓存
+        let mut cached = false;
+        for _ in 0..60 {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            let again = service.detail("p1", "");
+            if again["rootLoading"] == json!(false) && again["root"] != Value::Null {
+                cached = true;
+                break;
+            }
+        }
+        assert!(cached, "详情后台刷新完成后应命中缓存");
     }
 }

@@ -236,6 +236,10 @@ pub struct PluginPackage {
     pub modules: Vec<(String, String)>,
     /// 所有文件（含 web 资源），用于计算内容哈希。
     pub content_hash: String,
+    /// manifest.json 原始字节的 SHA-256（小写），与 content_hash 一起参与 v26 信任判定。
+    pub manifest_digest: String,
+    /// manifest.json 原始文本，供 `plugin_package_version.manifest_json` 缓存。
+    pub manifest_json: String,
     /// manifest `logo` 指向的图片，已编码成 data URI；未声明或超限时为 `None`。
     pub logo_data_uri: Option<String>,
 }
@@ -977,13 +981,31 @@ fn build_package(manifest: PluginManifest, files: BTreeMap<String, Vec<u8>>) -> 
         modules.push((name.clone(), String::from_utf8_lossy(bytes).into_owned()));
     }
     let content_hash = content_hash(&files);
+    let manifest_bytes = files
+        .get("manifest.json")
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let manifest_digest = sha256_hex(manifest_bytes);
+    let manifest_json = String::from_utf8_lossy(manifest_bytes).into_owned();
     let logo_data_uri = logo_data_uri(&manifest, &files);
     PluginPackage {
         manifest,
         modules,
         content_hash,
+        manifest_digest,
+        manifest_json,
         logo_data_uri,
     }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = sha2::Sha256::digest(bytes);
+    digest.iter().map(|value| format!("{value:02x}")).collect()
+}
+
+/// manifest.json 原始字节的 SHA-256（小写），与 Kotlin `manifestDigest` 同口径。
+pub fn manifest_digest(manifest_bytes: &[u8]) -> String {
+    sha256_hex(manifest_bytes)
 }
 
 /// 把 manifest `logo` 指向的文件编码成 data URI。

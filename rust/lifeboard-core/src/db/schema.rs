@@ -18,6 +18,7 @@ const STRUCTURE_FILES: &[&str] = &[
     include_str!("../../../../shared/src/commonMain/sqldelight/com/lifeboard/shared/db/Notice.sq"),
     include_str!("../../../../shared/src/commonMain/sqldelight/com/lifeboard/shared/db/Plugin.sq"),
     include_str!("../../../../shared/src/commonMain/sqldelight/com/lifeboard/shared/db/PluginInstance.sq"),
+    include_str!("../../../../shared/src/commonMain/sqldelight/com/lifeboard/shared/db/PluginPackage.sq"),
     include_str!("../../../../shared/src/commonMain/sqldelight/com/lifeboard/shared/db/Remote.sq"),
     include_str!("../../../../shared/src/commonMain/sqldelight/com/lifeboard/shared/db/Sync.sq"),
     include_str!("../../../../shared/src/commonMain/sqldelight/com/lifeboard/shared/db/Task.sq"),
@@ -50,6 +51,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../../../shared/src/commonMain/sqldelight/com/lifeboard/shared/db/migrations/22.sqm"),
     include_str!("../../../../shared/src/commonMain/sqldelight/com/lifeboard/shared/db/migrations/23.sqm"),
     include_str!("../../../../shared/src/commonMain/sqldelight/com/lifeboard/shared/db/migrations/24.sqm"),
+    include_str!("../../../../shared/src/commonMain/sqldelight/com/lifeboard/shared/db/migrations/25.sqm"),
 ];
 
 /// 当前结构的建表语句（仅供新库初始化）。
@@ -131,15 +133,16 @@ mod tests {
 
     #[test]
     fn 迁移编号与版本一一对应() {
-        assert_eq!(MIGRATIONS.len(), 24);
+        assert_eq!(MIGRATIONS.len(), 25);
         assert!(migration_sql(19).unwrap().contains("remote_profile"));
         assert!(migration_sql(20).unwrap().contains("sync_uid"));
         assert!(migration_sql(21).unwrap().contains("plugin_instance"));
         assert!(migration_sql(22).unwrap().contains("plugin_dataset"));
         assert!(migration_sql(23).unwrap().contains("workflow_job"));
         assert!(migration_sql(24).unwrap().contains("plugin_credential_hint"));
+        assert!(migration_sql(25).unwrap().contains("plugin_package"));
         assert!(migration_sql(1).unwrap().contains("raw_notification"));
-        assert!(migration_sql(25).is_none());
+        assert!(migration_sql(26).is_none());
         assert!(migration_sql(0).is_none());
     }
 }

@@ -119,6 +119,48 @@ class PluginTaskRuntimeTest {
         runCatching { awaitIdleSync(runtime, id) }
     }
 
+    @Test
+    fun `任务开始创建独立运行时结束回收`() = runBlocking {
+        val bridge = RecordingBridge()
+        var starts = 0
+        var ends = 0
+        val runtime = PluginTaskRuntime(
+            bridge = bridge,
+            pluginId = "p",
+            onTaskStart = {
+                starts++
+                assertEquals("上一次任务运行时尚未回收", starts - 1, ends)
+            },
+            onTaskEnd = { ends++ },
+            invokeStep = { _, _ -> """{"done":1,"finished":true}""" },
+        )
+        val id = runtime.start(context(), options(total = 1))
+        awaitIdle(runtime, id)
+
+        assertEquals(1, starts)
+        assertEquals(1, ends)
+        assertNull(bridge.finishes[0].third)
+    }
+
+    @Test
+    fun `任务专用运行时启动失败时结束任务并回收`() = runBlocking {
+        val bridge = RecordingBridge()
+        var ends = 0
+        val runtime = PluginTaskRuntime(
+            bridge = bridge,
+            pluginId = "p",
+            onTaskStart = { throw IllegalStateException("任务运行时启动失败：语法错误") },
+            onTaskEnd = { ends++ },
+            invokeStep = { _, _ -> """{"done":1,"finished":true}""" },
+        )
+        val id = runtime.start(context(), options())
+        awaitIdle(runtime, id)
+
+        assertEquals(1, ends)
+        assertTrue(runtime.snapshot(id)?.failed == true)
+        assertTrue(bridge.finishes[0].third.orEmpty().contains("任务运行时启动失败"))
+    }
+
     private fun awaitIdleSync(runtime: PluginTaskRuntime, id: Long) = runBlocking {
         withTimeout(3_000) {
             while (runtime.snapshot(id)?.running == true) delay(10)

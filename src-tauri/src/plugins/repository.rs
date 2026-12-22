@@ -3,9 +3,11 @@
 //! 与 Kotlin `DesktopPluginRepository` 对齐：全量重扫的结果缓存一份，
 //! 只在安装/信任/卸载/手动刷新时重建；安装不等于信任，覆盖安装必须重新确认。
 
-use super::trust::{self, TrustVerdict};
 use super::{package_info_of, LoadedPlugin, PluginRegistry, StagedConflict};
-use crate::platform::files;
+use crate::platform::{files, plugin_store};
+use lifeboard_core::db::plugin_package::{
+    self, PluginPackageVersionRow, TRUST_BROKEN, TRUST_TRUSTED, TRUST_UNTRUSTED,
+};
 use lifeboard_core::platform::plugin::{
     PendingPlugin, PluginHost, PluginInstallResult, PluginInstanceInfo, PluginSummary,
 };
@@ -28,96 +30,238 @@ fn stem(archive_name: &str) -> String {
         .unwrap_or_else(|| archive_name.to_string())
 }
 
+fn archive_name_of(plugin_id: &str) -> String {
+    format!("{plugin_id}{}", files::JS_SUFFIX)
+}
+
+/// 用 DB 缓存的 `manifest_json` 重建元数据包（不读 ZIP，`modules` 为空）。
+///
+/// 仅供列表/详情展示；真正执行前由 [`PluginRegistry::load_verified_package`]
+/// 从磁盘读完整包并复核三哈希。
+fn metadata_package(version: &PluginPackageVersionRow) -> Result<package::PluginPackage, String> {
+    let manifest = package::PluginManifest::parse(&version.manifest_json)?;
+    Ok(package::PluginPackage {
+        manifest,
+        modules: Vec::new(),
+        content_hash: version.content_hash.to_lowercase(),
+        manifest_digest: version.manifest_digest.clone(),
+        manifest_json: version.manifest_json.clone(),
+        logo_data_uri: if version.logo_data_uri.is_empty() {
+            None
+        } else {
+            Some(version.logo_data_uri.clone())
+        },
+    })
+}
+
+fn pending_from_version(
+    archive_name: String,
+    plugin_id: &str,
+    version: &PluginPackageVersionRow,
+    reason: &str,
+) -> PendingPlugin {
+    let signature = version.content_hash.to_uppercase();
+    PendingPlugin {
+        archive_name,
+        package_name: plugin_id.to_string(),
+        version_name: version.version_name.clone(),
+        unsigned: signature.is_empty(),
+        reason: reason.to_string(),
+        signature_hashes: if signature.is_empty() {
+            Vec::new()
+        } else {
+            vec![signature]
+        },
+    }
+}
+
 impl PluginRegistry {
-    /// 全量重扫：已信任进 installed，未信任进 pending，读包失败进 broken。
+    /// 把包字节复制到内容寻址目录并写入 pending 版本行（不自动信任）。
+    fn record_pending_package(&self, bytes: &[u8], package: &package::PluginPackage) {
+        let blob_hash = plugin_store::sha256_hex(bytes);
+        if let Err(error) = plugin_store::store_blob_bytes(&blob_hash, bytes) {
+            crate::log_error(&format!(
+                "plugin_package: 复制内容寻址包失败 {}：{error}",
+                package.manifest.id
+            ));
+            return;
+        }
+        let now = plugin_package::now_millis();
+        let version = PluginPackageVersionRow {
+            plugin_id: package.manifest.id.clone(),
+            blob_hash,
+            content_hash: package.content_hash.to_uppercase(),
+            manifest_digest: package.manifest_digest.clone(),
+            version_name: package.manifest.version.clone(),
+            version_code: package.manifest.version_code,
+            manifest_json: package.manifest_json.clone(),
+            logo_data_uri: package.logo_data_uri.clone().unwrap_or_default(),
+            manifest_parser_version: 1,
+            size_bytes: bytes.len() as i64,
+            installed_at: now,
+            trusted_at: None,
+            revoked_at: None,
+        };
+        if let Err(error) = plugin_package::mark_pending(self.db(), &version) {
+            crate::log_error(&format!(
+                "plugin_package: 写入 pending 失败 {}：{error}",
+                package.manifest.id
+            ));
+        }
+    }
+
+    /// 全量盘点（DB 优先）：只读 `plugin_package*` 的 manifest 缓存，不打开 ZIP。
     pub fn refresh(&self) -> Vec<LoadedPlugin> {
-        let trust_state = self.trust().load();
         let revoked = self.lock_state().revoked.clone();
 
         let mut installed = Vec::new();
         let mut pending = Vec::new();
         let mut broken = Vec::new();
 
-        for archive_name in files::list_archives(files::JS_SUFFIX) {
-            let loaded = files::archive_path(&archive_name).and_then(|path| package::load(&path));
-            let package = match loaded {
-                Ok(package) => package,
-                Err(reason) => {
-                    broken.push(PendingPlugin {
-                        archive_name: archive_name.clone(),
-                        package_name: stem(&archive_name),
-                        version_name: String::new(),
-                        unsigned: false,
-                        reason,
-                        signature_hashes: Vec::new(),
-                    });
-                    continue;
-                }
+        let packages = match plugin_package::list_packages(self.db()) {
+            Ok(packages) => packages,
+            Err(error) => {
+                crate::log_error(&format!("plugin_package: 读取插件清单失败：{error}"));
+                Vec::new()
+            }
+        };
+
+        for pkg in packages {
+            let plugin_id = pkg.plugin_id.clone();
+            let archive_name = archive_name_of(&plugin_id);
+            let active_version = match pkg.active_hash.as_deref() {
+                Some(hash) => plugin_package::load_version(self.db(), &plugin_id, hash)
+                    .ok()
+                    .flatten(),
+                None => None,
             };
-            // 能力协商：插件声明了本机没有的宿主能力，直接拒载并给出原因，
-            // 而不是放行后在运行期以 undefined 报错。名单单一源在 core。
-            let unmet = capabilities::unmet(
-                &package.manifest.requires,
-                &capabilities::DESKTOP_SUPPORTED,
-            );
-            if !unmet.is_empty() {
+            let active_package = active_version
+                .as_ref()
+                .and_then(|version| metadata_package(version).ok());
+            if pkg.trust_state == TRUST_BROKEN {
                 broken.push(PendingPlugin {
                     archive_name: archive_name.clone(),
-                    package_name: package.manifest.id.clone(),
-                    version_name: package.manifest.version.clone(),
+                    package_name: plugin_id.clone(),
+                    version_name: active_version
+                        .as_ref()
+                        .map(|version| version.version_name.clone())
+                        .unwrap_or_default(),
                     unsigned: false,
-                    reason: capabilities::reject_reason(&package.manifest.requires, &unmet),
+                    reason: "插件包缺失或损坏，请重新安装".to_string(),
                     signature_hashes: Vec::new(),
                 });
-                continue;
-            }
-            let info = package_info_of(&package, archive_name.clone());
-            let verdict = trust::evaluate(&info, &trust_state);
-            let metrics = package.manifest.metrics.clone();
-            let needs_login = !package.manifest.credential_spec.is_empty();
-            let entry = LoadedPlugin {
-                plugin_id: package.manifest.id.clone(),
-                display_name: package.manifest.name.clone(),
-                package_name: package.manifest.id.clone(),
-                version_name: package.manifest.version.clone(),
-                archive_name: archive_name.clone(),
-                trusted: true,
-                needs_login,
-                metrics,
-                package: Arc::new(package),
-            };
-
-            match verdict {
-                TrustVerdict::Trusted => installed.push(entry),
-                TrustVerdict::Untrusted if revoked.contains(&entry.package_name) => {
-                    let mut stopped = entry;
-                    stopped.trusted = false;
-                    installed.push(stopped);
+            } else if pkg.active_hash.is_some() {
+                match (active_version.as_ref(), active_package.as_ref()) {
+                    (Some(_), Some(package)) => {
+                        // 能力协商：插件声明了本机没有的宿主能力，直接拒载并给出原因，
+                        // 而不是放行后在运行期以 undefined 报错。名单单一源在 core。
+                        let unmet = capabilities::unmet(
+                            &package.manifest.requires,
+                            &capabilities::DESKTOP_SUPPORTED,
+                        );
+                        if !unmet.is_empty() {
+                            broken.push(PendingPlugin {
+                                archive_name: archive_name.clone(),
+                                package_name: plugin_id.clone(),
+                                version_name: package.manifest.version.clone(),
+                                unsigned: false,
+                                reason: capabilities::reject_reason(
+                                    &package.manifest.requires,
+                                    &unmet,
+                                ),
+                                signature_hashes: Vec::new(),
+                            });
+                        } else {
+                            let trusted = pkg.trust_state == TRUST_TRUSTED
+                                && !revoked.contains(&plugin_id);
+                            installed.push(LoadedPlugin {
+                                plugin_id: plugin_id.clone(),
+                                display_name: package.manifest.name.clone(),
+                                package_name: plugin_id.clone(),
+                                version_name: package.manifest.version.clone(),
+                                archive_name: archive_name.clone(),
+                                trusted,
+                                needs_login: !package.manifest.credential_spec.is_empty(),
+                                metrics: package.manifest.metrics.clone(),
+                                package: Arc::new(package.clone()),
+                            });
+                        }
+                    }
+                    _ => broken.push(PendingPlugin {
+                        archive_name: archive_name.clone(),
+                        package_name: plugin_id.clone(),
+                        version_name: active_version
+                            .as_ref()
+                            .map(|version| version.version_name.clone())
+                            .unwrap_or_default(),
+                        unsigned: false,
+                        reason: "插件元数据缓存缺失或损坏，请重新安装".to_string(),
+                        signature_hashes: Vec::new(),
+                    }),
                 }
-                TrustVerdict::Untrusted => pending.push(PendingPlugin {
-                    archive_name,
-                    package_name: info.package_name,
-                    version_name: info.version_name,
-                    unsigned: false,
-                    reason: "尚未信任此插件".to_string(),
-                    signature_hashes: info.signature_hashes,
-                }),
-                TrustVerdict::Unsigned => pending.push(PendingPlugin {
-                    archive_name,
-                    package_name: info.package_name,
-                    version_name: info.version_name,
-                    unsigned: true,
-                    reason: "插件包没有内容哈希，无法建立身份".to_string(),
-                    signature_hashes: Vec::new(),
-                }),
-                TrustVerdict::Rejected(reason) => pending.push(PendingPlugin {
-                    archive_name,
-                    package_name: info.package_name,
-                    version_name: info.version_name,
-                    unsigned: false,
-                    reason,
-                    signature_hashes: info.signature_hashes,
-                }),
+            }
+
+            // pending 版本：待确认升级/新装，不自动信任。
+            if let Some(pending_hash) = pkg.pending_hash.as_deref() {
+                let version = plugin_package::load_version(self.db(), &plugin_id, pending_hash)
+                    .ok()
+                    .flatten();
+                match version {
+                    Some(version) if metadata_package(&version).is_ok() => {
+                        let reason = if installed.iter().any(|entry| entry.plugin_id == plugin_id) {
+                            "升级待确认"
+                        } else {
+                            "尚未信任此插件"
+                        };
+                        pending.push(pending_from_version(
+                            archive_name.clone(),
+                            &plugin_id,
+                            &version,
+                            reason,
+                        ));
+                    }
+                    other => broken.push(PendingPlugin {
+                        archive_name: archive_name.clone(),
+                        package_name: plugin_id.clone(),
+                        version_name: other
+                            .map(|version| version.version_name)
+                            .unwrap_or_default(),
+                        unsigned: false,
+                        reason: "待确认版本损坏，请重新安装".to_string(),
+                        signature_hashes: Vec::new(),
+                    }),
+                }
+            }
+
+            // 既无 active 也无 pending：本会话撤销的停用项保留展示；
+            // 迁移带来的未信任版本兜底进待信任。
+            if pkg.active_hash.is_none() && pkg.pending_hash.is_none() {
+                let versions =
+                    plugin_package::list_versions(self.db(), &plugin_id).unwrap_or_default();
+                if let Some(latest) = versions.first() {
+                    if let Ok(package) = metadata_package(latest) {
+                        if revoked.contains(&plugin_id) {
+                            installed.push(LoadedPlugin {
+                                plugin_id: plugin_id.clone(),
+                                display_name: package.manifest.name.clone(),
+                                package_name: plugin_id.clone(),
+                                version_name: package.manifest.version.clone(),
+                                archive_name: archive_name.clone(),
+                                trusted: false,
+                                needs_login: !package.manifest.credential_spec.is_empty(),
+                                metrics: package.manifest.metrics.clone(),
+                                package: Arc::new(package),
+                            });
+                        } else if pkg.trust_state != TRUST_UNTRUSTED {
+                            pending.push(pending_from_version(
+                                archive_name.clone(),
+                                &plugin_id,
+                                latest,
+                                "尚未信任此插件",
+                            ));
+                        }
+                    }
+                }
             }
         }
 
@@ -133,6 +277,59 @@ impl PluginRegistry {
             self.register_metric_meta(entry);
         }
         installed
+    }
+
+    /// 运行时加载前复核：从磁盘读完整包，核对 DB active 指针与三哈希。
+    ///
+    /// DB 缓存只用于列表展示，不能作为执行授权；篡改磁盘包一律拒绝。
+    pub(crate) fn load_verified_package(
+        &self,
+        entry: &LoadedPlugin,
+    ) -> Result<Arc<package::PluginPackage>, String> {
+        let pkg = plugin_package::load_package(self.db(), &entry.plugin_id)
+            .map_err(|error| format!("读取插件记录失败：{error}"))?
+            .ok_or_else(|| format!("插件 {} 缺少安装记录", entry.plugin_id))?;
+        if pkg.trust_state != TRUST_TRUSTED {
+            return Err(format!("插件 {} 未信任", entry.plugin_id));
+        }
+        let active_hash = pkg
+            .active_hash
+            .clone()
+            .ok_or_else(|| format!("插件 {} 缺少可用版本", entry.plugin_id))?;
+        let version = plugin_package::load_version(self.db(), &entry.plugin_id, &active_hash)
+            .map_err(|error| format!("读取插件版本失败：{error}"))?
+            .ok_or_else(|| format!("插件 {} 版本记录缺失", entry.plugin_id))?;
+        // blob 优先；旧 `js-plugins/<pluginId>.jsplugin` 作为兼容回落。
+        let blob_path = plugin_store::package_path(&active_hash).ok();
+        let legacy_path = files::archive_path(&entry.archive_name).ok();
+        let Some(path) = blob_path
+            .filter(|path| path.is_file())
+            .or_else(|| legacy_path.filter(|path| path.is_file()))
+        else {
+            return Err(format!("插件 {} 包文件缺失，请重新安装", entry.plugin_id));
+        };
+        let bytes = std::fs::read(&path)
+            .map_err(|error| format!("读取插件包失败（{}）：{error}", path.display()))?;
+        if plugin_store::sha256_hex(&bytes) != active_hash.to_ascii_lowercase() {
+            return Err(format!(
+                "插件 {} 包文件已变化，请重新确认信任",
+                entry.plugin_id
+            ));
+        }
+        let package = package::load(&path)?;
+        if !package
+            .content_hash
+            .eq_ignore_ascii_case(&version.content_hash)
+            || !package
+                .manifest_digest
+                .eq_ignore_ascii_case(&version.manifest_digest)
+        {
+            return Err(format!(
+                "插件 {} 包内容已变化，请重新确认信任",
+                entry.plugin_id
+            ));
+        }
+        Ok(Arc::new(package))
     }
 
     fn register_metric_meta(&self, entry: &LoadedPlugin) {
@@ -218,30 +415,61 @@ impl PluginRegistry {
                 return PluginInstallResult::Failed { reason };
             }
         };
-        if target.is_file() {
-            if let Ok(existing) = package::load(&target) {
-                // 运行租约：任务没结束就覆盖安装会把正在跑的插件代码抽走
-                if task_running(&package.manifest.id) {
-                    let _ = std::fs::remove_file(&staged);
-                    return PluginInstallResult::Failed {
-                        reason: "插件正在执行后台任务，请等任务结束或先取消后再覆盖安装".to_string(),
-                    };
-                }
-                self.set_staged(Some(StagedConflict {
-                    path: staged,
-                    target_name: target_name.clone(),
-                }));
-                return PluginInstallResult::Conflict {
-                    package_name: package.manifest.id.clone(),
-                    incoming_version_name: package.manifest.version.clone(),
-                    existing_version_name: existing.manifest.version.clone(),
+        // 冲突判定 DB 优先：迁移后的插件可能不在旧 js-plugins 目录里。
+        let db_package = plugin_package::load_package(self.db(), &package.manifest.id)
+            .ok()
+            .flatten();
+        if let Some(row) = &db_package {
+            if row.highest_version_code > 0
+                && package.manifest.version_code < row.highest_version_code
+            {
+                let _ = std::fs::remove_file(&staged);
+                return PluginInstallResult::Failed {
+                    reason: format!(
+                        "版本号 {} 低于已安装的 {}，拒绝降级安装",
+                        package.manifest.version_code, row.highest_version_code
+                    ),
                 };
             }
-            // 旧包自身都读不出来，直接按全新安装处理
+        }
+        let db_existing = db_package.and_then(|row| {
+            row.active_hash
+                .or(row.pending_hash)
+                .and_then(|hash| {
+                    plugin_package::load_version(self.db(), &package.manifest.id, &hash)
+                        .ok()
+                        .flatten()
+                })
+                .map(|version| version.version_name)
+        });
+        let existing_version = db_existing.or_else(|| {
+            target
+                .is_file()
+                .then(|| package::load(&target).ok().map(|item| item.manifest.version))
+                .flatten()
+        });
+        if let Some(existing) = existing_version {
+            // 运行租约：任务没结束就覆盖安装会把正在跑的插件代码抽走
+            if task_running(&package.manifest.id) {
+                let _ = std::fs::remove_file(&staged);
+                return PluginInstallResult::Failed {
+                    reason: "插件正在执行后台任务，请等任务结束或先取消后再覆盖安装".to_string(),
+                };
+            }
+            self.set_staged(Some(StagedConflict {
+                path: staged,
+                target_name: target_name.clone(),
+            }));
+            return PluginInstallResult::Conflict {
+                package_name: package.manifest.id.clone(),
+                incoming_version_name: package.manifest.version.clone(),
+                existing_version_name: existing,
+            };
         }
 
         match commit(&staged, &target_name) {
             true => {
+                self.record_pending_package(&bytes, &package);
                 self.refresh();
                 PluginInstallResult::Installed {
                     package_name: package.manifest.id.clone(),
@@ -264,7 +492,7 @@ impl PluginRegistry {
         }
         // 确认阶段要重放安装时的全部校验：暂存文件在「等用户点确认」期间可能被
         // 换掉，只核 id 会让一个入口脚本缺失的包落盘，之后运行时永远起不来。
-        let plugin_id = match package::load(&staged.path) {
+        let package = match package::load(&staged.path) {
             Ok(package)
                 if files::is_safe_plugin_id(&package.manifest.id)
                     && package
@@ -272,22 +500,27 @@ impl PluginRegistry {
                         .iter()
                         .any(|(module, _)| module == &package.manifest.entry) =>
             {
-                package.manifest.id
+                package
             }
             _ => {
                 let _ = std::fs::remove_file(&staged.path);
                 return false;
             }
         };
+        let plugin_id = package.manifest.id.clone();
         if task_running(&plugin_id) {
             // 放回暂存：任务结束后用户可再次确认，而不是丢掉已上传的包
             self.set_staged(Some(staged));
             return false;
         }
+        let bytes = std::fs::read(&staged.path).unwrap_or_default();
         let target_name = format!("{plugin_id}{}", files::JS_SUFFIX);
         let _ = staged.target_name;
         let ok = commit(&staged.path, &target_name);
         if ok {
+            if !bytes.is_empty() {
+                self.record_pending_package(&bytes, &package);
+            }
             // 覆盖后旧运行时仍在跑旧代码：停掉，下次调用按新包重建
             self.drop_worker(&plugin_id);
             self.refresh();
@@ -301,32 +534,67 @@ impl PluginRegistry {
         }
     }
 
-    /// 信任一个包：记录身份与已安装版本，随后重新扫描。
+    /// 信任一个包：核对磁盘 blob 与版本记录一致后切 active 并盘点。
     pub fn trust_package(&self, package_name: &str, _signature_hashes: &[String]) -> bool {
-        let state = self.lock_state();
-        let archive = state
-            .pending
-            .iter()
-            .map(|item| (&item.package_name, &item.archive_name))
-            .chain(
-                state
-                    .installed
-                    .iter()
-                    .map(|item| (&item.package_name, &item.archive_name)),
-            )
-            .find(|(name, _)| *name == package_name)
-            .map(|(_, archive)| archive.clone());
-        drop(state);
-        let Some(archive) = archive else {
+        let Ok(Some(pkg)) = plugin_package::load_package(self.db(), package_name) else {
             return false;
         };
-        let Ok(package) = files::archive_path(&archive).and_then(|path| package::load(&path)) else {
+        let target_hash = if let Some(hash) = pkg.pending_hash.clone() {
+            hash
+        } else if let Some(active) = pkg.active_hash.clone() {
+            if pkg.trust_state == TRUST_TRUSTED {
+                return true;
+            }
+            active
+        } else {
+            match plugin_package::list_versions(self.db(), package_name)
+                .ok()
+                .and_then(|versions| versions.into_iter().next())
+            {
+                Some(version) => version.blob_hash,
+                None => return false,
+            }
+        };
+        let Ok(Some(version)) =
+            plugin_package::load_version(self.db(), package_name, &target_hash)
+        else {
             return false;
         };
-        let info = package_info_of(&package, archive);
+        // 待信任 blob 必须实际存在且与版本记录一致，避免信任坏包/被删包
+        let blob_path = plugin_store::package_path(&target_hash).ok();
+        let legacy_path = files::archive_path(&archive_name_of(package_name)).ok();
+        let Some(path) = blob_path
+            .filter(|path| path.is_file())
+            .or_else(|| legacy_path.filter(|path| path.is_file()))
+        else {
+            return false;
+        };
+        let Ok(bytes) = std::fs::read(&path) else {
+            return false;
+        };
+        if plugin_store::sha256_hex(&bytes) != target_hash.to_ascii_lowercase() {
+            return false;
+        }
+        let Ok(package) = package::load(&path) else {
+            return false;
+        };
+        if !package
+            .content_hash
+            .eq_ignore_ascii_case(&version.content_hash)
+            || !package
+                .manifest_digest
+                .eq_ignore_ascii_case(&version.manifest_digest)
+        {
+            return false;
+        }
+        if plugin_package::trust_pending(self.db(), package_name, &target_hash).is_err() {
+            return false;
+        }
+        let info = package_info_of(&package, archive_name_of(package_name));
+        // 过渡期继续双写旧 trust 键，便于回退与旧组件读取
         self.trust().trust(&info);
         self.trust().record_installed(&info);
-        self.lock_state().revoked.remove(&info.package_name);
+        self.lock_state().revoked.remove(package_name);
         self.refresh();
         true
     }
@@ -339,6 +607,7 @@ impl PluginRegistry {
         let Some(entry) = self.find(plugin_id) else {
             return false;
         };
+        let _ = plugin_package::revoke_trust(self.db(), plugin_id);
         self.trust().revoke_package(&entry.package_name);
         self.trust().forget_installed(&entry.package_name);
         self.lock_state().revoked.insert(entry.package_name.clone());
@@ -362,6 +631,8 @@ impl PluginRegistry {
         if let Ok(dir) = files::archive_dir(&entry.archive_name) {
             files::delete_dir(&dir);
         }
+        let _ = plugin_package::delete_versions(self.db(), &entry.plugin_id);
+        let _ = plugin_package::delete_package(self.db(), &entry.plugin_id);
         self.trust().revoke_package(&entry.package_name);
         self.trust().forget_installed(&entry.package_name);
         self.lock_state().revoked.remove(&entry.package_name);
@@ -400,6 +671,17 @@ impl PluginRegistry {
         let Ok(dir) = files::archive_dir(archive_name) else {
             return false;
         };
+        let candidate_id = files::archive_path(archive_name)
+            .ok()
+            .and_then(|path| package::load(&path).ok())
+            .map(|package| package.manifest.id)
+            .unwrap_or_else(|| stem(archive_name));
+        if let Ok(Some(pkg)) = plugin_package::load_package(self.db(), &candidate_id) {
+            if pkg.trust_state != plugin_package::TRUST_TRUSTED {
+                let _ = plugin_package::delete_versions(self.db(), &candidate_id);
+                let _ = plugin_package::delete_package(self.db(), &candidate_id);
+            }
+        }
         let removed = files::delete_archive(archive_name);
         files::delete_dir(&dir);
         self.refresh();
@@ -408,6 +690,8 @@ impl PluginRegistry {
 
     fn purge(&self, entry: &LoadedPlugin) {
         let plugin_id = entry.plugin_id.clone();
+        // 浏览器 profile 目录按实例哈希命名，必须在删实例记录之前收集
+        let instances = self.instances(&plugin_id);
         // 登录态属于插件数据：清数据（含卸载时 clear_data）后不能还带着旧 Cookie
         self.cookies().clear(&plugin_id);
         let keys = entry.metric_keys();
@@ -420,6 +704,8 @@ impl PluginRegistry {
             for table in [
                 "metric_meta",
                 "plugin_credential",
+                "plugin_credential_hint",
+                "plugin_instance",
                 "plugin_raw_record",
                 "plugin_metric_query",
             ] {
@@ -442,6 +728,13 @@ impl PluginRegistry {
         }
         if let Ok(dir) = self.data_dir(&plugin_id) {
             files::delete_dir(&dir);
+        }
+        // 沉浸页 WebView2 profile（`~/.lifeboard/surface-browser/<hash>`）
+        let base = files::lifeboard_dir();
+        for instance in instances {
+            let profile =
+                crate::surface_network::browser_profile_dir(&base, &plugin_id, &instance.instance_id);
+            files::delete_dir(&profile);
         }
     }
 }
@@ -509,6 +802,11 @@ impl PluginHost for PluginRepository {
             .iter()
             .map(LoadedPlugin::summary)
             .collect()
+    }
+
+    /// 详情页单插件查询：直接读注册表快照，不触发全量盘点。
+    fn find(&self, plugin_id: &str) -> Option<PluginSummary> {
+        self.registry.find(plugin_id).map(|loaded| loaded.summary())
     }
 
     fn pending(&self) -> Vec<PendingPlugin> {

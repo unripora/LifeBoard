@@ -40,6 +40,9 @@ pub struct PackageEntry {
     pub size: u64,
     #[serde(default, alias = "updated_at")]
     pub updated_at: i64,
+    /// manifest.json 原始字节 SHA-256（小写）；旧清单缺省为 None。
+    #[serde(default, alias = "manifest_digest", skip_serializing_if = "Option::is_none")]
+    pub manifest_digest: Option<String>,
 }
 
 impl PackageEntry {
@@ -88,10 +91,12 @@ fn is_newer(candidate: &PackageEntry, current: &PackageEntry) -> bool {
         candidate.version_code,
         candidate.updated_at,
         &candidate.content_hash,
+        &candidate.manifest_digest,
     ) > (
         current.version_code,
         current.updated_at,
         &current.content_hash,
+        &current.manifest_digest,
     )
 }
 
@@ -142,6 +147,7 @@ mod tests {
             content_hash: hash.to_string(),
             size,
             updated_at: version,
+            manifest_digest: None,
         }
     }
 

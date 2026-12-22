@@ -712,6 +712,8 @@ export interface PluginPageDto {
   installed: PluginRowDto[]
   pending: PendingPluginDto[]
   broken: PendingPluginDto[]
+  /** 后台正在刷新健康度/登录态的插件 id；非空时前端短暂轮询 */
+  refreshing?: string[]
 }
 
 /** kind：INSTALLED / CONFLICT / FAILED / CANCELLED */
@@ -757,6 +759,10 @@ export interface PluginDetailDto {
   root: PluginNodeDto | null
   instances: PluginInstanceDto[]
   instanceId: string
+  /** 首次无缓存时为 true：先渲染宿主信息，后台拉取节点后再轮询回填 */
+  rootLoading?: boolean
+  /** 后台正在刷新 detailUi */
+  refreshing?: boolean
 }
 
 export interface RawRecordDto {
@@ -1304,6 +1310,16 @@ export interface SyncRestoreResultDto {
   /** 本地恢复时写入的安全备份路径 */
   path?: string
   size?: number
+  /** 本地备份文件名 / `.lbbackup.zip` 名称 */
+  name?: string
+  backupName?: string
+  /** `.lbbackup.zip` 恢复：已校验暂存，重启后生效 */
+  staged?: boolean
+  restartRequired?: boolean
+  schema?: number
+  blobsRestored?: number
+  /** 备份内含凭据等敏感数据 */
+  containsSecrets?: boolean
 }
 
 /** 任务编排（Workflow）的触发条件 */
@@ -1413,6 +1429,8 @@ export type SurfaceReadItem = Record<string, string | null>
 /** 方法名 → 参数 / 返回值。新增桥方法时先改这里，再改 Kotlin 侧。 */
 export interface BridgeMethods {
   'app.info': { params: undefined; result: AppInfoDto }
+  /** 重启应用/重新装配核心（本地备份恢复暂存后使用） */
+  'app.restart': { params: undefined; result: { restarting: boolean } }
   /** 后台任务快照（S1）：任务指示环与任务列表 */
   'app.tasks': { params: undefined; result: BackgroundTasksDto }
   /** 取消一个后台任务：只置标志，任务在下一个检查点退出 */
@@ -1581,18 +1599,38 @@ export interface BridgeMethods {
    * `httpAllowlist` 复核一遍；桌面端与浏览器返回「未知桥方法」，调用方回退 iframe。
    */
   'surface.container.open': {
-    params: { pluginId: string; instanceId?: string; url: string; resolutionId?: string; sessionId?: string }
-    result: { accepted: boolean; sessionId?: string; embedded?: boolean }
+    params: {
+      pluginId: string
+      instanceId?: string
+      url: string
+      resolutionId?: string
+      sessionId?: string
+      /** 已存在会话的宿主令牌（复用时可回传） */
+      surfaceId?: string
+    }
+    result: {
+      accepted: boolean
+      sessionId?: string
+      embedded?: boolean
+      reused?: boolean
+      /** 宿主生成且永不复用的会话令牌 */
+      surfaceId?: string
+    }
   }
-  /** 宿主主动关闭独立站点容器（折叠/关闭）；没有容器时幂等 */
+  /** 宿主主动关闭独立站点容器；不传 surfaceId 时作用于当前前台会话；幂等 */
   'surface.container.close': {
-    params: undefined
-    result: { finished: boolean }
+    params: { surfaceId?: string; sessionId?: string } | undefined
+    result: { finished: boolean; closed?: boolean }
   }
-  /** 折叠：收起前台页、保留会话（桌面端最小化窗口，恢复时复用） */
+  /** 折叠：收起指定会话（缺省当前前台）、保留会话（桌面端最小化窗口，恢复时复用） */
   'surface.container.minimize': {
-    params: undefined
+    params: { surfaceId?: string; sessionId?: string } | undefined
     result: { minimized: boolean }
+  }
+  /** 恢复指定折叠会话（多开时按 surfaceId 切换前台） */
+  'surface.container.show': {
+    params: { surfaceId: string; sessionId?: string }
+    result: { ok: boolean; surfaceId?: string }
   }
   /**
    * 沉浸页本地 CA 的查看 / 安装 / 卸载（仅 Windows 桌面壳实现）。

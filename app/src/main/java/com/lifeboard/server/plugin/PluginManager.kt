@@ -121,6 +121,15 @@ object PluginManager {
     }
 
     /**
+     * 首次扫描是否已完成。
+     *
+     * 列表查询只读缓存，但冷启动时启动协程可能还没扫完；
+     * 未扫过就返回空列表会让界面误以为「一个插件都没有」。
+     */
+    @Volatile
+    private var scanned = false
+
+    /**
      * 重新扫描并同步注册表。
      *
      * 触发点：应用启动、用户安装新插件、用户撤销信任、插件目录变化。
@@ -132,12 +141,24 @@ object PluginManager {
         val loaded = synchronized(lifecycleLock) {
             JsPluginLoader.scan(appContext)
         }
+        scanned = true
         publish(appContext, loaded)
         // 插件声明的后台采集周期（manifest `schedule`）：扫描后同步注册/取消。
         // 失败只记日志：定时采集是可选能力，不能把插件列表整个拖垮。
         runCatching { PluginScheduleWorker.sync(appContext, loaded) }
             .onFailure { AppLogger.warn("注册插件定时采集失败：${it.message.orEmpty()}") }
         return loaded
+    }
+
+    /**
+     * 列表查询用的已加载快照。
+     *
+     * 已扫描过直接读内存里的 `loaded`，不重复调用 [JsPluginLoader.scan]；
+     * 尚未扫描（冷启动竞态）时才补一次扫描并等待结果。
+     */
+    fun loadedOrScan(context: Context): List<LoadedPlugin> {
+        if (!scanned) return refresh(context)
+        return loaded(context)
     }
 
     /**
@@ -208,6 +229,11 @@ object PluginManager {
         val appContext = context.applicationContext
         synchronized(lifecycleLock) {
             PluginTrustStore.trust(appContext, identity)
+            com.lifeboard.server.storage.PluginPackageRecords.trustIdentity(
+                appContext,
+                identity.packageName,
+                identity.signatureHashes,
+            )
         }
         refresh(appContext)
     }
@@ -227,6 +253,7 @@ object PluginManager {
         val appContext = context.applicationContext
         val archive = JsPluginLoader.find(appContext, pluginId)?.archive ?: return
         PluginTrustStore.revokePackage(appContext, archive.packageName)
+        com.lifeboard.server.storage.PluginPackageRecords.revokeTrust(appContext, pluginId)
         JsPluginLoader.markUntrusted(appContext, pluginId)
         // 注册表里该插件的 Provider 仍在，但 isSchedulable 会返回 false，
         // PluginDataSource 也会因 trusted=false 返回空数据与「已撤销」状态
@@ -275,6 +302,7 @@ object PluginManager {
             JsPluginLoader.closeAll(appContext)
             JsPluginLoader.remove(appContext, js.archiveName)
             PluginTrustStore.revokePackage(appContext, js.archive.packageName)
+            com.lifeboard.server.storage.PluginPackageRecords.deletePlugin(appContext, pluginId)
             keys
         }
         if (clearData) {
@@ -308,6 +336,7 @@ object PluginManager {
                 // 删整个插件目录而不只是 data 子目录：目录里若将来还有别的东西
                 // （缓存、导出文件），「清除数据」都不该留下
                 File(File(appContext.filesDir, "plugins"), it).deleteRecursively()
+                File(File(appContext.filesDir, "plugin-data"), it).deleteRecursively()
             },
             datasetStore = DatabaseProviders.datasetStore(appContext),
             datasetGrantStore = DatabaseProviders.datasetGrantStore(appContext),
@@ -321,6 +350,7 @@ object PluginManager {
      */
     fun uninstallPending(context: Context, archiveName: String) {
         val appContext = context.applicationContext
+        com.lifeboard.server.storage.PluginPackageRecords.deletePendingArchive(appContext, archiveName)
         synchronized(lifecycleLock) {
             JsPluginLoader.closeAll(appContext)
             JsPluginLoader.remove(appContext, archiveName)
@@ -714,8 +744,13 @@ object PluginManager {
         }
 
         return when (val outcome = JsPluginInstallService.installFromUri(appContext, uri)) {
-            is com.lifeboard.shared.plugin.js.JsPluginInstallService.Outcome.Installed ->
+            is com.lifeboard.shared.plugin.js.JsPluginInstallService.Outcome.Installed -> {
+                com.lifeboard.server.storage.PluginPackageRecords.recordPendingFromArchive(
+                    appContext,
+                    outcome.archiveName,
+                )
                 InstallOutcome.Installed(outcome.archiveName, outcome.info)
+            }
             is com.lifeboard.shared.plugin.js.JsPluginInstallService.Outcome.Conflict ->
                 InstallOutcome.Conflict(
                     existingArchiveName = outcome.existingArchiveName,
@@ -730,8 +765,17 @@ object PluginManager {
     }
 
     /** 用户确认覆盖后落盘 */
-    suspend fun confirmOverwrite(context: Context, staged: File, archiveName: String): Boolean =
-        JsPluginInstallService.confirmOverwrite(context.applicationContext, staged, archiveName)
+    suspend fun confirmOverwrite(context: Context, staged: File, archiveName: String): Boolean {
+        val appContext = context.applicationContext
+        val ok = JsPluginInstallService.confirmOverwrite(appContext, staged, archiveName)
+        if (ok) {
+            com.lifeboard.server.storage.PluginPackageRecords.recordPendingFromArchive(
+                appContext,
+                archiveName,
+            )
+        }
+        return ok
+    }
 
     /** 放弃一次待确认的安装 */
     fun discardInstall(staged: File) {

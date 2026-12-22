@@ -88,6 +88,43 @@ pub async fn bridge_call(
         };
         return Ok(value);
     }
+    // Phase 4：本地恢复暂存后由前端触发重启；先关闭旧核心释放数据库/文件锁，
+    // 再重新装配（open 会先应用 restore-pending 再打开数据库）。
+    if method == "app.restart" {
+        let core_app = app.clone();
+        let opened = tauri::async_runtime::spawn_blocking(move || {
+            let mut last_error = String::new();
+            for _ in 0..30 {
+                core_app.state::<HostState>().clear();
+                match core_host::open(&core_app) {
+                    Ok(opened) => return Ok(opened),
+                    Err(error) if error.contains("单写者") || error.contains("打开数据库") => {
+                        last_error = error;
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            Err(last_error)
+        })
+        .await
+        .map_err(|error| format!("核心调度失败：{error}"))?;
+        return match opened {
+            Ok(opened) => {
+                app.state::<HostState>().replace(opened);
+                crate::emit_core_ready(&app);
+                Ok(lifeboard_core::bridge::envelope_ok(
+                    json!({ "restarting": false }),
+                ))
+            }
+            Err(error) => {
+                app.state::<HostState>().fail(&error);
+                Ok(lifeboard_core::bridge::envelope_err(
+                    &lifeboard_core::bridge::BridgeError::new("APP_RESTART_FAILED", error),
+                ))
+            }
+        };
+    }
     let result = tauri::async_runtime::spawn_blocking(move || {
         // 窗口先于核心创建：首批调用等装配结束（失败立即带原因返回），不直接报错
         let host = app
@@ -310,9 +347,19 @@ pub fn dispatch_surface_container(
                 text("sessionId").as_deref().unwrap_or_default(),
             )
         }
-        // 同一时刻只有一个沉浸窗口，实例 id 暂不参与隔离
-        "surface.container.minimize" => Ok(surface_impl::minimize(app)),
-        "surface.container.close" => Ok(surface_impl::close(app)),
+        // 多会话：minimize/close 按 surfaceId 定向，缺省作用于当前前台会话
+        "surface.container.minimize" => {
+            let surface_id = text("surfaceId");
+            Ok(surface_impl::minimize(app, surface_id.as_deref()))
+        }
+        "surface.container.close" => {
+            let surface_id = text("surfaceId");
+            Ok(surface_impl::close(app, surface_id.as_deref()))
+        }
+        "surface.container.show" => {
+            let surface_id = text("surfaceId").ok_or("缺少 surfaceId")?;
+            Ok(surface_impl::show(app, &surface_id))
+        }
         other => Err(format!("未知方法：{other}")),
     }
 }

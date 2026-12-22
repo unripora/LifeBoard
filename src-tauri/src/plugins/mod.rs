@@ -148,6 +148,8 @@ pub struct PluginRegistry {
     trust: PluginTrustStore,
     state: Mutex<RegistryState>,
     workers: Mutex<HashMap<String, Arc<RuntimeWorker>>>,
+    /// 任务专用运行时：按 `{scopeKey}#task#{taskId}` 隔离，任务结束即销毁。
+    task_workers: Mutex<HashMap<String, Arc<RuntimeWorker>>>,
     staged: Mutex<Option<StagedConflict>>,
     sessions: Arc<session::SessionHub>,
     /// 按插件隔离的 Cookie 会话：网页入口与本地代理共用同一份。
@@ -186,6 +188,7 @@ impl PluginRegistry {
             trust,
             state: Mutex::new(RegistryState::default()),
             workers: Mutex::new(HashMap::new()),
+            task_workers: Mutex::new(HashMap::new()),
             staged: Mutex::new(None),
             sessions: session::SessionHub::new(weak.clone()),
             cookies: Arc::new(PluginCookieJars::new()),
@@ -289,6 +292,55 @@ impl PluginRegistry {
             .find(|item| item.plugin_id == plugin_id && item.trusted)
     }
 
+    /// 创建一个新的插件运行时（不写入缓存，由调用方决定生命周期）。
+    fn spawn_worker(
+        &self,
+        scope: &PluginScope,
+        entry: &LoadedPlugin,
+    ) -> Result<Arc<RuntimeWorker>, String> {
+        let plugin_id = scope.plugin_id.as_str();
+        let collect_date = Arc::new(Mutex::new(String::new()));
+        // HTTP 与 WS 共用同一份钉扎 CA：`trustCa` 装一次，两边都生效。
+        let pinned_ca = Arc::new(Mutex::new(None));
+        let ws_hub = ws::WsHub::new(plugin_id, pinned_ca.clone());
+        // 列表里的 `entry.package` 只是 DB 元数据缓存（modules 为空）；
+        // 真正执行前从磁盘读完整包并复核三哈希，DB 缓存不能作为执行授权。
+        let package = self.load_verified_package(entry)?;
+        let app_handle = self.app.clone().ok_or("缺少桌面应用句柄")?;
+        let http_host = std::sync::Arc::new(http::ReqwestHost::new(
+            package.clone(),
+            pinned_ca,
+            ws_hub.clone(),
+            proxy::ProxyPolicy::new(self.settings.clone()),
+        ));
+        let surface: std::sync::Arc<dyn lifeboard_core::plugins::ctx::SurfaceChannel> =
+            std::sync::Arc::new(surface_channel::DesktopSurfaceChannel::new(
+                app_handle.clone(),
+            ));
+        let backend = Box::new(context::HostContext::new(
+            self.db.clone(),
+            self.secret.clone(),
+            scope.clone(),
+            collect_date.clone(),
+            ws_hub.clone(),
+            self.sessions.clone(),
+            self.invoker_arc(),
+            self.this.clone(),
+            surface,
+            http_host.clone(),
+        ));
+        let async_host = Box::new((*http_host).clone());
+        let policy = PluginRuntimePolicy::declared(package.manifest.lifecycle);
+        RuntimeWorker::start(
+            package.clone(),
+            backend,
+            Some(async_host),
+            policy,
+            collect_date,
+            Some(ws_hub),
+        )
+    }
+
     /// 取（必要时创建）某个插件实例的运行时。
     ///
     /// 运行槽位按 [`PluginScope`] 分区：同一插件包的两个账号实例各有一条
@@ -323,50 +375,100 @@ impl PluginRegistry {
             }
         }
 
-        let collect_date = Arc::new(Mutex::new(String::new()));
-        // HTTP 与 WS 共用同一份钉扎 CA：`trustCa` 装一次，两边都生效。
-        let pinned_ca = Arc::new(Mutex::new(None));
-        let ws_hub = ws::WsHub::new(plugin_id, pinned_ca.clone());
-        let app_handle = self.app.clone().ok_or("缺少桌面应用句柄")?;
-        let http_host = std::sync::Arc::new(http::ReqwestHost::new(
-            entry.package.clone(),
-            pinned_ca,
-            ws_hub.clone(),
-            proxy::ProxyPolicy::new(self.settings.clone()),
-        ));
-        let surface: std::sync::Arc<dyn lifeboard_core::plugins::ctx::SurfaceChannel> =
-            std::sync::Arc::new(surface_channel::DesktopSurfaceChannel::new(
-                app_handle.clone(),
-            ));
-        let backend = Box::new(context::HostContext::new(
-            self.db.clone(),
-            self.secret.clone(),
-            scope.clone(),
-            collect_date.clone(),
-            ws_hub.clone(),
-            self.sessions.clone(),
-            self.invoker_arc(),
-            self.this.clone(),
-            surface,
-            http_host.clone(),
-        ));
-        let async_host = Box::new((*http_host).clone());
-        let policy = PluginRuntimePolicy::declared(entry.package.manifest.lifecycle);
-        let worker = RuntimeWorker::start(
-            entry.package.clone(),
-            backend,
-            Some(async_host),
-            policy,
-            collect_date,
-            Some(ws_hub),
-        )?;
+        let worker = self.spawn_worker(scope, &entry)?;
 
         let mut guard = self.workers.lock().unwrap_or_else(|error| error.into_inner());
         if let Some(existing) = guard.get(&worker_key).cloned() {
             return Ok(existing);
         }
+        // Phase 3：多插件下的 Worker 上限与空闲回收，避免长期占用线程/内存
+        const MAX_DESKTOP_WORKERS: usize = 24;
+        let mut to_shutdown: Vec<Arc<RuntimeWorker>> = Vec::new();
+        if guard.len() >= MAX_DESKTOP_WORKERS {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_millis() as u64)
+                .unwrap_or(0);
+            let idle_keys: Vec<String> = guard
+                .iter()
+                .filter(|(key, item)| **key != worker_key && item.is_idle(now_ms))
+                .map(|(key, _)| key.clone())
+                .collect();
+            for key in idle_keys {
+                if let Some(item) = guard.remove(&key) {
+                    to_shutdown.push(item);
+                }
+            }
+            while guard.len() >= MAX_DESKTOP_WORKERS {
+                let Some(oldest_key) = guard
+                    .iter()
+                    .filter(|(key, _)| **key != worker_key)
+                    .min_by_key(|(_, item)| item.last_used_ms())
+                    .map(|(key, _)| key.clone())
+                else {
+                    break;
+                };
+                if let Some(item) = guard.remove(&oldest_key) {
+                    to_shutdown.push(item);
+                }
+            }
+        }
         guard.insert(worker_key, worker.clone());
+        drop(guard);
+        for item in to_shutdown {
+            item.shutdown();
+        }
         Ok(worker)
+    }
+
+    /// 任务专用运行时（按任务隔离，不再与详情/列表共用交互线程）。
+    pub fn task_worker_for(
+        &self,
+        scope: &PluginScope,
+        task_id: i64,
+    ) -> Result<Arc<RuntimeWorker>, String> {
+        let key = format!("{}#task#{task_id}", scope.key());
+        if let Some(existing) = self
+            .task_workers
+            .lock()
+            .ok()
+            .and_then(|guard| guard.get(&key).cloned())
+        {
+            return Ok(existing);
+        }
+        let plugin_id = scope.plugin_id.as_str();
+        let entry = self
+            .find(plugin_id)
+            .ok_or_else(|| format!("插件 {plugin_id} 未加载"))?;
+        if !entry.trusted {
+            return Err(format!("插件 {plugin_id} 已停止使用"));
+        }
+        let worker = self.spawn_worker(scope, &entry)?;
+        let mut guard = self
+            .task_workers
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(existing) = guard.get(&key).cloned() {
+            drop(guard);
+            // 并发创建时保留先入表的那份，新的一份自行关闭
+            worker.shutdown();
+            return Ok(existing);
+        }
+        guard.insert(key, worker.clone());
+        Ok(worker)
+    }
+
+    /// 释放任务专用运行时：任务完成/失败/取消后调用，线程随之退出。
+    pub fn release_task_worker(&self, scope: &PluginScope, task_id: i64) {
+        let key = format!("{}#task#{task_id}", scope.key());
+        let worker = self
+            .task_workers
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.remove(&key));
+        if let Some(worker) = worker {
+            worker.shutdown();
+        }
     }
 
     /// 停掉某个插件实例的运行时。
@@ -378,17 +480,33 @@ impl PluginRegistry {
             .lock()
             .ok()
             .and_then(|mut guard| guard.remove(&scope.key()));
+        let task_prefix = format!("{}#task#", scope.key());
+        let task_workers: Vec<Arc<RuntimeWorker>> = self
+            .task_workers
+            .lock()
+            .map(|mut guard| {
+                let keys: Vec<String> = guard
+                    .keys()
+                    .filter(|key| key.starts_with(&task_prefix))
+                    .cloned()
+                    .collect();
+                keys.into_iter().filter_map(|key| guard.remove(&key)).collect()
+            })
+            .unwrap_or_default();
         lifeboard_core::services::plugin_page::invalidate_plugin(&scope.plugin_id);
         if let Some(worker) = worker {
             worker.shutdown();
         }
+        for worker in task_workers {
+            worker.shutdown();
+        }
     }
 
-    /// 停掉该插件的全部实例运行时（撤销信任、卸载、清数据时用）。
+    /// 停止某插件的全部实例运行时（撤销信任、卸载、清数据时用）。
     pub fn drop_worker(&self, plugin_id: &str) {
         lifeboard_core::services::plugin_task::cancel_plugin(plugin_id);
         lifeboard_core::services::plugin_page::invalidate_plugin(plugin_id);
-        let workers: Vec<Arc<RuntimeWorker>> = self
+        let mut workers: Vec<Arc<RuntimeWorker>> = self
             .workers
             .lock()
             .map(|mut guard| {
@@ -400,17 +518,28 @@ impl PluginRegistry {
                 keys.into_iter().filter_map(|key| guard.remove(&key)).collect()
             })
             .unwrap_or_default();
+        if let Ok(mut guard) = self.task_workers.lock() {
+            let keys: Vec<String> = guard
+                .keys()
+                .filter(|key| key.split('#').next() == Some(plugin_id))
+                .cloned()
+                .collect();
+            workers.extend(keys.into_iter().filter_map(|key| guard.remove(&key)));
+        }
         for worker in workers {
             worker.shutdown();
         }
     }
 
     pub fn shutdown_all(&self) {
-        let workers: Vec<(String, Arc<RuntimeWorker>)> = self
+        let mut workers: Vec<(String, Arc<RuntimeWorker>)> = self
             .workers
             .lock()
             .map(|mut guard| guard.drain().collect())
             .unwrap_or_default();
+        if let Ok(mut guard) = self.task_workers.lock() {
+            workers.extend(guard.drain());
+        }
         for (_, worker) in workers {
             worker.shutdown();
         }

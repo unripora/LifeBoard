@@ -473,7 +473,7 @@ export function PanelGrid({
                 ref={gridRef}
                 options={options}
                 components={PANEL_GRID_COMPONENTS}
-                className={`lb-gs${editing ? ' lb-gs-editing' : ''}`}
+                className="lb-gs"
                 onResizeStop={finishResize}
               >
                 <GridEditMode editing={editing && !headerEditing} />

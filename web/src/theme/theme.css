@@ -3932,8 +3932,10 @@ body {
   margin: 0;
 }
 
-/* 卡片内容铺满格子；滚动只发生在卡片内部，避免双层滚动条 */
-.lb-gs .grid-stack-item-content {
+/* 卡片内容铺满格子；滚动只发生在卡片内部，避免双层滚动条。
+   必须压过 GridStack 自带的 `.grid-stack > .grid-stack-item > .grid-stack-item-content`
+   （其 overflow-x:hidden / overflow-y:auto 特异度更高），否则叠放后层向下露出的底边和阴影会被裁掉。 */
+.lb-gs.grid-stack > .grid-stack-item > .grid-stack-item-content {
   overflow: visible;
 }
 
@@ -3954,6 +3956,12 @@ body {
   opacity: 0.15;
   border-radius: var(--radius-card);
   margin: 0;
+}
+
+/* GridStack 预览动画：让占位块和其他被挤位卡片一样做 0.3s 过渡位移，
+   覆盖库默认占位块 transition:0s 的瞬移效果。 */
+.lb-gs.grid-stack-animate .grid-stack-item.grid-stack-placeholder {
+  transition: left 0.3s, right 0.3s, top 0.3s, height 0.3s, width 0.3s;
 }
 
 /* 编辑态选中的卡片 */
@@ -5222,41 +5230,8 @@ body {
 .lb-panel-body[data-locked-by='header'] { pointer-events: none; }
 .lb-panel-toolbar[data-locked-by='header'] .lb-btn:disabled { opacity: .55; cursor: default; }
 
-/* 标准实时拖动：GridStack 负责跟手和让位；指针命中同尺寸中心时，在目标拖动前所占的位置
-   显示一层明确的叠放卡堆，提示松手后的数量。它不参与排版、不接收指针、不写数据。 */
-.lb-gs.lb-gs-stack-preview::after {
-  content: attr(data-lb-stack-label);
-  position: absolute;
-  /* 高于 GridStack 跟手浮卡(10000)，命中叠放区时让预览盖在浮卡上，明确显示松手后的卡堆。 */
-  z-index: 10050;
-  left: var(--lb-stack-left);
-  top: var(--lb-stack-top);
-  width: var(--lb-stack-width);
-  height: var(--lb-stack-height);
-  box-sizing: border-box;
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  padding: 0 14px 15px;
-  text-align: center;
-  white-space: normal;
-  color: var(--on-primary, #fff);
-  background: linear-gradient(135deg, var(--primary), color-mix(in srgb, var(--primary) 72%, var(--surface)));
-  border: 2px solid var(--primary);
-  border-radius: var(--radius-card);
-  box-shadow:
-    8px 8px 0 -2px var(--surface),
-    8px 8px 0 0 var(--primary),
-    16px 16px 0 -4px var(--surface),
-    16px 16px 0 -2px color-mix(in srgb, var(--primary) 55%, var(--surface)),
-    0 14px 26px rgba(20, 24, 44, .28);
-  font-size: clamp(14px, 1.4vw, 18px);
-  font-weight: 700;
-  line-height: 1.35;
-  letter-spacing: .02em;
-  pointer-events: none;
-}
-.lb-gs-editing .grid-stack-item.lb-gs-stack-preview-target { opacity: .14; }
+/* 叠放 / 叠组插入预览统一为位置高亮：只描边目标卡，不再叠加文字色块层。 */
+.lb-gs-editing .grid-stack-item.lb-gs-stack-preview-target { opacity: .55; }
 
 
 /* 编辑态也能看到已叠卡组（与完成后同一套层叠外观）+ 长按管理提示 */

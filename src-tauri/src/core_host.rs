@@ -2,9 +2,11 @@
 //!
 //! 桌面只有这一条核心路径：不启动任何子进程，`bridge_call` 直接调 [`Dispatcher`]；
 //! 插件宿主、代理、DPAPI、文件选择等宿主能力由 `platform` / `plugins` 注入。
-//! 设置沿用 Kotlin 的 `java.util.prefs`，切换后既有偏好与插件信任不丢失。
+//! Phase 2 设置存储已切到 SQLite `app_setting`；启动时先把旧 `java.util.prefs`
+//! 一次性迁移到 DB，再以 `DbSettingsStore` 装配核心。
 
 use crate::platform::dialog::BlockingFilePicker;
+use crate::platform::migration::migrate_legacy_storage;
 use crate::platform::prefs::PrefsSettingsStore;
 use crate::platform::secret::DpapiCodec;
 use crate::plugins::invoker::DesktopInvoker;
@@ -15,6 +17,7 @@ use crate::plugins::PluginRegistry;
 use crate::proxy_host::build_proxy;
 use lifeboard_core::bridge::methods::register_all;
 use lifeboard_core::bridge::Dispatcher;
+use lifeboard_core::db::settings::DbSettingsStore;
 use lifeboard_core::db::Db;
 use lifeboard_core::platform::plugin::{FilePicker, PluginDetailStore, PluginInvoker};
 use lifeboard_core::platform::{
@@ -192,8 +195,83 @@ pub(crate) fn lifeboard_dir() -> PathBuf {
 /// 失败原因直接透传：单写者冲突、迁移失败、目录不可写都要让壳层看见，
 /// 不能静默回退到「空核心」。
 pub fn open(app: &tauri::AppHandle) -> Result<Arc<CoreHost>, String> {
-    let settings: Arc<dyn SettingsStore> = Arc::new(PrefsSettingsStore::open()?);
-    let host = Arc::new(open_impl(db_path(), settings.clone(), true, Some(app))?);
+    let old_prefs = Arc::new(PrefsSettingsStore::open()?);
+    let data_dir = lifeboard_dir();
+    // Phase 4：上一次本地恢复若已暂存，此时所有 DB 连接均已关闭，先替换数据库再打开；
+    // 替换失败直接返回错误（当前库保持原样/已尝试回滚），不带着半恢复状态启动。
+    if let Some(applied) = lifeboard_core::services::backup::apply_pending_restore(&data_dir)? {
+        crate::log_line(&format!(
+            "restore: 已应用本地备份 schema={} blobs={} previousBackup={}",
+            applied.schema, applied.blob_count, applied.previous_backup
+        ));
+    }
+    let db = Arc::new(Db::open(db_path())?);
+    // Phase 2 第一步：先同步完成旧设置/信任/插件包迁移，再以 DB 设置装配核心；
+    // 迁移失败直接拒绝启动，避免半迁移状态。
+    let report = migrate_legacy_storage(&db, &old_prefs)?;
+    if !report.already_done {
+        crate::log_line(&format!(
+            "storage_migration: settings={} packages={} trusted={} skipped={}",
+            report.settings,
+            report.packages,
+            report.trusted_packages,
+            report.skipped_packages
+        ));
+    }
+    if let Ok(maintenance) = crate::platform::storage_maintenance::reconcile_and_gc(&db) {
+        if maintenance.broken > 0
+            || maintenance.pending_cleared > 0
+            || maintenance.versions_pruned > 0
+            || maintenance.blobs_removed > 0
+        {
+            crate::log_line(&format!(
+                "storage_maintenance: broken={} pendingCleared={} pruned={} blobsRemoved={}",
+                maintenance.broken,
+                maintenance.pending_cleared,
+                maintenance.versions_pruned,
+                maintenance.blobs_removed
+            ));
+        }
+    }
+    let settings: Arc<dyn SettingsStore> = Arc::new(DbSettingsStore::new(db.clone()));
+    // Phase 4：每日自动备份（当天已有则跳过）；失败只记日志，不阻断启动
+    let device_id = settings.get("sync.device_id");
+    match lifeboard_core::services::backup::maybe_create_daily_backup(
+        db.as_ref(),
+        &data_dir,
+        &device_id,
+        Some(settings.as_ref()),
+    ) {
+        Ok(Some(report)) => crate::log_line(&format!(
+            "backup: 自动备份 {}（{} 字节，schema {}）",
+            report.file_name, report.size, report.schema
+        )),
+        Ok(None) => {}
+        Err(error) => crate::log_line(&format!("backup: 自动备份失败 {error}")),
+    }
+    // Phase 4 / T4.3：迁移后空闲页占比高时执行一次 VACUUM（写入标记避免每次启动触发），
+    // 并把 auto_vacuum 切到 INCREMENTAL 供后续增量回收。
+    if settings.get("storage.vacuum.v26") != "done" {
+        if let Ok(health) = lifeboard_core::services::backup::check_health(db.as_ref()) {
+            if health.freelist_ratio >= 0.25 || health.freelist_count > 1000 {
+                match lifeboard_core::services::backup::vacuum_db(db.as_ref()) {
+                    Ok(report) => crate::log_line(&format!(
+                        "storage_vacuum: before={} after={} freelist {} -> {} autoVacuum={}",
+                        report.before_bytes,
+                        report.after_bytes,
+                        report.before_freelist,
+                        report.after_freelist,
+                        report.auto_vacuum
+                    )),
+                    Err(error) => crate::log_line(&format!("storage_vacuum: 失败 {error}")),
+                }
+            }
+            settings.put("storage.vacuum.v26", "done");
+        }
+    }
+    // 增量回收少量空闲页（启用 incremental 后才有实际效果）
+    let _ = lifeboard_core::services::backup::incremental_vacuum(db.as_ref(), 128);
+    let host = Arc::new(open_with_db(db, settings.clone(), true, Some(app))?);
     spawn_auto_refresh(Arc::downgrade(&host), settings);
     Ok(host)
 }
@@ -259,6 +337,15 @@ fn open_impl(
     app: Option<&tauri::AppHandle>,
 ) -> Result<CoreHost, String> {
     let db = Arc::new(Db::open(db_path)?);
+    open_with_db(db, settings, assemble, app)
+}
+
+fn open_with_db(
+    db: Arc<Db>,
+    settings: Arc<dyn SettingsStore>,
+    assemble: bool,
+    app: Option<&tauri::AppHandle>,
+) -> Result<CoreHost, String> {
     let collection = Arc::new(JsonCollectionBackend::new(settings.clone()));
 
     let mut services = AppServices::new(db.clone())

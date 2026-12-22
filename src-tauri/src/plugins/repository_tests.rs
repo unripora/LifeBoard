@@ -55,6 +55,8 @@ impl SecretCodec for PlainCodec {
 /// 临时 HOME 下装配插件仓库（数据库 + 内存设置 + 明文编解码）。
 fn test_registry(root: &Path) -> (Arc<PluginRegistry>, PluginRepository) {
     let db = Arc::new(lifeboard_core::db::Db::open(root.join("lifeboard.db")).unwrap());
+    // Phase 3 起盘点走 DB 优先：先把旧 js-plugins 包一次性迁移进 v26 表（与生产启动一致）
+    let _ = crate::platform::migration::migrate_legacy_storage_from_snapshot(&db, BTreeMap::new());
     let settings: Arc<dyn SettingsStore> = Arc::new(MemorySettings::default());
     let registry = PluginRegistry::with_app(db, settings, Arc::new(PlainCodec), None);
     let repo = PluginRepository::new(registry.clone());

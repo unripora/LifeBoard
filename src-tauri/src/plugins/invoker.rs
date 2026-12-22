@@ -272,10 +272,17 @@ impl PluginInvoker for DesktopInvoker {
         true
     }
 
+    /// 任务结束即销毁任务专用运行时，避免线程/内存残留。
+    fn task_finished(&self, scope: &PluginScope, task_id: i64) {
+        self.registry.release_task_worker(scope, task_id);
+        self.invalidate_health(scope);
+    }
+
     /// 调用插件导出的 `taskStep(request)`。
     ///
-    /// 走同一条插件线程（`RuntimeWorker.call`），因此批次之间用户调用可以插队；
-    /// 单批超时由插件的 `budgetMs` 自律，宿主不做跨线程中断（见 M0.9 结论）。
+    /// 使用任务专用运行时（与详情/健康度等交互运行时隔离）：
+    /// 任务里的长同步/网络调用不再占用交互线程；任务结束或取消后由
+    /// [`Self::task_finished`] 回收。
     fn task_step(
         &self,
         scope: &PluginScope,
@@ -289,7 +296,18 @@ impl PluginInvoker for DesktopInvoker {
             "total": request.total,
             "budgetMs": request.budget_ms,
         }]);
-        let value = self.call(scope, "taskStep", args)?;
+        let worker = self.registry.task_worker_for(scope, request.task_id)?;
+        let started = Instant::now();
+        let output = worker.call("taskStep", &args.to_string())?;
+        if started.elapsed().as_millis() >= 200 {
+            crate::log_line(&format!(
+                "plugin-call: {}.taskStep {} ms",
+                scope.key(),
+                started.elapsed().as_millis()
+            ));
+        }
+        let value: Value = serde_json::from_str(&output)
+            .map_err(|_| "taskStep 返回的不是合法 JSON".to_string())?;
         let object = value
             .as_object()
             .ok_or_else(|| "taskStep 返回的不是对象".to_string())?;

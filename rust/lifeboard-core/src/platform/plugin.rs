@@ -295,6 +295,14 @@ pub struct PluginWidgetEntry {
 pub trait PluginHost: Send + Sync {
     fn engine_available(&self) -> bool;
     fn refresh(&self) -> Vec<PluginSummary>;
+    /// 单插件查询（详情页用）：避免为了找一条记录做全量盘点。
+    ///
+    /// 默认实现退回 `refresh()`，宿主有能力时应覆盖为按 `pluginId` 的单条读取。
+    fn find(&self, plugin_id: &str) -> Option<PluginSummary> {
+        self.refresh()
+            .into_iter()
+            .find(|item| item.plugin_id == plugin_id)
+    }
     fn pending(&self) -> Vec<PendingPlugin>;
     fn broken(&self) -> Vec<PendingPlugin>;
     /// `path` 由文件选择器给出；安装不等于信任。
@@ -430,6 +438,12 @@ pub trait PluginInvoker: Send + Sync {
     ) -> Result<PluginTaskStepResult, String> {
         Err("当前端不支持插件后台任务".to_string())
     }
+
+    /// 任务开始：平台可在此为任务准备独立于交互的运行时。
+    fn task_started(&self, _scope: &PluginScope, _task_id: i64) {}
+
+    /// 任务结束（完成/失败/取消）：平台应释放任务专用运行时。
+    fn task_finished(&self, _scope: &PluginScope, _task_id: i64) {}
 
     /// 是否支持 [`Self::task_step`]（`ctx.task.run` 启动前检查）。
     fn supports_task_step(&self) -> bool {

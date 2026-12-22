@@ -203,6 +203,7 @@ impl SyncContext {
                         &root,
                         &device,
                         &plugins_root,
+                        Some(self.db.as_ref()),
                     ) {
                         Ok(pkg) => {
                             stats["packagesUploaded"] = json!(pkg.uploaded);
@@ -288,40 +289,49 @@ impl SyncContext {
         }
     }
 
-    /// 本地备份：导出快照，弹系统保存对话框写文件。
+    /// 本地备份：统一 `.lbbackup.zip`（SQLite 在线备份 + manifest + 引用包），弹保存对话框。
     fn backup_local(&self) -> Value {
         let device = config::device_id(self.settings.as_ref());
-        let bytes = match export_local(
+        let data_root = self
+            .db
+            .path()
+            .parent()
+            .map(|path| path.to_path_buf())
+            .unwrap_or_else(|| PathBuf::from("."));
+        let report = match lifeboard_core::services::backup::create_backup(
             self.db.as_ref(),
+            &data_root,
             &device,
             Some(self.settings.as_ref()),
+            "manual",
+            None,
         ) {
-            Ok(bytes) => bytes,
-            Err(error) => return err(error.code(), &error.to_string()),
+            Ok(report) => report,
+            Err(message) => return err("BACKUP_FAILED", &message),
         };
-        let file_name = format!("lifeboard-backup-{}.json.gz", config::now_millis());
         let Some(path) = rfd::FileDialog::new()
-            .add_filter("LifeBoard 备份", &["gz"])
-            .set_file_name(&file_name)
+            .add_filter("LifeBoard 备份（.lbbackup.zip）", &["zip"])
+            .set_file_name(&report.file_name)
             .set_title("备份到本地")
             .save_file()
         else {
             return ok(json!({ "cancelled": true }));
         };
-        match std::fs::write(&path, &bytes) {
-            Ok(_) => ok(json!({
+        match std::fs::copy(&report.path, &path) {
+            Ok(size) => ok(json!({
                 "path": path.to_string_lossy(),
-                "size": bytes.len(),
+                "size": size,
                 "cancelled": false,
+                "format": "lbbackup.zip",
             })),
             Err(error) => err("SYNC_IO_ERROR", &format!("写入备份文件失败：{error}")),
         }
     }
 
-    /// 本地恢复：选择备份文件，先把当前状态存一份安全备份，再整体恢复。
+    /// 本地恢复：`.lbbackup.zip` 校验暂存并在重启时替换；旧 `.json.gz` 快照保持兼容。
     fn restore_local(&self) -> Value {
         let Some(path) = rfd::FileDialog::new()
-            .add_filter("LifeBoard 备份", &["gz"])
+            .add_filter("LifeBoard 备份", &["zip", "gz"])
             .set_title("选择 LifeBoard 备份文件")
             .pick_file()
         else {
@@ -331,9 +341,36 @@ impl SyncContext {
             Ok(bytes) => bytes,
             Err(error) => return err("SYNC_IO_ERROR", &format!("读取备份文件失败：{error}")),
         };
-
-        // 恢复前把当前状态写到本地安全备份，误操作后可再恢复回来
         let device = config::device_id(self.settings.as_ref());
+        let data_root = self
+            .db
+            .path()
+            .parent()
+            .map(|path| path.to_path_buf())
+            .unwrap_or_else(|| PathBuf::from("."));
+
+        if bytes.starts_with(b"PK\x03\x04") {
+            return match lifeboard_core::services::backup::stage_restore(
+                self.db.as_ref(),
+                &data_root,
+                &device,
+                Some(self.settings.as_ref()),
+                &bytes,
+            ) {
+                Ok(report) => ok(json!({
+                    "cancelled": false,
+                    "staged": report.staged,
+                    "restartRequired": report.restart_required,
+                    "backupName": report.backup_name,
+                    "schema": report.schema,
+                    "blobsRestored": report.blobs_restored,
+                    "containsSecrets": report.contains_secrets,
+                })),
+                Err(message) => err("BACKUP_RESTORE_FAILED", &message),
+            };
+        }
+
+        // 旧 .json.gz 快照：先把当前状态写到本地安全备份，再整体导入
         let current = match export_local(self.db.as_ref(), &device, Some(self.settings.as_ref())) {
             Ok(current) => current,
             Err(error) => return err(error.code(), &format!("无法创建恢复前备份：{error}")),

@@ -1,6 +1,7 @@
 package com.lifeboard.shared.plugin.js
 
 import com.lifeboard.plugin.api.PluginContext
+import com.lifeboard.shared.log.AppLogger
 import com.lifeboard.shared.plugin.json.PluginJson
 import com.lifeboard.shared.plugin.json.PluginJsonObject
 import java.util.concurrent.ConcurrentHashMap
@@ -66,6 +67,10 @@ data class PluginTaskSnapshot(
 class PluginTaskRuntime(
     private val bridge: PluginTaskBridge,
     private val pluginId: String = "",
+    /** 任务开始前准备任务专用运行时；抛异常会让本次任务失败。 */
+    private val onTaskStart: () -> Unit = {},
+    /** 任务结束（完成/失败/取消）时回收任务专用运行时，必须幂等。 */
+    private val onTaskEnd: () -> Unit = {},
     private val invokeStep: suspend (PluginContext, String) -> String?,
 ) {
     private val gate = Any()
@@ -106,6 +111,7 @@ class PluginTaskRuntime(
         var cursor = options.cursor
         var done = 0L
         try {
+            onTaskStart()
             repeat(MAX_STEPS) {
                 if (bridge.cancelled(id)) {
                     finish(id, done, options, "已取消（$done）", null, cancelled = true)
@@ -151,6 +157,9 @@ class PluginTaskRuntime(
         } catch (t: Throwable) {
             fail(id, done, options, t.message ?: "任务执行失败")
         } finally {
+            runCatching { onTaskEnd() }.onFailure {
+                AppLogger.warn("回收插件任务运行时失败：${it.message.orEmpty()}")
+            }
             current.compareAndSet(id, 0L)
         }
     }

@@ -9,6 +9,7 @@ import com.lifeboard.app.rust.RustCoreRuntime
 import com.lifeboard.server.collect.DailyAggregateWorker
 import com.lifeboard.server.log.AndroidAppLogger
 import com.lifeboard.server.platform.AndroidPlatformDependencies
+import com.lifeboard.server.platform.AndroidSettingsStore
 import com.lifeboard.shared.log.AppLogger
 import com.lifeboard.server.mihealth.MiHealthMigration
 import com.lifeboard.server.plugin.PluginManager
@@ -44,8 +45,41 @@ class LifeBoardApp : Application() {
         AndroidAppLogger.init(this)
         AppLogger.info("应用启动，版本 ${versionText()}")
 
+        // Phase 4：本地恢复若已暂存，必须在任何数据库连接打开前替换数据库
+        com.lifeboard.server.storage.BackupRestore.applyPending(this)
+
         // 全局 JS 定时器只能在整个应用退到后台时暂停（见 AppForegroundGate）
         registerActivityLifecycleCallbacks(AppForegroundGate)
+
+        // Phase 2：在创建任何平台依赖之前同步完成旧设置/插件包迁移，再把默认
+        // SettingsStore 切到 SQLite；迁移失败则保持旧 SharedPreferences，不进入半迁移状态。
+        runCatching {
+            val report = com.lifeboard.server.storage.LegacyStorageMigrator
+                .migrate(this@LifeBoardApp)
+            AndroidSettingsStore.databaseBacked = true
+            if (!report.alreadyDone) {
+                AppLogger.info(
+                    "旧存储迁移完成：settings=${report.settings} packages=${report.packages} " +
+                        "trusted=${report.trustedPackages} skipped=${report.skippedPackages}",
+                )
+            }
+            runCatching {
+                val maintenance = com.lifeboard.shared.repository.sqldelight.SqldelightPluginPackageStore(
+                    com.lifeboard.server.db.DatabaseProviders.database(this@LifeBoardApp),
+                ).reconcileAndGc(filesDir)
+                if (maintenance.broken > 0 || maintenance.pendingCleared > 0 ||
+                    maintenance.versionsPruned > 0 || maintenance.blobsRemoved > 0
+                ) {
+                    AppLogger.info(
+                        "插件包对账：broken=${maintenance.broken} pendingCleared=${maintenance.pendingCleared} " +
+                            "pruned=${maintenance.versionsPruned} blobsRemoved=${maintenance.blobsRemoved}",
+                    )
+                }
+            }.onFailure { AppLogger.error("插件包启动对账失败", it) }
+        }.onFailure {
+            AndroidSettingsStore.databaseBacked = false
+            AppLogger.error("旧存储迁移失败，继续使用旧设置存储", it)
+        }
 
         // Rust 核心（Phase 8.6）：由进程级入口拉起，唯一业务实现。
         // WorkManager 会在没有 Activity 的情况下单独拉起进程，若只在 Activity 启动核心，
@@ -55,11 +89,24 @@ class LifeBoardApp : Application() {
         // 原因留在日志里，用户修好环境再启动。保留第二套 Kotlin 业务实现只会
         // 让同一功能有两种行为，长期维护成本远高于一次明确的启动失败。
         appScope.launch {
+            val deps = AndroidPlatformDependencies.forProcess(this@LifeBoardApp)
             runCatching {
-                RustCoreRuntime.ensureStarted(
-                    this@LifeBoardApp,
-                    AndroidPlatformDependencies.forProcess(this@LifeBoardApp),
-                )
+                RustCoreRuntime.ensureStarted(this@LifeBoardApp, deps)
+            }.onSuccess { started ->
+                if (started) {
+                    // Phase 4：每日自动备份（当天已有则跳过）
+                    runCatching {
+                        val settings = AndroidSettingsStore(this@LifeBoardApp)
+                        val params = org.json.JSONObject()
+                            .put("dataRoot", filesDir.absolutePath)
+                            .put(
+                                "deviceId",
+                                com.lifeboard.app.sync.AndroidSyncConfig.deviceId(settings),
+                            )
+                            .toString()
+                        RustCoreRuntime.call("backup.daily", params)
+                    }.onFailure { AppLogger.warn("每日自动备份触发失败：${it.message.orEmpty()}") }
+                }
             }.onFailure { AppLogger.error("启动 Rust 核心失败", it) }
         }
 

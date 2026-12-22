@@ -4,6 +4,7 @@
 //! 各端在装配时注入实现，后续替换（例如 Windows DPAPI → macOS Keychain）不影响业务代码。
 
 pub mod plugin;
+pub mod settings_keys;
 
 use std::path::Path;
 

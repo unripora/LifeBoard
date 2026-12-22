@@ -232,7 +232,7 @@ export function SyncPanel({ onBack }: { onBack: () => void }) {
       if (result.cancelled) {
         setMessage('已取消本地备份')
       } else {
-        setMessage(`已保存本地备份：${result.path ?? ''}`)
+        setMessage(`已保存本地备份：${result.path ?? result.name ?? ''}`)
       }
     } catch (error) {
       setMessage(errorText(error))
@@ -250,6 +250,14 @@ export function SyncPanel({ onBack }: { onBack: () => void }) {
       const result = await bridge.call('sync.restore.local', undefined)
       if (result.cancelled) {
         setMessage('已取消本地恢复')
+      } else if (result.restartRequired) {
+        setMessage(`本地备份已校验并暂存${result.backupName ? `（${result.backupName}）` : ''}，正在重启应用…`)
+        try {
+          await bridge.call('app.restart', undefined)
+          window.dispatchEvent(new Event('lb:sync-applied'))
+        } catch {
+          setMessage('恢复已暂存，请手动重新启动应用以完成恢复')
+        }
       } else {
         setMessage(`已从本地备份恢复：${result.rows ?? 0} 行`)
         await refresh()

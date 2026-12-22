@@ -87,6 +87,9 @@ internal object JsPluginLoader {
             val settings = AndroidSettingsStore(app)
             // 插件通知走平台实现：通道由 AndroidNotifier 按需建立
             val pluginNotifier = com.lifeboard.server.platform.AndroidNotifier(app)
+            val packageStore = com.lifeboard.shared.repository.sqldelight.SqldelightPluginPackageStore(
+                com.lifeboard.server.db.DatabaseProviders.database(app),
+            )
             SharedJsPluginLoader(
                 fileSystem = AndroidPluginFileSystem(app.filesDir),
                 networkProfilesProvider = {
@@ -133,6 +136,10 @@ internal object JsPluginLoader {
                 },
                 // ECH 出站经 UniFFI 调 Rust 核心（DoH + ECH + 浏览器指纹）
                 echTransport = com.lifeboard.app.rust.AndroidEchTransport,
+                // Phase 2：信任判定改走 DB 的 plugin_package（安装/同步/信任均同步写入）
+                packageTrust = packageStore,
+                // Phase 3：列表/详情扫描优先读 DB manifest 缓存，不逐个打开 ZIP
+                packageCatalog = packageStore,
             ).apply {
                 // 运行时生命周期开关：**默认关闭**，与改造前行为一致。
                 // 开启需要专项测试与真机验证通过（见任务 P_plan 的 B7/9.2）。

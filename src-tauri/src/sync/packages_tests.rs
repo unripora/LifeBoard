@@ -91,6 +91,7 @@ fn archive(version: i64, script: &str) -> (PackageEntry, Vec<u8>) {
     let entry = PackageEntry {
         plugin_id: "demo".to_string(), version_code: version,
         content_hash: package::content_hash(&files), size: bytes.len() as u64, updated_at: version,
+        manifest_digest: None,
     };
     (entry, bytes)
 }
@@ -99,7 +100,7 @@ fn archive(version: i64, script: &str) -> (PackageEntry, Vec<u8>) {
 fn 空目录同步只登记本机清单() {
     let dir = TestDir::new();
     let transport = MemoryTransport::new();
-    let stats = sync_packages(&transport, ROOT, "dev-a", &dir.0).unwrap();
+    let stats = sync_packages(&transport, ROOT, "dev-a", &dir.0, None).unwrap();
     assert_eq!((stats.uploaded, stats.downloaded), (0, 0));
     assert!(transport.bytes(&join_url(ROOT, "packages/dev-a.json")).is_some());
 }
@@ -113,7 +114,7 @@ fn 相同长度旧版本不能覆盖远端新摘要地址并创建插件目录()
     assert_eq!(old_bytes.len(), new_bytes.len());
     std::fs::write(dir.0.join("demo.jsplugin"), &old_bytes).unwrap();
     transport.remote_package(&new, new_bytes.clone());
-    let stats = sync_packages(&transport, ROOT, "dev-a", &dir.0).unwrap();
+    let stats = sync_packages(&transport, ROOT, "dev-a", &dir.0, None).unwrap();
     assert_eq!(stats.uploaded, 0);
     assert_eq!(transport.bytes(&package_url(&join_url(ROOT, "packages"), &new)), Some(new_bytes));
     assert_eq!(transport.bytes(&package_url(&join_url(ROOT, "packages"), &old)), None);
@@ -126,7 +127,7 @@ fn 首次上传会先创建webdav插件子目录() {
     let transport = MemoryTransport::new();
     let (entry, bytes) = archive(1, "export const value = 1;");
     std::fs::write(dir.0.join("demo.jsplugin"), &bytes).unwrap();
-    assert_eq!(sync_packages(&transport, ROOT, "dev-a", &dir.0).unwrap().uploaded, 1);
+    assert_eq!(sync_packages(&transport, ROOT, "dev-a", &dir.0, None).unwrap().uploaded, 1);
     assert_eq!(transport.bytes(&package_url(&join_url(ROOT, "packages"), &entry)), Some(bytes));
 }
 
@@ -138,7 +139,7 @@ fn 远端返回同长度错误内容时不创建正式包() {
     let (_, wrong) = archive(2, "export const value = 1;");
     assert_eq!(bytes.len(), wrong.len());
     transport.remote_package(&entry, wrong);
-    let stats = sync_packages(&transport, ROOT, "dev-a", &dir.0).unwrap();
+    let stats = sync_packages(&transport, ROOT, "dev-a", &dir.0, None).unwrap();
     assert_eq!(stats.downloaded, 0);
     assert!(!dir.0.join("demo.jsplugin").exists());
 }

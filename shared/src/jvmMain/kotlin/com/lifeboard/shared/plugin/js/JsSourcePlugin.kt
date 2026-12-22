@@ -22,13 +22,12 @@ import com.lifeboard.shared.log.AppLogger
 import com.lifeboard.shared.plugin.json.PluginJson
 import com.lifeboard.shared.plugin.json.PluginJsonObject
 import com.lifeboard.shared.platform.StreamingSourcePlugin
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -104,7 +103,7 @@ class JsSourcePlugin(
      * 两个作用：一是 QuickJS 单线程，调用必须顺序进入；二是
      * [bindContext] 是「全局当前上下文」，并发进入会让后一次调用覆盖前一次的 context。
      */
-    private val mutex = Mutex()
+    private val gate = PrioritySerialGate()
 
     /**
      * 调用键序号。
@@ -391,7 +390,7 @@ class JsSourcePlugin(
         function: String,
         argsJson: String,
         strict: Boolean = false,
-    ): String? = mutex.withLock {
+    ): String? = gate.withGate(controlCall = function !in BACKGROUND_FUNCTIONS) {
         bindContext(context)
         contextBridge.setCollectDate(collectDate)
 
@@ -415,14 +414,14 @@ class JsSourcePlugin(
                 }
                 // 本次调用正常返回 → 清零连续超限计数（历史超时不应永久拖累插件）
                 runtime.clearSyncBudgetFaults()
-                return@withLock raw
+                return@withGate raw
             } catch (e: JsSyncBudgetExceededException) {
                 // 宿主主动打断：丢弃挂起调用，本次结果按失败返回。
                 // 连续超限由上层（故障停用策略）处理，这里只负责不把线程卡死
                 runtime.post { rt -> rt.dropInflightCall(callKey) }
                 AppLogger.error("JS 插件 $id.$function ${e.message}")
                 if (strict) throw e
-                return@withLock null
+                return@withGate null
             } catch (e: PendingResultException) {
                 // 还没落定。让出线程等回调推进，然后带着同一个键再问一次
                 //
@@ -439,7 +438,7 @@ class JsSourcePlugin(
                         "JS 插件 $id.$function 已 $inactivityTimeoutMillis ms 无进展（Promise 未落地），已放弃"
                     )
                     if (strict) error("JS 插件 $id.$function 已超时，$inactivityTimeoutMillis ms 无进展")
-                    return@withLock null
+                    return@withGate null
                 }
                 delay(ASYNC_POLL_INTERVAL_MILLIS)
             } catch (e: JsException) {
@@ -451,12 +450,12 @@ class JsSourcePlugin(
                 } else {
                     AppLogger.error("JS 插件 $id.$function 执行失败：${e.message}")
                 }
-                return@withLock null
+                return@withGate null
             } catch (e: IllegalStateException) {
                 // 运行时已关闭（插件被卸载/撤销信任）——不是插件的问题，只记一次
                 AppLogger.warn("JS 插件 $id.$function 调用时运行时已关闭")
                 if (strict) throw e
-                return@withLock null
+                return@withGate null
             }
         }
         @Suppress("UNREACHABLE_CODE")
@@ -464,6 +463,9 @@ class JsSourcePlugin(
     }
 
     private companion object {
+        /** 任务/采集批调用让位给控制调用（detailUi/health/authState 等）。 */
+        val BACKGROUND_FUNCTIONS = setOf("taskStep", "fetch")
+
         /**
          * 单次插件调用的「无进展」等待上限。
          *
@@ -482,5 +484,47 @@ class JsSourcePlugin(
          * 50ms 对网络级操作足够细，对 CPU 也几乎无感。
          */
         const val ASYNC_POLL_INTERVAL_MILLIS = 50L
+    }
+}
+
+/**
+ * 同一插件的串行调用闸门，控制调用优先于后台任务/采集调用。
+ *
+ * 原先用普通 Mutex：`taskStep` 与 `detailUi` 严格 FIFO，任务批次一多交互就被拖慢。
+ * 这里把等待者分成两队列，释放时优先唤醒控制调用；`PluginTaskRuntime`
+ * 批次间让出 80ms，确保控制调用能插入。
+ */
+private class PrioritySerialGate {
+    private val lock = Any()
+    private var busy = false
+    private val control = ArrayDeque<CompletableDeferred<Unit>>()
+    private val background = ArrayDeque<CompletableDeferred<Unit>>()
+
+    suspend fun <T> withGate(controlCall: Boolean, block: suspend () -> T): T {
+        val waiter = CompletableDeferred<Unit>()
+        val acquired = synchronized(lock) {
+            if (!busy) {
+                busy = true
+                true
+            } else {
+                if (controlCall) control.addLast(waiter) else background.addLast(waiter)
+                false
+            }
+        }
+        if (!acquired) waiter.await()
+        try {
+            return block()
+        } finally {
+            val next = synchronized(lock) {
+                val candidate = control.removeFirstOrNull() ?: background.removeFirstOrNull()
+                if (candidate == null) {
+                    busy = false
+                    null
+                } else {
+                    candidate
+                }
+            }
+            next?.complete(Unit)
+        }
     }
 }

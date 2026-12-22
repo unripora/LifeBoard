@@ -5,6 +5,8 @@ mod commands;
 mod core_host;
 #[cfg(all(windows, feature = "immersive-m0"))]
 mod immersive_m0;
+#[cfg(all(windows, feature = "immersive-m0"))]
+mod surface_chrome_script;
 mod media;
 mod network_diag;
 mod platform;

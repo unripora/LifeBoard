@@ -655,6 +655,12 @@ data class JsPluginManifest(
                 }
             return digest.digest().joinToString("") { "%02x".format(it) }
         }
+
+        /** manifest.json 原始字节的 SHA-256（小写）；与 contentHash 一起参与 v26 信任判定。 */
+        fun manifestDigest(manifestBytes: ByteArray): String {
+            val digest = MessageDigest.getInstance("SHA-256").digest(manifestBytes)
+            return digest.joinToString("") { "%02x".format(it) }
+        }
     }
 }
 

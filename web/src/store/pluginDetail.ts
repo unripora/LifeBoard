@@ -58,6 +58,8 @@ interface PluginDetailStore {
   instances: PluginInstanceDto[]
   info: PluginRowDto | null
   root: PluginNodeDto | null
+  /** 详情节点仍在后台生成（首次无缓存/缓存过期刷新中），界面显示占位而非“没有内容” */
+  rootLoading: boolean
   raw: PluginRawDto | null
   loading: boolean
   rawLoading: boolean
@@ -98,6 +100,8 @@ export const usePluginDetail = create<PluginDetailStore>((set, get) => {
   let viewGeneration = 0
   let detailRequestSeq = 0
   let rawRequestSeq = 0
+  let detailPollTimer: ReturnType<typeof setTimeout> | null = null
+  let detailPollAttempts = 0
 
   /** 操作目标必须仍是发起操作时展示的插件与账号实例。 */
   const isCurrent = (
@@ -127,11 +131,23 @@ export const usePluginDetail = create<PluginDetailStore>((set, get) => {
       set({
         info: detail.info,
         root: detail.root,
+        rootLoading: detail.rootLoading === true,
         instances: detail.instances ?? [],
         loading: false,
         missing: detail.info === null,
         error: null,
       })
+      // 详情先出宿主信息，detailUi 后台刷新期间短暂轮询回填节点。
+      // 单次 detailUi 可能包含网络请求（数秒），轮询窗口放宽到约 15 秒。
+      if ((detail.rootLoading || detail.refreshing) && detailPollAttempts < 30) {
+        detailPollAttempts += 1
+        if (detailPollTimer) clearTimeout(detailPollTimer)
+        detailPollTimer = setTimeout(() => {
+          if (isCurrent(pluginId, instanceId, generation)) void loadDetail(pluginId)
+        }, 500)
+      } else if (!detail.rootLoading && !detail.refreshing) {
+        detailPollAttempts = 0
+      }
     } catch (error) {
       if (!isCurrent(pluginId, instanceId, generation) || requestSeq !== detailRequestSeq) return
       const text = `读取插件信息失败：${errorText(error)}`
@@ -167,6 +183,7 @@ export const usePluginDetail = create<PluginDetailStore>((set, get) => {
     instances: [],
     info: null,
     root: null,
+    rootLoading: false,
     raw: null,
     loading: true,
     rawLoading: false,
@@ -184,9 +201,12 @@ export const usePluginDetail = create<PluginDetailStore>((set, get) => {
         viewGeneration += 1
         detailRequestSeq += 1
         rawRequestSeq += 1
+        detailPollAttempts = 0
+        if (detailPollTimer) clearTimeout(detailPollTimer)
         set({
           info: null,
           root: null,
+          rootLoading: false,
           raw: null,
           message: null,
           busy: false,

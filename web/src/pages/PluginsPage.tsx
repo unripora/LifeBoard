@@ -40,6 +40,13 @@ export function PluginsPage() {
   const consumeMessage = usePlugins((s) => s.consumeMessage)
 
   const [openMenu, setOpenMenu] = useState<string | null>(null)
+  // Phase 3：数百插件时首屏只渲染前 50 行，剩余按需展开，避免一次性创建全部 DOM。
+  const PAGE_SIZE = 50
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE)
+
+  useEffect(() => {
+    setVisibleCount(PAGE_SIZE)
+  }, [page?.installed.length])
 
   // 列表上的显示器图标：直接进沉浸页，不经过详情页
   const enterSurface = async (row: PluginRowDto) => {
@@ -104,7 +111,7 @@ export function PluginsPage() {
       )}
 
       <div className="lb-plugin-list">
-        {page.installed.map((row) => (
+        {page.installed.slice(0, visibleCount).map((row) => (
           <InstalledRow
             key={row.pluginId}
             row={row}
@@ -124,6 +131,17 @@ export function PluginsPage() {
           />
         ))}
       </div>
+
+      {page.installed.length > visibleCount && (
+        <div className="lb-hint" style={{ marginTop: 8 }}>
+          <button
+            className="lb-btn"
+            onClick={() => setVisibleCount((count) => count + PAGE_SIZE)}
+          >
+            显示更多（剩余 {page.installed.length - visibleCount} 个）
+          </button>
+        </div>
+      )}
 
       {page.pending.length > 0 && (
         <>

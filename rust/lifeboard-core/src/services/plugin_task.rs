@@ -180,6 +180,7 @@ pub fn start(
     let spawned = std::thread::Builder::new()
         .name(format!("plugin-task-{plugin_id}"))
         .spawn(move || {
+            invoker.task_started(&thread_scope, id);
             let summary = run_task(
                 invoker.as_ref(),
                 &thread_scope,
@@ -188,6 +189,7 @@ pub fn start(
                 |detail| background::global().progress(id, detail),
                 || std::thread::sleep(YIELD_INTERVAL),
             );
+            invoker.task_finished(&thread_scope, id);
             background::global()
                 .finish(id, Some(&summary.detail), summary.error.clone());
             release(&thread_key, id);

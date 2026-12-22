@@ -12,10 +12,11 @@ import {
   onNativeSiteClosed,
   onNativeSiteLoaded,
   onNativeSiteMinimized,
+  onNativeSiteOpenFailed,
   openNativeSite as openSiteWindow,
 } from '../surface/nativeSite'
 import { hasAndroidShell } from '../surface/platform'
-import { ownsContainerEvent, type NativeAttempt } from '../surface/session'
+import { ownsContainerEvent, type ContainerEvent, type NativeAttempt } from '../surface/session'
 import { SurfaceBadge } from './SurfaceBadge'
 import { surfaceChromeOf } from './surfaceChrome'
 
@@ -37,21 +38,47 @@ async function syncSurfacePlugin(pluginId: string, phase: SurfaceSyncPhase): Pro
   if (detail.pluginId === pluginId) void detail.refresh(pluginId).catch(() => undefined)
 }
 
+/** 事件是否属于当前前台会话（编号优先，其次宿主令牌，最后插件身份兼容旧宿主） */
+function matchesForeground(state: ReturnType<typeof useSurface.getState>, event: ContainerEvent): boolean {
+  if (event.surfaceId && state.surfaceId) {
+    if (event.surfaceId === state.surfaceId) return true
+  }
+  if (event.sessionId && state.sessionId) {
+    if (event.sessionId === state.sessionId) return true
+  } else if (!event.surfaceId && state.pluginId && event.pluginId === state.pluginId) {
+    if (event.instanceId === undefined) return true
+    if (event.instanceId === state.instanceId) return true
+  }
+  return state.pluginId === event.pluginId && !event.sessionId && !event.surfaceId
+}
+
+/** 事件是否指向某条折叠会话 */
+function matchesCollapsed(event: ContainerEvent): boolean {
+  return useSurface
+    .getState()
+    .collapsed.some(
+      (item) =>
+        (event.sessionId && item.sessionId === event.sessionId) ||
+        (event.surfaceId && item.surfaceId === event.surfaceId),
+    )
+}
+
 /**
- * 沉浸式 Surface 覆盖层（P0）与折叠态浮标（P1）。
+ * 沉浸式 Surface 覆盖层（P0）与多会话事件协调。
  *
- * 前台时铺满视口渲染插件网页；折叠时卸载 iframe，覆盖层整体撤离（壳恢复可用），
- * 只剩右侧一个可拖动浮标。状态与内存时序都在 `store/surface.ts`，这里只负责渲染与快捷键：
+ * 前台时铺满视口承载一个会话；折叠的会话进入 store 的 `collapsed` 列表，由
+ * `SurfaceBadge` 渲染多枚浮标。状态机、授权与折叠时序都在 `store/surface.ts`，
+ * 这里只负责渲染当前前台、把宿主事件分派到对应会话与快捷键：
  *
  * - 首次进入先弹授权确认，按插件记忆到宿主设置，详情页可撤销；
- * - 单实例：由 store 的 phase 保证，同一时刻只有一个 pluginId；
- * - 地址：每次进入/恢复都通过 `purpose:'surface'` 重新向宿主解析，前端不缓存；
+ * - 地址：每次进入/恢复都通过 `purpose:'surface'` 重新向宿主解析，不缓存；
  * - Esc 退出：前台时折叠页面（回到壳）；确认面板上等同于取消；
  * - 事件解绑：所有监听都随组件卸载返回清理函数。
  */
 export function SurfaceHost() {
   const phase = useSurface((s) => s.phase)
   const sessionId = useSurface((s) => s.sessionId)
+  const surfaceId = useSurface((s) => s.surfaceId)
   const pluginId = useSurface((s) => s.pluginId)
   const pluginLabel = useSurface((s) => s.pluginLabel)
   const instanceId = useSurface((s) => s.instanceId)
@@ -65,6 +92,7 @@ export function SurfaceHost() {
   const skinPrompt = useSurface((s) => s.skinPrompt)
   const allowSkin = useSurface((s) => s.allowSkin)
   const denySkin = useSurface((s) => s.denySkin)
+  const collapsedCount = useSurface((s) => s.collapsed.length)
 
   const pageKey = pluginId ? pluginWebKey(pluginId, instanceId, 'surface') : ''
   const page = usePluginWeb((s) => (pageKey ? s.pages[pageKey] : undefined))
@@ -116,7 +144,7 @@ export function SurfaceHost() {
   const nativeSession = openedSession === sessionId && !!sessionId
 
   function openNative(url: string) {
-    const request: NativeAttempt = { sessionId, kind: 'pending' }
+    const request: NativeAttempt = { sessionId, surfaceId, kind: 'pending' }
     attempt.current = request
     setNativeError(null)
     function isCurrent() {
@@ -129,10 +157,14 @@ export function SurfaceHost() {
       instanceId,
       url,
       resolutionId: current?.resolutionId ?? undefined,
+      surfaceId,
     })
       .then((result) => {
         if (!isCurrent()) return
         request.kind = result.embedded ? 'embedded' : result.sessionId ? 'standalone' : 'legacy'
+        request.surfaceId = result.surfaceId ?? request.surfaceId ?? null
+        // 宿主分配/确认的令牌绑定到当前会话，后续 minimize/close 定向到它
+        if (result.surfaceId) useSurface.getState().bindSurfaceId(result.surfaceId)
         nativeHiddenRef.current = false
         setOpenedSession(sessionId)
         setNativeError(null)
@@ -151,6 +183,13 @@ export function SurfaceHost() {
   // 同一 (插件, 实例, 地址) 只自动开一次窗：解析完成、门放行后触发；
   // 失败不自动重试，留给占位里的「重新打开」，避免无限拉起 Activity。
   useEffect(() => {
+    // 会话切换后旧 attempt 不再属于当前前台；旧宿主容器由新 open 复用/折叠，
+    // 这里只清本地跟踪，避免旧事件误伤新会话。
+    if (phase === 'foreground' && attempt.current && attempt.current.sessionId !== sessionId) {
+      attempt.current = null
+      setOpenedSession('')
+      nativeHiddenRef.current = false
+    }
     if (!nativeSiteUrl) {
       // 离开前台（关闭/折叠）后清标记并收掉原生窗口：
       // 否则第二次点入口只会看到占位文案，旧窗口也可能留在后台。
@@ -158,23 +197,23 @@ export function SurfaceHost() {
       // 前台内重新解析时地址可能短暂为空，此时不能把还开着的容器关掉；
       // 只有真的离开前台（折叠/关闭）才收窗并清会话标志。
       if (phase !== 'foreground') {
-      setOpenedSession('')
-      if (attempt.current) {
-        const kind = attempt.current.kind
-        attempt.current = null
-        // 内嵌会话由宿主子视图自己处理折叠/关闭，前端不再重复调用；
-        // 只有旧的独立窗口才需要 fold/close。
-        if (kind !== 'embedded') {
-          // 折叠：桌面只隐藏窗口（恢复时可复用，不丢浏览状态），Android 关 Activity 保持原语义
-          if (phase === 'collapsed') {
-            nativeHiddenRef.current = true
-            void foldNativeSite()
-          } else {
-            nativeHiddenRef.current = false
-            void closeNativeSite()
+        setOpenedSession('')
+        if (attempt.current) {
+          const kind = attempt.current.kind
+          attempt.current = null
+          // 内嵌会话由宿主子视图自己处理折叠/关闭，前端不再重复调用；
+          // 只有旧的独立窗口才需要 fold/close。
+          if (kind !== 'embedded') {
+            // 折叠：桌面只隐藏窗口（恢复时可复用，不丢浏览状态），Android 关 Activity 保持原语义
+            if (phase === 'collapsed') {
+              nativeHiddenRef.current = true
+              void foldNativeSite()
+            } else {
+              nativeHiddenRef.current = false
+              void closeNativeSite()
+            }
           }
         }
-      }
       }
       return
     }
@@ -186,29 +225,42 @@ export function SurfaceHost() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nativeSiteUrl, pluginId, instanceId, phase, sessionId])
 
-  // 用户点原生窗口的关闭/返回键：容器已销毁，前台覆盖层一并收口。
-  // 折叠态忽略——那种情况下窗口是我们自己收的，浮标要保留。
+  // 用户点原生窗口的关闭/返回键：容器已销毁，前台覆盖层一并收口；
+  // 若是后台折叠会话被关闭，则只移除对应浮标。
   useEffect(
     () =>
       onNativeSiteClosed((event) => {
-        // 关闭事件按插件身份收口：会话编号缺失或不一致也不能让覆盖层残留。
-        // 这是"关掉页面后还留着一层折叠/关闭按钮"的直接原因。
         const state = useSurface.getState()
-        if (state.phase !== 'foreground' || !state.pluginId) return
-        if (event.pluginId !== state.pluginId) return
-        attempt.current = null
-        nativeHiddenRef.current = false
-        setOpenedSession('')
-        void state.close()
+        if (state.phase === 'foreground' && state.pluginId && matchesForeground(state, event)) {
+          attempt.current = null
+          nativeHiddenRef.current = false
+          setOpenedSession('')
+          void state.close()
+          return
+        }
+        state.dropCollapsed({
+          sessionId: event.sessionId,
+          surfaceId: event.surfaceId,
+        })
       }),
     [],
   )
 
-  // 用户点原生窗口的最小化：页面保留、回到折叠态（浮标），不是关闭
+  // 用户点原生窗口的最小化：页面保留、回到折叠态（浮标），不是关闭。
+  // 若事件属于被新会话替换的旧前台（已提前折叠），只补缩略图，不动新前台。
   useEffect(
     () =>
       onNativeSiteMinimized((event) => {
-        if (!ownsContainerEvent(useSurface.getState(), attempt.current, event)) return
+        const state = useSurface.getState()
+        if (!matchesForeground(state, event) || !ownsContainerEvent(state, attempt.current, event)) {
+          if (matchesCollapsed(event)) {
+            state.updateCollapsedFrame(event.snapshot ?? '', {
+              sessionId: event.sessionId,
+              surfaceId: event.surfaceId,
+            })
+          }
+          return
+        }
         // 页面仍存活：最小化时同步一次插件数据（跟随用户行为）
         void syncSurfacePlugin(event.pluginId, 'minimized')
         setOpenedSession('')
@@ -217,7 +269,7 @@ export function SurfaceHost() {
         nativeHiddenRef.current = true
         // 原生容器只是最小化：保留皮肤与解析状态，点浮标恢复时不再重新解析页面；
         // snapshot 是最小化前抓的页面缩略图，用于「整页吸进浮标」的过渡
-        void useSurface.getState().collapse({ keepSkin: true, snapshot: event.snapshot })
+        void state.collapse({ keepSkin: true, snapshot: event.snapshot })
       }),
     [],
   )
@@ -227,25 +279,50 @@ export function SurfaceHost() {
     () =>
       onNativeSiteLoaded((event) => {
         const state = useSurface.getState()
-        if (state.phase !== 'foreground' || state.pluginId !== event.pluginId) return
-        void syncSurfacePlugin(event.pluginId, 'loaded')
+        const relevant =
+          (state.phase === 'foreground' && state.pluginId === event.pluginId) ||
+          state.collapsed.some((item) => item.pluginId === event.pluginId)
+        if (relevant) void syncSurfacePlugin(event.pluginId, 'loaded')
       }),
     [],
   )
 
-  // 用户请求关闭：先给插件一次退出前同步，再真正关闭原生容器
+  // 用户请求关闭：先给插件一次退出前同步，再真正关闭对应原生容器
   useEffect(
     () =>
       onNativeSiteCloseRequested((event) => {
         const state = useSurface.getState()
-        if (state.phase !== 'foreground' || state.pluginId !== event.pluginId) {
-          void closeNativeSite()
+        const targetMatch =
+          state.phase === 'foreground' && state.pluginId && matchesForeground(state, event)
+        if (!targetMatch) {
+          void closeNativeSite({ surfaceId: event.surfaceId, sessionId: event.sessionId })
           return
         }
         void (async () => {
           await syncSurfacePlugin(event.pluginId, 'closing')
-          await closeNativeSite()
+          await closeNativeSite({ surfaceId: state.surfaceId, sessionId: state.sessionId })
         })()
+      }),
+    [],
+  )
+
+  // 异步开窗/导航失败：结束 loading，展示可重试的失败态，禁止无限转圈
+  useEffect(
+    () =>
+      onNativeSiteOpenFailed((event) => {
+        const state = useSurface.getState()
+        const target = attempt.current
+        if (!target) return
+        const matched =
+          (event.surfaceId && target.surfaceId === event.surfaceId) ||
+          (event.sessionId && target.sessionId === event.sessionId) ||
+          (state.phase === 'foreground' && state.pluginId === event.pluginId)
+        if (!matched) return
+        attempt.current = null
+        setOpenedSession('')
+        nativeHiddenRef.current = false
+        setNativeError(event.message ?? '沉浸页打开失败')
+        useSurface.getState().finishMorph()
       }),
     [],
   )
@@ -322,13 +399,13 @@ export function SurfaceHost() {
     }
   }, [phase, shellAvailable])
 
-  if (phase === 'closed' || !pluginId) return null
+  if (phase === 'closed' || !pluginId) return collapsedCount > 0 ? <SurfaceBadge /> : null
 
-  // 折叠态不盖壳：只留浮标，壳的顶栏、侧栏、面板都可正常使用
+  // 折叠态（含恢复动画过渡中）不盖壳：只留浮标，壳的顶栏、侧栏、面板都可正常使用
   if (phase === 'collapsed') return <SurfaceBadge />
 
   // 原生窗口在前台时，宿主**不挂任何覆盖层**：
-  // 页面的容器是独立 Activity，这里再渲染一层全屏遮罩，关掉窗口后
+  // 页面的容器是独立 Activity/子视图，这里再渲染一层全屏遮罩，关掉窗口后
   // 就会被看成"后面还有一个遗留页面"。挂载关系只保留状态与事件。
   //
   // `nativeSession` 覆盖「已开窗，但解析结果/皮肤门短暂变化让地址变空」的空窗：
@@ -362,11 +439,11 @@ export function SurfaceHost() {
       {phase === 'foreground' && !needsAuth && (
         <div className="lb-surface-stage">
           {nativeSiteUrl ? (
-            // 真正的页面在独立窗口里，这里不渲染任何占位：
+            // 真正的页面在独立窗口/原生容器里，这里不渲染任何占位：
             // 否则关掉窗口的一瞬间会看到「后面还有一个页面」。
             nativeError ? (
               <div className="lb-surface-placeholder">
-                {`独立窗口打开失败：${nativeError}`}
+                {`沉浸页打开失败：${nativeError}`}
                 <button type="button" className="lb-btn" onClick={() => openNative(nativeSiteUrl)}>
                   重新打开
                 </button>
@@ -387,9 +464,9 @@ export function SurfaceHost() {
                       : (current?.message ?? error ?? '插件没有可用的网页入口')}
             </div>
           )}
-          {/* 退出入口必须常驻：iframe 通常是别的 origin，焦点在页面里时
+          {/* 退出入口必须常驻：页面通常是别的 origin，焦点在页面里时
               键盘事件不会冒泡到宿主，Esc 只在宿主页面持有焦点时有效。
-              按钮放在 iframe 之上，触屏与跨域页面都点得到。 */}
+              按钮放在页面之上，触屏与跨域页面都点得到。 */}
           {actionGroups.map((group) => (
             <div
               key={group.placement}

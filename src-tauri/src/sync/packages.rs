@@ -4,6 +4,9 @@
 //! 这里只做文件系统与传输的接线。**不写信任记录**：落地后的包留在待信任列表，
 //! 由用户在本机确认后才允许执行。
 
+use crate::platform::plugin_store;
+use lifeboard_core::db::plugin_package::{self, PluginPackageVersionRow};
+use lifeboard_core::db::Db;
 use lifeboard_core::plugins::package;
 use lifeboard_core::services::sync::{
     choose_downloads, decode_index, encode_index, join_url, local_keys, merge_indexes,
@@ -31,6 +34,7 @@ pub fn sync_packages(
     root: &str,
     device_id: &str,
     plugins_root: &Path,
+    db: Option<&Db>,
 ) -> Result<PackageSyncStats, String> {
     let base = join_url(root, "packages");
     transport.ensure_dir(&base).map_err(|e| e.to_string())?;
@@ -66,9 +70,40 @@ pub fn sync_packages(
         transport
             .ensure_dir(&join_url(&base, &entry.plugin_id))
             .map_err(|e| e.to_string())?;
+        // manifest 摘要版地址是 `packages/{pluginId}/{contentHash}/{digest}.jsplugin`：
+        // WebDAV PUT 不自动建父目录，必须先把 contentHash 子目录也建出来。
+        if entry
+            .manifest_digest
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|value| !value.is_empty())
+        {
+            transport
+                .ensure_dir(&join_url(
+                    &base,
+                    &format!("{}/{}", entry.plugin_id, entry.content_hash),
+                ))
+                .map_err(|e| e.to_string())?;
+        }
         transport
             .put(&package_url(&base, entry), &bytes, None)
             .map_err(|e| e.to_string())?;
+        // 仅当旧内容哈希尚未有 legacy 路径时补写一份，保证旧客户端可读；
+        // manifest-only 更新（contentHash 不变、legacy 已存在）不覆盖旧路径。
+        if entry.manifest_digest.is_some() {
+            let legacy = legacy_package_url(&base, entry);
+            if legacy != package_url(&base, entry) {
+                let exists = transport
+                    .get(&legacy)
+                    .map_err(|e| e.to_string())?
+                    .is_some();
+                if !exists {
+                    transport
+                        .put(&legacy, &bytes, None)
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+        }
         uploaded += 1;
     }
 
@@ -76,16 +111,16 @@ pub fn sync_packages(
     let have = local_keys(&local);
     let mut downloaded = 0;
     for entry in choose_downloads(&merged, &have) {
-        let Some(object) = transport
-            .get(&package_url(&base, entry))
-            .map_err(|e| e.to_string())?
-        else {
+        let Some(bytes) = fetch_package(transport, &base, entry)? else {
             continue;
         };
-        if object.bytes.len() as u64 != entry.size {
+        if bytes.len() as u64 != entry.size {
             continue;
         }
-        if accept_local(plugins_root, entry, &object.bytes) {
+        if accept_local(plugins_root, entry, &bytes) {
+            if let Some(db) = db {
+                record_pending_download(db, plugins_root, entry, &bytes);
+            }
             downloaded += 1;
         }
     }
@@ -96,11 +131,45 @@ pub fn sync_packages(
     })
 }
 
-fn package_url(base: &str, entry: &PackageEntry) -> String {
+fn legacy_package_url(base: &str, entry: &PackageEntry) -> String {
     join_url(
         base,
         &format!("{}/{}.jsplugin", entry.plugin_id, entry.content_hash),
     )
+}
+
+fn package_url(base: &str, entry: &PackageEntry) -> String {
+    match entry
+        .manifest_digest
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        Some(digest) => join_url(
+            base,
+            &format!("{}/{}/{}.jsplugin", entry.plugin_id, entry.content_hash, digest),
+        ),
+        None => legacy_package_url(base, entry),
+    }
+}
+
+fn fetch_package(
+    transport: &dyn SyncTransport,
+    base: &str,
+    entry: &PackageEntry,
+) -> Result<Option<Vec<u8>>, String> {
+    if entry.manifest_digest.is_some() {
+        if let Some(object) = transport
+            .get(&package_url(base, entry))
+            .map_err(|e| e.to_string())?
+        {
+            return Ok(Some(object.bytes));
+        }
+    }
+    Ok(transport
+        .get(&legacy_package_url(base, entry))
+        .map_err(|e| e.to_string())?
+        .map(|object| object.bytes))
 }
 
 fn local_entries(plugins_root: &Path) -> Vec<PackageEntry> {
@@ -130,6 +199,7 @@ fn local_entries(plugins_root: &Path) -> Vec<PackageEntry> {
             content_hash: pkg.content_hash,
             size: meta.len(),
             updated_at,
+            manifest_digest: Some(pkg.manifest_digest),
         });
     }
     out
@@ -181,15 +251,69 @@ fn matches(entry: &PackageEntry, bytes: &[u8]) -> bool {
             return false;
         }
     }
-    let Some(manifest) = files.get("manifest.json")
-        .and_then(|text| std::str::from_utf8(text).ok())
+    let Some(manifest_bytes) = files.get("manifest.json") else {
+        return false;
+    };
+    let Some(manifest) = std::str::from_utf8(manifest_bytes)
+        .ok()
         .and_then(|text| package::PluginManifest::parse(text).ok())
     else {
         return false;
     };
+    let manifest_ok = entry
+        .manifest_digest
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|expected| package::manifest_digest(manifest_bytes).eq_ignore_ascii_case(expected))
+        .unwrap_or(true);
     manifest.id == entry.plugin_id
         && manifest.version_code == entry.version_code
+        && manifest_ok
         && package::content_hash(&files).eq_ignore_ascii_case(&entry.content_hash)
+}
+
+/// 下载落地后再登记一份 DB pending 版本与内容寻址 blob（不自动信任）。
+fn record_pending_download(
+    db: &Db,
+    plugins_root: &Path,
+    entry: &PackageEntry,
+    bytes: &[u8],
+) {
+    let path = plugins_root.join(format!("{}.jsplugin", entry.plugin_id));
+    let Ok(package) = package::load(&path) else {
+        return;
+    };
+    let blob_hash = plugin_store::sha256_hex(bytes);
+    if let Err(error) = plugin_store::store_blob_bytes(&blob_hash, bytes) {
+        crate::log_error(&format!(
+            "plugin_package: 同步包复制内容寻址失败 {}：{error}",
+            entry.plugin_id
+        ));
+        return;
+    }
+    let now = plugin_package::now_millis();
+    let version = PluginPackageVersionRow {
+        plugin_id: package.manifest.id.clone(),
+        blob_hash,
+        content_hash: package.content_hash.to_uppercase(),
+        manifest_digest: package.manifest_digest.clone(),
+        version_name: package.manifest.version.clone(),
+        version_code: package.manifest.version_code,
+        manifest_json: package.manifest_json.clone(),
+        logo_data_uri: package.logo_data_uri.clone().unwrap_or_default(),
+        manifest_parser_version: 1,
+        size_bytes: bytes.len() as i64,
+        installed_at: now,
+        trusted_at: None,
+        revoked_at: None,
+    };
+    if let Err(error) = plugin_package::mark_pending(db, &version) {
+        crate::log_error(&format!(
+            "plugin_package: 同步包写 pending 失败 {}：{error}",
+            entry.plugin_id
+        ));
+    }
 }
 
 /// 落地为待信任包：验证通过才创建正式文件，不覆盖本机已有文件。

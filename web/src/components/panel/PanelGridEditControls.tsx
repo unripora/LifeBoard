@@ -1,7 +1,7 @@
 /** 网格编辑：在「编辑布局」里把卡片拖到另一张同尺寸卡身上叠放；其余方向由 GridStack 换位。 */
 
 /** GridStack 的受控 widget：网格的卡片格。 */
-import { createContext, useContext, useEffect, useRef } from 'react'
+import { createContext, useContext, useEffect, useLayoutEffect, useRef } from 'react'
 import { useGridStack } from 'gridstack/dist/react'
 import { PanelStack } from './PanelStack'
 import { PanelCardItem } from './PanelCardItem'
@@ -121,6 +121,12 @@ export function GridEditMode({ editing }: { editing: boolean }) {
     if (!grid) return
     grid.enableMove(editing)
     grid.enableResize(editing)
+  }, [grid, layoutVersion, editing])
+  // 编辑态类直接切 DOM：若作为 GridStack 的 React className 传入，切换时会整串覆盖，
+  // 连带清掉 GridStack 自己维护的 grid-stack-animate / gs-N 类，拖动预览就失去位移动画。
+  useLayoutEffect(() => {
+    if (!grid) return
+    grid.el.classList.toggle('lb-gs-editing', editing)
   }, [grid, layoutVersion, editing])
   return null
 }

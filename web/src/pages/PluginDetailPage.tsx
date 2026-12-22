@@ -57,6 +57,7 @@ export function PluginDetailPage() {
   const instances = usePluginDetail((s) => s.instances)
   const info = usePluginDetail((s) => s.info)
   const root = usePluginDetail((s) => s.root)
+  const rootLoading = usePluginDetail((s) => s.rootLoading)
   const loading = usePluginDetail((s) => s.loading)
   const busy = usePluginDetail((s) => s.busy)
   const missing = usePluginDetail((s) => s.missing)
@@ -256,10 +257,12 @@ export function PluginDetailPage() {
             instanceId={storeInstanceId}
             info={info}
             root={content.rest}
+            rootLoading={rootLoading}
             page={page}
             busy={busy}
             onAction={(actionId, value) => void runAction(pluginId, actionId, value)}
             onSessionSubmit={(key, text) => void runSessionSubmit(pluginId, key, text)}
+            onRefresh={() => void refresh(pluginId)}
           />
         )}
 
@@ -299,19 +302,23 @@ function PluginPageContent({
   instanceId,
   info,
   root,
+  rootLoading,
   page,
   busy,
   onAction,
   onSessionSubmit,
+  onRefresh,
 }: {
   pluginId: string
   instanceId: string
   info: { trusted: boolean; displayName: string; logo?: string | null }
   root: PluginNodeDto | null
+  rootLoading: boolean
   page: PluginWebPageDto | null | undefined
   busy: boolean
   onAction: (actionId: string, value?: string) => void
   onSessionSubmit: (key: string, text: string) => void
+  onRefresh: () => void
 }) {
   if (!info.trusted) {
     return (
@@ -372,6 +379,19 @@ function PluginPageContent({
             }}
           >
             在沉浸页打开
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  if (rootLoading) {
+    return (
+      <div className="lb-block">
+        <div className="lb-hint">
+          正在加载插件内容…
+          <button type="button" className="lb-btn lb-btn-ghost" onClick={onRefresh}>
+            重试
           </button>
         </div>
       </div>

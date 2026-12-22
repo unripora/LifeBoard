@@ -1027,6 +1027,40 @@ class WebShellActivity : ComponentActivity() {
                     deliver(id, "{\"ok\":true}", expectedToken)
                     return@launch
                 }
+                // Phase 4：本地恢复暂存后由前端触发：重启进程，启动时应用待恢复数据库
+                if (method == "app.restart") {
+                    val ctx = applicationContext
+                    withContext(Dispatchers.Main) {
+                        deliver(id, "{\"ok\":true,\"result\":{\"restarting\":true}}", expectedToken)
+                        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                            runCatching {
+                                val intent = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)
+                                if (intent != null) {
+                                    intent.addFlags(
+                                        android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                                            android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK,
+                                    )
+                                    val flags = if (android.os.Build.VERSION.SDK_INT >= 23) {
+                                        android.app.PendingIntent.FLAG_CANCEL_CURRENT or
+                                            android.app.PendingIntent.FLAG_IMMUTABLE
+                                    } else {
+                                        android.app.PendingIntent.FLAG_CANCEL_CURRENT
+                                    }
+                                    val pending = android.app.PendingIntent.getActivity(ctx, 0, intent, flags)
+                                    val alarm = ctx.getSystemService(android.content.Context.ALARM_SERVICE) as? android.app.AlarmManager
+                                    alarm?.set(
+                                        android.app.AlarmManager.RTC,
+                                        System.currentTimeMillis() + 350,
+                                        pending,
+                                    )
+                                }
+                            }
+                            android.os.Process.killProcess(android.os.Process.myPid())
+                            kotlin.system.exitProcess(0)
+                        }, 500)
+                    }
+                    return@launch
+                }
                 // 资源卡：PSS 与 GC 依赖 Android 平台 API，固定走 Kotlin
                 // （同时登记在 KOTLIN_FALLBACK_METHODS，避免误交给 Rust Core）
                 if (method == "system.usage" || method == "system.trim") {
@@ -1246,19 +1280,22 @@ class WebShellActivity : ComponentActivity() {
                                 put("embedded", true)
                                 put("reused", opened.reused)
                                 put("sessionId", opened.sessionId)
+                                put("surfaceId", opened.surfaceId)
                             })
                         }.toString()
                     } else {
                         "{\"ok\":false,\"error\":{\"code\":\"INVALID_PARAMS\"," +
-                            "\"message\":\"沉浸页无法打开\"}}"
+                            "\"message\":\"沉浸页无法打开（参数不合法或已达到最多 ${com.lifeboard.app.web.SurfaceWebRegistry.MAX_SESSIONS} 个会话）\"}}"
                     }
                     deliver(id, response, expectedToken)
                     return@launch
                 }
-                // 宿主主动关闭沉浸页：折叠/关闭时 Web 层发来，幂等
+                // 宿主主动关闭沉浸页：按 surfaceId 定向，缺省当前前台；幂等
                 if (method == "surface.container.close") {
+                    val params = parseParams(paramsJson) as? JsonObject
+                    val surfaceId = (params?.get("surfaceId") as? JsonPrimitive)?.contentOrNull
                     val finished = withContext(Dispatchers.Main) {
-                        com.lifeboard.app.web.SurfaceWebRegistry.closeCurrent()
+                        com.lifeboard.app.web.SurfaceWebRegistry.close(surfaceId)
                     }
                     deliver(
                         id,
@@ -1267,14 +1304,30 @@ class WebShellActivity : ComponentActivity() {
                     )
                     return@launch
                 }
-                // 折叠：隐藏覆盖层、保留会话；没有容器时幂等
+                // 折叠：按 surfaceId 定向，缺省当前前台；没有容器时幂等
                 if (method == "surface.container.minimize") {
+                    val params = parseParams(paramsJson) as? JsonObject
+                    val surfaceId = (params?.get("surfaceId") as? JsonPrimitive)?.contentOrNull
                     val minimized = withContext(Dispatchers.Main) {
-                        com.lifeboard.app.web.SurfaceWebRegistry.minimizeCurrent()
+                        com.lifeboard.app.web.SurfaceWebRegistry.minimize(surfaceId)
                     }
                     deliver(
                         id,
                         "{\"ok\":true,\"result\":{\"minimized\":$minimized}}",
+                        expectedToken,
+                    )
+                    return@launch
+                }
+                // 恢复指定折叠会话为前台（多开切换）
+                if (method == "surface.container.show") {
+                    val params = parseParams(paramsJson) as? JsonObject
+                    val surfaceId = (params?.get("surfaceId") as? JsonPrimitive)?.contentOrNull.orEmpty()
+                    val shown = withContext(Dispatchers.Main) {
+                        com.lifeboard.app.web.SurfaceWebRegistry.show(surfaceId)
+                    }
+                    deliver(
+                        id,
+                        "{\"ok\":true,\"result\":{\"ok\":$shown,\"surfaceId\":${org.json.JSONObject.quote(surfaceId)}}}",
                         expectedToken,
                     )
                     return@launch

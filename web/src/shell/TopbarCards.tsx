@@ -8,6 +8,7 @@ import { surfaceContainer } from '../surface'
 import { ResourceHeaderCard } from './ResourceHeaderCard'
 import { TopbarEditDrawer } from './TopbarEditDrawer'
 import { TopbarGroup } from './TopbarGroup'
+import { enterEditDomain, leaveEditDomain } from './editSession'
 import { TopbarPeek, type PeekEntry } from './TopbarPeek'
 import {
   MEMORY_ITEM_ID,
@@ -44,15 +45,35 @@ function isActionCard(card: PluginHeaderCardDto): boolean {
  * `web.topbar.layout`，顶栏实时跟着变化。同插件的纯展示卡片合并成一个聚合入口，
  * 操作型卡片仍留在顶栏一键触发。
  */
-export function TopbarCards({ showEditButton = true }: { showEditButton?: boolean }) {
+export function TopbarCards({
+  showEditButton = true,
+  editing: externalEditing,
+  onEditingChange,
+}: {
+  showEditButton?: boolean
+  /** 移动端抽屉由外层统一维护编辑态，才能把确认按钮放在可见的抽屉头部 */
+  editing?: boolean
+  onEditingChange?: (next: boolean) => void
+}) {
   const navigate = useNavigate()
   const [cards, setCards] = useState<PluginHeaderCardDto[]>([])
   const [loaded, setLoaded] = useState(false)
   const [score, setScore] = useState<number | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [layout, setLayout] = useState<TopbarItem[] | null>(null)
-  // 移动端抽屉里不显示编辑按钮，编辑态由抽屉头部统一开关
-  const [editing, setEditing] = useState(false)
+  // 顶栏是独立编辑域：进入后锁住下方卡片/按钮；由 `editing` 受控（移动端由 AndroidTopbarSheet 工具栏开关）。
+  const [editingLocal, setEditingLocal] = useState(false)
+  const editing = externalEditing ?? editingLocal
+  const setTopbarEditing = useCallback((next: boolean) => {
+    if (next) {
+      if (!enterEditDomain('header')) return
+    } else {
+      leaveEditDomain('header')
+    }
+    if (onEditingChange) onEditingChange(next)
+    else setEditingLocal(next)
+  }, [onEditingChange])
+  useEffect(() => () => leaveEditDomain('header'), [])
   // 右键卡片后的快速查看浮层：记录插件与鼠标位置
   const [peek, setPeek] = useState<{ pluginId: string; x: number; y: number } | null>(null)
   const scrollerRef = useRef<HTMLDivElement>(null)
@@ -398,7 +419,7 @@ export function TopbarCards({ showEditButton = true }: { showEditButton?: boolea
           className={`lb-topbar-edit${editing ? ' lb-topbar-edit-active' : ''}`}
           onClick={() => {
             setPeek(null)
-            setEditing((value) => !value)
+            setTopbarEditing(!editing)
           }}
           title={editing ? '完成编辑' : '编辑顶栏卡片'}
           aria-label={editing ? '完成编辑' : '编辑顶栏卡片'}
@@ -414,7 +435,7 @@ export function TopbarCards({ showEditButton = true }: { showEditButton?: boolea
           onMove={move}
           onPin={togglePin}
           onHide={toggleHidden}
-          onClose={() => setEditing(false)}
+          onClose={() => setTopbarEditing(false)}
         />
       )}
       {peek && peekEntries.length > 0 && (

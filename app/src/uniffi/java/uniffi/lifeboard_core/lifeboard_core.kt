@@ -1272,6 +1272,16 @@ internal open class UniffiVTableCallbackInterfaceHostSyncTransport(
 
 
 
+
+
+
+
+
+
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -1303,7 +1313,17 @@ fun uniffi_lifeboard_core_checksum_method_corehandle_bridge_call(
 ): Short
 fun uniffi_lifeboard_core_checksum_method_corehandle_core_version(
 ): Short
+fun uniffi_lifeboard_core_checksum_method_corehandle_db_health(
+): Short
+fun uniffi_lifeboard_core_checksum_method_corehandle_db_vacuum(
+): Short
 fun uniffi_lifeboard_core_checksum_method_corehandle_emit_event(
+): Short
+fun uniffi_lifeboard_core_checksum_method_corehandle_local_backup_zip(
+): Short
+fun uniffi_lifeboard_core_checksum_method_corehandle_local_restore_zip(
+): Short
+fun uniffi_lifeboard_core_checksum_method_corehandle_maybe_daily_backup(
 ): Short
 fun uniffi_lifeboard_core_checksum_method_corehandle_poll_event(
 ): Short
@@ -1482,8 +1502,18 @@ fun uniffi_lifeboard_core_fn_method_corehandle_bridge_call(`ptr`: Pointer,`metho
 ): RustBuffer.ByValue
 fun uniffi_lifeboard_core_fn_method_corehandle_core_version(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_lifeboard_core_fn_method_corehandle_db_health(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_lifeboard_core_fn_method_corehandle_db_vacuum(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_lifeboard_core_fn_method_corehandle_emit_event(`ptr`: Pointer,`event`: RustBuffer.ByValue,`payloadJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
+fun uniffi_lifeboard_core_fn_method_corehandle_local_backup_zip(`ptr`: Pointer,`deviceId`: RustBuffer.ByValue,`source`: RustBuffer.ByValue,`dataRoot`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_lifeboard_core_fn_method_corehandle_local_restore_zip(`ptr`: Pointer,`deviceId`: RustBuffer.ByValue,`dataRoot`: RustBuffer.ByValue,`data`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_lifeboard_core_fn_method_corehandle_maybe_daily_backup(`ptr`: Pointer,`deviceId`: RustBuffer.ByValue,`dataRoot`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_lifeboard_core_fn_method_corehandle_poll_event(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_lifeboard_core_fn_method_corehandle_sync_backup(`ptr`: Pointer,`transport`: Pointer,`root`: RustBuffer.ByValue,`deviceId`: RustBuffer.ByValue,`source`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1816,7 +1846,22 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_lifeboard_core_checksum_method_corehandle_core_version() != 2103.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_lifeboard_core_checksum_method_corehandle_db_health() != 15982.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_lifeboard_core_checksum_method_corehandle_db_vacuum() != 12077.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_lifeboard_core_checksum_method_corehandle_emit_event() != 13496.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_lifeboard_core_checksum_method_corehandle_local_backup_zip() != 41083.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_lifeboard_core_checksum_method_corehandle_local_restore_zip() != 9234.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_lifeboard_core_checksum_method_corehandle_maybe_daily_backup() != 17827.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_lifeboard_core_checksum_method_corehandle_poll_event() != 62397.toShort()) {
@@ -1831,7 +1876,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_lifeboard_core_checksum_method_corehandle_sync_export_local() != 59459.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_lifeboard_core_checksum_method_corehandle_sync_import_local() != 52342.toShort()) {
+    if (lib.uniffi_lifeboard_core_checksum_method_corehandle_sync_import_local() != 57921.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_lifeboard_core_checksum_method_corehandle_sync_restore() != 39590.toShort()) {
@@ -2438,11 +2483,36 @@ public interface CoreHandleInterface {
     fun `coreVersion`(): kotlin.String
     
     /**
+     * Phase 4：数据库健康检查。
+     */
+    fun `dbHealth`(): kotlin.String
+    
+    /**
+     * Phase 4：VACUUM + 启用增量回收。
+     */
+    fun `dbVacuum`(): kotlin.String
+    
+    /**
      * 把事件放进队列（调度到点、插件状态变化等以后都走这里）。
      *
      * `payload_json` 不是合法 JSON 时按普通字符串编码，保证事件不丢。
      */
     fun `emitEvent`(`event`: kotlin.String, `payloadJson`: kotlin.String)
+    
+    /**
+     * Phase 4：创建 `.lbbackup.zip` 本地备份（`data_root` 为应用私有数据根）。
+     */
+    fun `localBackupZip`(`deviceId`: kotlin.String, `source`: kotlin.String, `dataRoot`: kotlin.String): kotlin.String
+    
+    /**
+     * Phase 4：校验并暂存本地备份，下一次启动时应用。
+     */
+    fun `localRestoreZip`(`deviceId`: kotlin.String, `dataRoot`: kotlin.String, `data`: kotlin.ByteArray): kotlin.String
+    
+    /**
+     * Phase 4：每日自动备份。
+     */
+    fun `maybeDailyBackup`(`deviceId`: kotlin.String, `dataRoot`: kotlin.String): kotlin.String
     
     /**
      * 取一条核心 → 宿主的事件；没有则返回 `null`。
@@ -2465,7 +2535,7 @@ public interface CoreHandleInterface {
     fun `syncExportLocal`(`deviceId`: kotlin.String): kotlin.String
     
     /**
-     * 用本地备份文件恢复。
+     * 用本地备份文件恢复（旧快照格式，只读兼容）。
      */
     fun `syncImportLocal`(`data`: kotlin.ByteArray): kotlin.String
     
@@ -2602,6 +2672,36 @@ open class CoreHandle: Disposable, AutoCloseable, CoreHandleInterface
 
     
     /**
+     * Phase 4：数据库健康检查。
+     */override fun `dbHealth`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_method_corehandle_db_health(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Phase 4：VACUUM + 启用增量回收。
+     */override fun `dbVacuum`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_method_corehandle_db_vacuum(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * 把事件放进队列（调度到点、插件状态变化等以后都走这里）。
      *
      * `payload_json` 不是合法 JSON 时按普通字符串编码，保证事件不丢。
@@ -2614,6 +2714,51 @@ open class CoreHandle: Disposable, AutoCloseable, CoreHandleInterface
 }
     }
     
+    
+
+    
+    /**
+     * Phase 4：创建 `.lbbackup.zip` 本地备份（`data_root` 为应用私有数据根）。
+     */override fun `localBackupZip`(`deviceId`: kotlin.String, `source`: kotlin.String, `dataRoot`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_method_corehandle_local_backup_zip(
+        it, FfiConverterString.lower(`deviceId`),FfiConverterString.lower(`source`),FfiConverterString.lower(`dataRoot`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Phase 4：校验并暂存本地备份，下一次启动时应用。
+     */override fun `localRestoreZip`(`deviceId`: kotlin.String, `dataRoot`: kotlin.String, `data`: kotlin.ByteArray): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_method_corehandle_local_restore_zip(
+        it, FfiConverterString.lower(`deviceId`),FfiConverterString.lower(`dataRoot`),FfiConverterByteArray.lower(`data`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Phase 4：每日自动备份。
+     */override fun `maybeDailyBackup`(`deviceId`: kotlin.String, `dataRoot`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_lifeboard_core_fn_method_corehandle_maybe_daily_backup(
+        it, FfiConverterString.lower(`deviceId`),FfiConverterString.lower(`dataRoot`),_status)
+}
+    }
+    )
+    }
     
 
     
@@ -2678,7 +2823,7 @@ open class CoreHandle: Disposable, AutoCloseable, CoreHandleInterface
 
     
     /**
-     * 用本地备份文件恢复。
+     * 用本地备份文件恢复（旧快照格式，只读兼容）。
      */override fun `syncImportLocal`(`data`: kotlin.ByteArray): kotlin.String {
             return FfiConverterString.lift(
     callWithPointer {

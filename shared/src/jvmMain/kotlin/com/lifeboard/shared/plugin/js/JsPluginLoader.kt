@@ -5,6 +5,7 @@ import com.lifeboard.plugin.api.SourcePlugin
 import com.lifeboard.shared.log.AppLogger
 import com.lifeboard.shared.plugin.PluginIdentity
 import com.lifeboard.shared.plugin.PluginPackageInfo
+import com.lifeboard.shared.plugin.PluginPackageTrustProvider
 import com.lifeboard.shared.plugin.PluginTrust
 import com.lifeboard.shared.plugin.PluginTrustStore
 import com.lifeboard.shared.plugin.TrustState
@@ -14,6 +15,7 @@ import com.lifeboard.shared.plugin.session.OriginSessionStore
 import com.lifeboard.shared.plugin.session.WebChallengeProvider
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * 扫描并加载 `.jsplugin` 包。
@@ -140,6 +142,16 @@ class JsPluginLoader(
      * `supportsEch`，绑定 `ech` 方案的请求明确失败而不是回退普通直连。
      */
     private val echTransport: PluginEchTransport? = null,
+    /**
+     * v26 DB 信任判定；提供时优先于旧的 `trustStore`（`plugin_trust.*` 键值）。
+     * 迁移过渡期桌面 Kotlin 测试/旧装配可不传，保持原行为。
+     */
+    private val packageTrust: PluginPackageTrustProvider? = null,
+    /**
+     * Phase 3 DB 优先盘点：提供时列表扫描直接读 `plugin_package_version.manifestJson`，
+     * 不打开 ZIP；运行时启动仍会从 blob 重读并复核哈希与信任。
+     */
+    private val packageCatalog: com.lifeboard.shared.repository.sqldelight.SqldelightPluginPackageStore? = null,
 ) {
 
     /**
@@ -243,6 +255,8 @@ class JsPluginLoader(
         val archiveName: String,
         val manifest: JsPluginManifest,
         val contentHash: String,
+        /** Phase 3：内容寻址 blob；非空时运行时从 `plugin-store/packages` 读包。 */
+        val blobHash: String? = null,
     )
 
     @Volatile
@@ -480,8 +494,14 @@ class JsPluginLoader(
             // 重读包：配方只存元数据，源码不常驻内存。
             // 但磁盘上的包随时可能被替换：必须重算内容哈希并复核信任，
             // 否则「装好之后再改包」就能绕开信任确认直接执行。
-            val files = runCatching { fileSystem.readArchive(launch.archiveName) }
-                .getOrElse { error("无法读取插件包 ${launch.archiveName}：${it.message}") }
+            // Phase 3：优先从内容寻址 blob 读包（active 版本与旧 js-plugins 文件解耦），
+            // blob 不可用时回落旧归档路径；随后仍会复核哈希、manifest 与 DB 信任。
+            val files = runCatching {
+                val fromBlob = launch.blobHash?.let { hash ->
+                    runCatching { fileSystem.readBlobArchive(hash) }.getOrNull()
+                }
+                fromBlob ?: fileSystem.readArchive(launch.archiveName)
+            }.getOrElse { error("无法读取插件包 ${launch.archiveName}：${it.message}") }
             val actualHash = JsPluginManifest.computeContentHash(files)
             if (actualHash != launch.contentHash) {
                 invalidateRecipe(key, launch.archiveName, "包内容在启动前发生了变化，请重新确认信任")
@@ -508,10 +528,19 @@ class JsPluginLoader(
                 invalidateRecipe(key, launch.archiveName, "manifest 在启动前发生了变化，请重新确认信任")
                 error("插件 manifest 已变化，请重新确认信任")
             }
-            val verdict = PluginTrust.evaluate(
-                launch.manifest.toPackageInfo(actualHash),
-                trustStore.load(),
-            )
+            val verdict = if (packageTrust != null) {
+                packageTrust.evaluateIncoming(
+                    launch.manifest.id,
+                    actualHash,
+                    JsPluginManifest.manifestDigest(manifestBytes),
+                    launch.manifest.versionCode,
+                )
+            } else {
+                PluginTrust.evaluate(
+                    launch.manifest.toPackageInfo(actualHash),
+                    trustStore.load(),
+                )
+            }
             if (verdict !is TrustVerdict.Trusted) {
                 invalidateRecipe(key, launch.archiveName, "插件已不再受信任")
                 error("插件已不再受信任")
@@ -876,8 +905,20 @@ class JsPluginLoader(
         val reused = mutableSetOf<String>()
         entries = emptyList()
 
-        val archives = fileSystem.listArchives(PluginFileSystem.JS_SUFFIX)
-        val trustState = trustStore.load()
+        val archives = run {
+            val fileArchives = fileSystem.listArchives(PluginFileSystem.JS_SUFFIX)
+            // Phase 3：启用延迟加载且有 DB 目录时，把 DB 里存在但旧目录缺失的包也纳入盘点
+            val catalog = packageCatalog
+            val catalogArchives = if (lazyInstantiation && catalog != null) {
+                runCatching {
+                    catalog.listPackages()
+                        .map { "${it.pluginId}${PluginFileSystem.JS_SUFFIX}" }
+                        .filter { it !in fileArchives }
+                }.getOrDefault(emptyList())
+            } else emptyList()
+            (fileArchives + catalogArchives).distinct().sorted()
+        }
+        val trustState = if (packageTrust == null) trustStore.load() else TrustState(emptySet())
 
         val ok = mutableListOf<Entry>()
         val bad = mutableListOf<BrokenJsPlugin>()
@@ -1059,12 +1100,124 @@ class JsPluginLoader(
      * @param reusable 上一轮加载的同一个包。内容哈希与 manifest 都一致且仍受信任时直接复用它，
      *   不再新建运行时——重扫是很频繁的动作，每次都重建会让在途调用全部失效。
      */
+    /** DB 优先盘点时某个插件的状态（来自 `plugin_package*` 缓存）。 */
+    private sealed interface CatalogState {
+        data class Trusted(
+            val manifest: JsPluginManifest,
+            val contentHash: String,
+            val blobHash: String,
+        ) : CatalogState
+        data class Pending(
+            val manifest: JsPluginManifest,
+            val contentHash: String,
+            val reason: String,
+        ) : CatalogState
+        data class Broken(val reason: String) : CatalogState
+    }
+
+    /** 只读 DB 缓存判断包状态；无记录返回 null 走旧读包路径。 */
+    private fun catalogStateFor(pluginId: String): CatalogState? {
+        val store = packageCatalog ?: return null
+        val pkg = runCatching { store.getPackage(pluginId) }.getOrNull() ?: return null
+        if (pkg.trustState == com.lifeboard.shared.repository.sqldelight.SqldelightPluginPackageStore.TRUST_BROKEN) {
+            return CatalogState.Broken("插件包缺失或损坏，请重新安装")
+        }
+        fun parse(json: String): JsPluginManifest? =
+            (JsPluginManifest.parseDetailed(json) as? ParseResult.Success)?.manifest
+        val pendingVersion = pkg.pendingHash?.let { hash ->
+            runCatching { store.getVersion(pluginId, hash) }.getOrNull()
+        }
+        if (pendingVersion != null) {
+            val manifest = parse(pendingVersion.manifestJson)
+            if (manifest == null) return CatalogState.Broken("待确认版本损坏，请重新安装")
+            val reason = if (pkg.activeHash != null &&
+                pkg.trustState == com.lifeboard.shared.repository.sqldelight.SqldelightPluginPackageStore.TRUST_TRUSTED
+            ) "升级待确认" else "尚未信任，确认来源后才会加载"
+            return CatalogState.Pending(manifest, pendingVersion.contentHash.lowercase(), reason)
+        }
+        if (pkg.trustState == com.lifeboard.shared.repository.sqldelight.SqldelightPluginPackageStore.TRUST_TRUSTED) {
+            val active = pkg.activeHash?.let { hash ->
+                runCatching { store.getVersion(pluginId, hash) }.getOrNull()
+            } ?: return CatalogState.Broken("插件版本记录缺失，请重新安装")
+            val manifest = parse(active.manifestJson)
+                ?: return CatalogState.Broken("插件 manifest 缓存损坏，请重新安装")
+            return CatalogState.Trusted(manifest, active.contentHash.lowercase(), active.blobHash)
+        }
+        return null
+    }
+
+    /** 接口版本与能力协商（DB 缓存清单与读包路径共用）。 */
+    private fun manifestRejection(manifest: JsPluginManifest): String? {
+        when (val verdict = JsPluginApi.evaluate(manifest.apiVersion)) {
+            is JsPluginApi.Verdict.TooNew -> return verdict.reason
+            is JsPluginApi.Verdict.Compatible -> {
+                if (verdict.assumed) {
+                    AppLogger.debug(
+                        "JS 插件 ${manifest.id} 未声明 apiVersion，按 v${verdict.declared} 处理"
+                    )
+                }
+            }
+        }
+        val unmet = HostCapabilities.unmet(manifest.requires).toMutableList()
+        if (surfaceReadProvider == null &&
+            HostCapabilities.CTX_SURFACE_READ in manifest.requires
+        ) {
+            unmet += HostCapabilities.CTX_SURFACE_READ
+        }
+        if (webCookieProvider == null &&
+            HostCapabilities.CTX_AUTH_ENSURE_SESSION in manifest.requires
+        ) {
+            unmet += HostCapabilities.CTX_AUTH_ENSURE_SESSION
+        }
+        if (surfaceJsonProvider == null &&
+            HostCapabilities.CTX_SURFACE_JSON in manifest.requires
+        ) {
+            unmet += HostCapabilities.CTX_SURFACE_JSON
+        }
+        return if (unmet.isEmpty()) null
+        else HostCapabilities.rejectReason(manifest.requires, unmet.distinct())
+    }
+
     private fun loadOne(
         archiveName: String,
         trustState: TrustState,
         reusable: Entry? = null,
     ): LoadResult {
         val idFromName = archiveName.substringBeforeLast('.')
+
+        // Phase 3 DB 优先：有缓存时直接按 DB 元数据判定（不打开 ZIP）。
+        val catalogState = catalogStateFor(idFromName)
+        if (catalogState is CatalogState.Pending) {
+            return LoadResult.Skipped(
+                PendingJsPlugin(
+                    archiveName = archiveName,
+                    packageName = catalogState.manifest.id,
+                    versionName = catalogState.manifest.version,
+                    identity = PluginIdentity(
+                        catalogState.manifest.id,
+                        setOf(catalogState.contentHash.uppercase()),
+                    ),
+                    unsigned = false,
+                    reason = catalogState.reason,
+                )
+            )
+        }
+        if (catalogState is CatalogState.Broken) {
+            return LoadResult.Failure(BrokenJsPlugin(archiveName, catalogState.reason))
+        }
+        if (catalogState is CatalogState.Trusted && lazyInstantiation) {
+            manifestRejection(catalogState.manifest)?.let { reason ->
+                return LoadResult.Failure(BrokenJsPlugin(archiveName, reason))
+            }
+            return LoadResult.Deferred(
+                PendingLaunch(
+                    archiveName,
+                    catalogState.manifest,
+                    catalogState.contentHash,
+                    catalogState.blobHash,
+                )
+            )
+        }
 
         return try {
             // 先读包（只读，不动磁盘）：包可能已被替换，但**没有变化时不能碰解压目录**。
@@ -1073,7 +1226,12 @@ class JsPluginLoader(
             // 个目录从它脚下删掉：Windows 上文件被占用导致解压失败，整批插件被记成
             // broken，列表瞬间变空——用户看到「插件全没了，等任务结束才回来」。
             // 因此删除与解压推迟到「确定要重建运行时」之后。
-            val files = fileSystem.readArchive(archiveName)
+            val files = if (catalogState is CatalogState.Trusted) {
+                runCatching { fileSystem.readBlobArchive(catalogState.blobHash) }.getOrNull()
+                    ?: fileSystem.readArchive(archiveName)
+            } else {
+                fileSystem.readArchive(archiveName)
+            }
             if (files.isEmpty()) {
                 return LoadResult.Failure(BrokenJsPlugin(archiveName, "包里没有脚本文件"))
             }
@@ -1155,7 +1313,17 @@ class JsPluginLoader(
             }
 
             val info = manifest.toPackageInfo(contentHash)
-            when (val verdict = PluginTrust.evaluate(info, trustState)) {
+            val verdictForPackage = if (packageTrust != null) {
+                packageTrust.evaluateIncoming(
+                    manifest.id,
+                    contentHash,
+                    JsPluginManifest.manifestDigest(manifestBytes),
+                    manifest.versionCode,
+                )
+            } else {
+                PluginTrust.evaluate(info, trustState)
+            }
+            when (val verdict = verdictForPackage) {
                 // JS 包的内容哈希必定非空，Unsigned 理论上不会出现；
                 // 真的出现说明 manifest id 与哈希推导异常，按不可信任处理
                 TrustVerdict.Unsigned -> return LoadResult.Skipped(
@@ -1215,24 +1383,81 @@ class JsPluginLoader(
         }
     }
 
-    /** 信任已通过，创建运行时并装配桥接 */
+    /** 信任已通过，创建交互运行时与任务驱动 */
     private fun instantiate(
         archiveName: String,
         manifest: JsPluginManifest,
         files: Map<String, ByteArray>,
         contentHash: String,
     ): LoadResult {
-        val runtime = JsPluginRuntime.create(manifest.id)
+        val sources = pluginSources(files)
+        val taskHolder = arrayOfNulls<PluginTaskRuntime>(1)
+        val built = when (val result = buildRuntime(manifest, sources) { taskHolder[0] }) {
+            is RuntimeBuild.Failed -> return LoadResult.Failure(BrokenJsPlugin(archiveName, result.reason))
+            is RuntimeBuild.Ready -> result.built
+        }
+        val taskSession = AtomicReference<BuiltRuntime?>(null)
+        taskHolder[0] = taskBridge?.let { bridge ->
+            // 带上 pluginId：任务运行期间宿主拒绝卸载/停用该插件
+            PluginTaskRuntime(
+                bridge = bridge,
+                pluginId = manifest.id,
+                onTaskStart = {
+                    when (val result = buildRuntime(manifest, sources) { null }) {
+                        is RuntimeBuild.Ready -> {
+                            taskSession.getAndSet(result.built)?.let(::closeBuiltRuntime)
+                        }
+                        is RuntimeBuild.Failed ->
+                            throw IllegalStateException("任务运行时启动失败：${result.reason}")
+                    }
+                },
+                onTaskEnd = { taskSession.getAndSet(null)?.let(::closeBuiltRuntime) },
+                invokeStep = { context, args ->
+                    taskSession.get()?.plugin?.invokeTaskStep(context, args)
+                },
+            )
+        }
 
-        // 只把 .js 文件作为模块注册；manifest 已在上面消费掉
-        val sources = files
-            // 只把包根脚本当模块；web/** 与 surface/** 是浏览器资源，不进 QuickJS 模块图
-            .filterKeys {
-                it.endsWith(".js") &&
-                    !it.startsWith(PluginFileSystem.WEB_DIR) &&
-                    !it.startsWith(PluginFileSystem.SURFACE_DIR)
-            }
-            .mapValues { it.value.toString(Charsets.UTF_8) }
+        // 记录配方：进入延迟模式后若运行时被回收，靠它重建
+        launchRecipes = launchRecipes + (manifest.id to PendingLaunch(
+            archiveName = archiveName,
+            manifest = manifest,
+            contentHash = contentHash,
+        ))
+
+        return LoadResult.Success(
+            Entry(
+                plugin = JsLoadedPlugin(
+                    packageInfo = manifest.toPackageInfo(contentHash),
+                    archiveName = archiveName,
+                    plugin = built.plugin,
+                ),
+                runtime = built.runtime,
+                httpBridge = built.httpBridge,
+                wsBridge = built.wsBridge,
+                liveBridge = built.liveBridge,
+                taskRuntime = taskHolder[0],
+                contentHash = contentHash,
+                manifest = manifest,
+            )
+        )
+    }
+
+    /** 提取进 QuickJS 的源码模块：只收包根 .js，web 与 surface 子目录是浏览器资源。 */
+    private fun pluginSources(files: Map<String, ByteArray>): Map<String, String> =
+        files.filterKeys {
+            it.endsWith(".js") &&
+                !it.startsWith(PluginFileSystem.WEB_DIR) &&
+                !it.startsWith(PluginFileSystem.SURFACE_DIR)
+        }.mapValues { it.value.toString(Charsets.UTF_8) }
+
+    /** 一套独立的 QuickJS 运行时 + 桥接；交互运行时与任务运行时各建一套。 */
+    private fun buildRuntime(
+        manifest: JsPluginManifest,
+        sources: Map<String, String>,
+        taskRuntimeProvider: () -> PluginTaskRuntime?,
+    ): RuntimeBuild {
+        val runtime = JsPluginRuntime.create(manifest.id)
 
         // 桥接需要访问「本次调用的 PluginContext」，由适配器在调用时注入，
         // 这里先用一个占位容器，加载完成后由 JsSourcePlugin 接上
@@ -1245,8 +1470,6 @@ class JsPluginLoader(
         // 增量的接收方是 JsSourcePlugin，它要等 start 之后才构造出来。
         // 入口脚本在模块顶层就 emit 是允许的，那时没有实例，按「无人接收」丢弃。
         val streamHolder = arrayOfNulls<JsSourcePlugin>(1)
-        // 任务驱动同样要等插件实例构造后才能绑定 taskStep
-        val taskHolder = arrayOfNulls<PluginTaskRuntime>(1)
 
         // 登录态迁移：真正执行者是 HTTP 桥（持有本插件 CookieJar），它在后面才构造，
         // 所以这里用一个延迟到调用时才取 holder 的 lambda。
@@ -1276,7 +1499,7 @@ class JsPluginLoader(
                 hostAsyncRunner = { block ->
                     runtime.hostAsync(block) { json -> json }
                 },
-                taskRuntimeProvider = { taskHolder[0] },
+                taskRuntimeProvider = taskRuntimeProvider,
                 surfaceReadProvider = surfaceReadProvider,
                 // 未声明就不放行：读取站点内容是敏感能力，必须先写进 manifest
                 surfaceReadDeclared =
@@ -1371,13 +1594,13 @@ class JsPluginLoader(
         if (startResult.isFailure) {
             runtime.close()
             val reason = startResult.exceptionOrNull()?.message ?: "入口脚本执行失败"
-            return LoadResult.Failure(BrokenJsPlugin(archiveName, reason))
+            return RuntimeBuild.Failed(reason)
         }
 
         val contextBridge = bridgeHolder[0]
             ?: run {
                 runtime.close()
-                return LoadResult.Failure(BrokenJsPlugin(archiveName, "桥接初始化失败"))
+                return RuntimeBuild.Failed("桥接初始化失败")
             }
 
         val plugin = JsSourcePlugin(
@@ -1393,36 +1616,41 @@ class JsPluginLoader(
             pinnedCaSha256 = manifest.pinnedCaSha256,
         )
         streamHolder[0] = plugin
-        taskHolder[0] = taskBridge?.let { bridge ->
-            // 带上 pluginId：任务运行期间宿主拒绝卸载/停用该插件
-            PluginTaskRuntime(bridge, manifest.id) { context, args ->
-                plugin.invokeTaskStep(context, args)
-            }
-        }
-
-        // 记录配方：进入延迟模式后若运行时被回收，靠它重建
-        launchRecipes = launchRecipes + (manifest.id to PendingLaunch(
-            archiveName = archiveName,
-            manifest = manifest,
-            contentHash = contentHash,
-        ))
-
-        return LoadResult.Success(
-            Entry(
-                plugin = JsLoadedPlugin(
-                    packageInfo = manifest.toPackageInfo(contentHash),
-                    archiveName = archiveName,
-                    plugin = plugin,
-                ),
+        return RuntimeBuild.Ready(
+            BuiltRuntime(
                 runtime = runtime,
+                plugin = plugin,
                 httpBridge = httpHolder[0],
                 wsBridge = wsHolder[0],
                 liveBridge = liveHolder[0],
-                taskRuntime = taskHolder[0],
-                contentHash = contentHash,
-                manifest = manifest,
             )
         )
+    }
+
+    private sealed interface RuntimeBuild {
+        data class Ready(val built: BuiltRuntime) : RuntimeBuild
+        data class Failed(val reason: String) : RuntimeBuild
+    }
+
+    /** 一套独立运行时与需要显式关闭的桥接；交互运行时与任务运行时各持有自己的实例。 */
+    private data class BuiltRuntime(
+        val runtime: JsPluginRuntime,
+        val plugin: JsSourcePlugin,
+        val httpBridge: JsHttpBridge?,
+        val wsBridge: JsWebSocketBridge?,
+        val liveBridge: JsLiveBridge?,
+    )
+
+    /** 关闭任务专用运行时：先撤外部连接再关运行时，顺序与 closeEntry 一致。 */
+    private fun closeBuiltRuntime(built: BuiltRuntime) {
+        runCatching { built.httpBridge?.cancelAll() }
+            .onFailure { AppLogger.warn("取消任务运行时 HTTP 请求失败：${it.message}") }
+        runCatching { built.wsBridge?.cancelAll() }
+            .onFailure { AppLogger.warn("关闭任务运行时 WebSocket 失败：${it.message}") }
+        runCatching { built.liveBridge?.closeAll() }
+            .onFailure { AppLogger.warn("关闭任务运行时实时订阅失败：${it.message}") }
+        runCatching { built.runtime.close() }
+            .onFailure { AppLogger.warn("关闭任务运行时失败：${it.message}") }
     }
 
     /**

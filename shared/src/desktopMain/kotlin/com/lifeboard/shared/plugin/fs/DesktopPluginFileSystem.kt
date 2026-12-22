@@ -71,6 +71,13 @@ class DesktopPluginFileSystem(
         return result
     }
 
+    override fun readBlobArchive(blobHash: String): Map<String, ByteArray>? {
+        val file = runCatching { PluginStorePaths.packagePath(baseDir, blobHash) }.getOrNull()
+            ?: return null
+        if (!file.isFile) return null
+        return PluginStorePaths.readZipEntries(file, file.name)
+    }
+
     override fun extractArchive(archiveName: String): String {
         val target = File(root(), archiveName.substringBeforeLast('.'))
 

@@ -1,0 +1,110 @@
+-- 插件包元数据、版本缓存与应用设置（schema v26）。
+--
+-- 设计要点：
+-- - plugin_package 一行代表一个插件当前状态：active/pending 指针、启停、信任状态与防降级基线；
+-- - plugin_package_version 按 blobHash（ZIP 字节哈希）保存不可变版本与 manifest 缓存；
+--   contentHash 与 manifestDigest 共同决定是否需要重新确认信任；
+-- - app_setting 取代 SettingsStore 的分散键值存储；valueType 由双端共享契约维护。
+
+CREATE TABLE `plugin_package` (
+    `pluginId` TEXT NOT NULL,
+    `activeHash` TEXT,
+    `pendingHash` TEXT,
+    `enabled` INTEGER NOT NULL DEFAULT 1,
+    `trustState` TEXT NOT NULL DEFAULT 'none',
+    `highestVersionCode` INTEGER NOT NULL DEFAULT 0,
+    `installedAt` INTEGER NOT NULL,
+    `trustedAt` INTEGER,
+    `updatedAt` INTEGER NOT NULL,
+    PRIMARY KEY(`pluginId`)
+);
+
+CREATE TABLE `plugin_package_version` (
+    `pluginId` TEXT NOT NULL,
+    `blobHash` TEXT NOT NULL,
+    `contentHash` TEXT NOT NULL,
+    `manifestDigest` TEXT NOT NULL DEFAULT '',
+    `versionName` TEXT NOT NULL DEFAULT '',
+    `versionCode` INTEGER NOT NULL DEFAULT 0,
+    `manifestJson` TEXT NOT NULL DEFAULT '',
+    `logoDataUri` TEXT NOT NULL DEFAULT '',
+    `manifestParserVersion` INTEGER NOT NULL DEFAULT 0,
+    `sizeBytes` INTEGER NOT NULL DEFAULT 0,
+    `installedAt` INTEGER NOT NULL,
+    `trustedAt` INTEGER,
+    `revokedAt` INTEGER,
+    PRIMARY KEY(`pluginId`, `blobHash`)
+);
+
+CREATE INDEX IF NOT EXISTS `index_plugin_package_version_content`
+    ON `plugin_package_version` (`pluginId`, `contentHash`);
+
+CREATE INDEX IF NOT EXISTS `index_plugin_package_version_manifest`
+    ON `plugin_package_version` (`pluginId`, `contentHash`, `manifestDigest`);
+
+CREATE TABLE `app_setting` (
+    `key` TEXT NOT NULL,
+    `value` TEXT NOT NULL,
+    `valueType` TEXT NOT NULL DEFAULT 'string',
+    `updatedAt` INTEGER NOT NULL,
+    PRIMARY KEY(`key`)
+);
+
+-- ============ 插件包查询 ============
+
+selectPluginPackages:
+SELECT * FROM `plugin_package` ORDER BY `pluginId` ASC;
+
+selectPluginPackage:
+SELECT * FROM `plugin_package` WHERE `pluginId` = ?;
+
+upsertPluginPackage:
+INSERT OR REPLACE INTO `plugin_package`
+    (`pluginId`, `activeHash`, `pendingHash`, `enabled`, `trustState`,
+     `highestVersionCode`, `installedAt`, `trustedAt`, `updatedAt`)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+deletePluginPackage:
+DELETE FROM `plugin_package` WHERE `pluginId` = ?;
+
+-- ============ 插件包版本查询 ============
+
+selectPluginVersions:
+SELECT * FROM `plugin_package_version`
+WHERE `pluginId` = ?
+ORDER BY `installedAt` DESC, `blobHash` ASC;
+
+selectPluginVersion:
+SELECT * FROM `plugin_package_version`
+WHERE `pluginId` = ? AND `blobHash` = ?;
+
+upsertPluginVersion:
+INSERT OR REPLACE INTO `plugin_package_version`
+    (`pluginId`, `blobHash`, `contentHash`, `manifestDigest`, `versionName`,
+     `versionCode`, `manifestJson`, `logoDataUri`, `manifestParserVersion`, `sizeBytes`,
+     `installedAt`, `trustedAt`, `revokedAt`)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+deletePluginVersions:
+DELETE FROM `plugin_package_version` WHERE `pluginId` = ?;
+
+deletePluginVersion:
+DELETE FROM `plugin_package_version` WHERE `pluginId` = ? AND `blobHash` = ?;
+
+-- ============ 应用设置查询 ============
+
+containsSetting:
+SELECT COUNT(*) FROM `app_setting` WHERE `key` = ?;
+
+selectSettingValue:
+SELECT `value` FROM `app_setting` WHERE `key` = ?;
+
+selectSettingType:
+SELECT `valueType` FROM `app_setting` WHERE `key` = ?;
+
+upsertSetting:
+INSERT OR REPLACE INTO `app_setting` (`key`, `value`, `valueType`, `updatedAt`)
+VALUES (?, ?, ?, ?);
+
+deleteSetting:
+DELETE FROM `app_setting` WHERE `key` = ?;

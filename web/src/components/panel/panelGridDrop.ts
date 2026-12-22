@@ -197,15 +197,8 @@ export function resolveFreePlacement(args: {
     for (const gap of gaps) {
       if (pAxis < gap.lo || pAxis > gap.hi) continue
       const distance = Math.abs(pAxis - gap.at)
-      // 只保护当前间隙两侧的直接邻卡中间60%，留给原位叠放；同列其他行的卡不参与本次判定。
-      const inProtectedCenter = [gap.before, gap.after].some((owner) => {
-        const i = owner
-        if (!i || i.w !== self.w || i.h !== self.h || i.x !== self.x) return false
-        const o0 = origin + i[main] * mainPx
-        const o1 = o0 + i[main === 'y' ? 'h' : 'w'] * mainPx
-        return pAxis >= o0 + (o1 - o0) * STACK_CENTER_EDGE_RATIO && pAxis <= o1 - (o1 - o0) * STACK_CENTER_EDGE_RATIO
-      })
-      if (inProtectedCenter) continue
+      // 锚点已改为被拖卡片的几何位置（非手指坐标），叠放意图由手指路径（findDropTarget）单独判定，
+      // 这里不再需要为同尺寸邻卡中心留保护带；间隙带之外的死区天然不触发。
       const beforeStack = gap.before ? stackForAnchor.get(gap.before.id) ?? null : null
       const afterStack = gap.after ? stackForAnchor.get(gap.after.id) ?? null : null
       const edgeStack = beforeStack ?? afterStack

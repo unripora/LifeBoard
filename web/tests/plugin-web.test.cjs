@@ -67,6 +67,20 @@ for (const resetAll of [false, true]) {
   });
 }
 
+test('surface 解析命中缓存并后台重解析，变化在下次进入生效', async () => {
+  const { store, key, requests } = fixture();
+  const first = store.getState().resolveSurface('demo');
+  requests[0].resolve(page('old')); await first;
+  const cached = await store.getState().resolveSurface('demo');
+  assert.equal(cached.resolutionId, 'old');
+  assert.equal(requests.length, 2, '命中缓存时应在后台重解析');
+  requests[1].resolve(page('new'));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(store.getState().pages[key('demo', '', 'surface')].resolutionId, 'old');
+  const next = await store.getState().resolveSurface('demo');
+  assert.equal(next.resolutionId, 'new');
+});
+
 test('view 页面仍合并在途请求，完成后命中缓存', async () => {
   const { store, requests } = fixture();
   const first = store.getState().load('demo');

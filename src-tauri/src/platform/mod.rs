@@ -7,5 +7,8 @@
 
 pub mod dialog;
 pub mod files;
+pub mod migration;
+pub mod plugin_store;
 pub mod prefs;
+pub mod storage_maintenance;
 pub mod secret;

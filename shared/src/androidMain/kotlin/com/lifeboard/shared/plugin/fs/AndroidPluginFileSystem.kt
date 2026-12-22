@@ -76,6 +76,13 @@ class AndroidPluginFileSystem(
         return result
     }
 
+    override fun readBlobArchive(blobHash: String): Map<String, ByteArray>? {
+        val file = runCatching { PluginStorePaths.packagePath(filesDir, blobHash) }.getOrNull()
+            ?: return null
+        if (!file.isFile) return null
+        return PluginStorePaths.readZipEntries(file, file.name)
+    }
+
     override fun extractArchive(archiveName: String): String {
         val target = File(root(), archiveName.substringBeforeLast('.'))
 

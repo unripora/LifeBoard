@@ -71,8 +71,16 @@ class AndroidPluginHost(
 
     override fun snapshots(): StateFlow<PluginList> = PluginManager.snapshots(appContext)
 
+    /**
+     * 列表刷新只读内存中的已加载快照，不再触发 `JsPluginLoader.scan()`。
+     *
+     * 扫描会在注册表上重建运行时并打开插件包，代价远高于一次列表查询：
+     * 每次 `plugin.page` 都重扫会让列表首屏被磁盘与解包拖慢。插件的增删改
+     * 已经由启动、目录监听、安装/信任路径各自调用 `PluginManager.refresh()`
+     * 更新缓存，这里直接取缓存即可。
+     */
     override suspend fun refresh(): List<PluginSummary> = withContext(Dispatchers.IO) {
-        PluginManager.refresh(appContext)
+        PluginManager.loadedOrScan(appContext)
             .map { loaded ->
                 PluginSummary(
                     pluginId = loaded.pluginId,

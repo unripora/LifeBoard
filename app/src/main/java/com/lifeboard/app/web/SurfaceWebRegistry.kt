@@ -15,10 +15,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 
 /**
- * 进程级沉浸页注册表。
+ * 进程级沉浸页注册表（多会话）。
  *
- * 管理当前内嵌页面控制器、瞬态取数页面与页面读取/同源取数的限流入口；
- * 事件经 [Host] 回传宿主（`WebShellActivity`）再发到前端桥。
+ * 管理多个内嵌页面控制器：同一时刻只有一个前台可见（active），其余折叠保活；
+ * `surfaceId` 由宿主生成、单调递增且不复用，事件与定向命令（show/minimize/close）
+ * 都按它归属。瞬态取数页面与读取/同源取数的限流入口保持不变。
  */
 object SurfaceWebRegistry {
 
@@ -40,10 +41,12 @@ object SurfaceWebRegistry {
         val sessionId: String,
     )
 
-    data class OpenResult(val reused: Boolean, val sessionId: String)
+    data class OpenResult(val reused: Boolean, val sessionId: String, val surfaceId: String)
 
     /** 地址长度上限：正常站点地址远小于此，超长视为异常输入 */
     private const val MAX_URL_LENGTH = 2048
+    /** 默认活跃会话上限 */
+    const val MAX_SESSIONS = 3
     private const val READ_LIMIT_PER_MINUTE = 30
     private const val JSON_LIMIT_PER_MINUTE = 30
 
@@ -59,8 +62,14 @@ object SurfaceWebRegistry {
 
     @Volatile
     private var host: Host? = null
-    @Volatile
-    private var current: SurfaceWebContent? = null
+    private val lock = Any()
+    /** surfaceId → 控制器；按创建顺序保存，末尾通常是最近的 */
+    private val surfaces = LinkedHashMap<String, SurfaceWebContent>()
+    /** 自然键（pluginId + instanceId）→ surfaceId；同键复用同一会话 */
+    private val keyToSurface = HashMap<String, String>()
+    private var activeId: String? = null
+    private var nextSurfaceSeq = 0L
+
     @Volatile
     private var transient: SurfaceWebContent? = null
     private var transientDrained = false
@@ -70,7 +79,12 @@ object SurfaceWebRegistry {
 
     private val callbacks = object : SurfaceCallbacks {
         override fun onVisibilityChanged(controller: SurfaceWebContent, visible: Boolean) {
-            if (!controller.transient) host?.setSurfaceVisible(visible)
+            if (controller.transient) return
+            if (visible) {
+                if (isActive(controller)) host?.setSurfaceVisible(true)
+            } else if (isActive(controller)) {
+                host?.setSurfaceVisible(false)
+            }
         }
 
         override fun onMinimized(
@@ -80,48 +94,43 @@ object SurfaceWebRegistry {
             snapshot: String?,
         ) {
             if (controller.transient) return
-            emit(
-                "surface.container.minimized",
-                buildJsonObject {
-                    put("pluginId", pluginId)
-                    if (sessionId.isNotEmpty()) put("sessionId", sessionId)
-                    if (!snapshot.isNullOrEmpty()) put("snapshot", snapshot)
-                },
-            )
+            val payload = eventPayload(controller).let { base ->
+                if (!snapshot.isNullOrEmpty()) {
+                    buildJsonObject {
+                        base.forEach { (key, value) -> put(key, value) }
+                        put("snapshot", snapshot)
+                    }
+                } else {
+                    base
+                }
+            }
+            synchronized(lock) {
+                if (activeId == controller.surfaceId) activeId = null
+            }
+            emit("surface.container.minimized", payload)
         }
 
         override fun onClosed(controller: SurfaceWebContent, pluginId: String, sessionId: String) {
             if (controller.transient) return
-            if (current === controller) current = null
-            emit(
-                "surface.container.closed",
-                buildJsonObject {
-                    put("pluginId", pluginId)
-                    if (sessionId.isNotEmpty()) put("sessionId", sessionId)
-                },
-            )
+            val payload = eventPayload(controller)
+            synchronized(lock) {
+                surfaces.remove(controller.surfaceId)
+                val key = keyOf(controller.pluginId, controller.instanceId)
+                if (keyToSurface[key] == controller.surfaceId) keyToSurface.remove(key)
+                if (activeId == controller.surfaceId) activeId = null
+            }
+            host?.setSurfaceVisible(activeId != null)
+            emit("surface.container.closed", payload)
         }
 
         override fun onPageLoaded(controller: SurfaceWebContent, pluginId: String, sessionId: String) {
             if (controller.transient) return
-            emit(
-                "surface.container.loaded",
-                buildJsonObject {
-                    put("pluginId", pluginId)
-                    if (sessionId.isNotEmpty()) put("sessionId", sessionId)
-                },
-            )
+            emit("surface.container.loaded", eventPayload(controller))
         }
 
         override fun onCloseRequested(controller: SurfaceWebContent, pluginId: String, sessionId: String) {
             if (controller.transient) return
-            emit(
-                "surface.container.closeRequested",
-                buildJsonObject {
-                    put("pluginId", pluginId)
-                    if (sessionId.isNotEmpty()) put("sessionId", sessionId)
-                },
-            )
+            emit("surface.container.closeRequested", eventPayload(controller))
         }
 
         override fun onPageFinished(controller: SurfaceWebContent, url: String) {
@@ -129,9 +138,26 @@ object SurfaceWebRegistry {
         }
 
         override fun onFinishRequested(controller: SurfaceWebContent) {
-            closeController(controller, failPending = true)
+            if (controller.transient) {
+                closeTransient(controller, failPending = true)
+            } else {
+                close(controller.surfaceId)
+            }
         }
     }
+
+    private fun keyOf(pluginId: String, instanceId: String): String = "$pluginId\u0000$instanceId"
+
+    private fun isActive(controller: SurfaceWebContent): Boolean =
+        synchronized(lock) { activeId == controller.surfaceId }
+
+    private fun eventPayload(controller: SurfaceWebContent): JsonObject =
+        buildJsonObject {
+            put("pluginId", controller.pluginId)
+            put("instanceId", controller.instanceId)
+            if (controller.surfaceId.isNotEmpty()) put("surfaceId", controller.surfaceId)
+            if (controller.sessionId.isNotEmpty()) put("sessionId", controller.sessionId)
+        }
 
     private fun emit(event: String, payload: JsonObject) {
         host?.emitSurfaceEvent(event, payload)
@@ -148,9 +174,14 @@ object SurfaceWebRegistry {
         if (host !== target) return
         // 先摘掉宿主，销毁过程中的事件不再往已销毁的界面桥里推
         host = null
-        val visible = current
-        current = null
-        visible?.destroy()
+        val all = synchronized(lock) {
+            val list = surfaces.values.toList()
+            surfaces.clear()
+            keyToSurface.clear()
+            activeId = null
+            list
+        }
+        all.forEach { it.destroy() }
         val pending = transient
         transient = null
         transientDrained = false
@@ -162,9 +193,17 @@ object SurfaceWebRegistry {
     fun open(host: Host, request: OpenRequest): OpenResult? {
         if (request.pluginId.isBlank() || !isLoadableUrl(request.url)) return null
         bindHost(host)
-        val existing = current
-        if (existing != null && !existing.isDestroyed) {
-            if (existing.pluginId == request.pluginId && existing.instanceId == request.instanceId) {
+        val key = keyOf(request.pluginId, request.instanceId)
+        var previousActive: SurfaceWebContent? = null
+        val created: SurfaceWebContent
+        var surfaceId: String
+        var reused: Boolean
+        var existingToShow: SurfaceWebContent? = null
+
+        synchronized(lock) {
+            val existingId = keyToSurface[key]
+            val existing = existingId?.let { surfaces[it] }?.takeIf { !it.isDestroyed }
+            if (existing != null) {
                 existing.reuse(
                     request.pluginId,
                     request.instanceId,
@@ -173,78 +212,176 @@ object SurfaceWebRegistry {
                     request.options,
                     request.sessionId,
                 )
-                return OpenResult(reused = true, sessionId = request.sessionId)
+                surfaceId = existing.surfaceId
+                reused = true
+                val prevId = activeId
+                if (prevId != null && prevId != surfaceId) {
+                    previousActive = surfaces[prevId]
+                }
+                activeId = surfaceId
+                existingToShow = existing
+                created = existing // 占位，下面直接返回
+            } else {
+                if (surfaces.size >= MAX_SESSIONS) return null
+                surfaceId = "surface-${++nextSurfaceSeq}"
+                created = SurfaceWebContent(
+                    activity = host.activity,
+                    transient = false,
+                    pluginIdArg = request.pluginId,
+                    instanceIdArg = request.instanceId,
+                    urlArg = request.url,
+                    resolutionIdArg = request.resolutionId,
+                    optionsArg = request.options,
+                    sessionIdArg = request.sessionId,
+                    callbacks = callbacks,
+                    surfaceIdArg = surfaceId,
+                )
+                surfaces[surfaceId] = created
+                keyToSurface[key] = surfaceId
+                val prevId = activeId
+                if (prevId != null) {
+                    previousActive = surfaces[prevId]
+                }
+                activeId = surfaceId
+                reused = false
             }
-            current = null
-            existing.destroy()
         }
-        val controller = SurfaceWebContent(
-            activity = host.activity,
-            transient = false,
-            pluginIdArg = request.pluginId,
-            instanceIdArg = request.instanceId,
-            urlArg = request.url,
-            resolutionIdArg = request.resolutionId,
-            optionsArg = request.options,
-            sessionIdArg = request.sessionId,
-            callbacks = callbacks,
-        )
-        current = controller
-        host.attachSurface(controller.rootView)
-        controller.start()
-        return OpenResult(reused = false, sessionId = request.sessionId)
+        val previous = previousActive
+        if (previous != null && previous !== created && !previous.isMinimized) {
+            previous.minimize()
+        }
+        if (reused) {
+            existingToShow?.show()
+            host.setSurfaceVisible(true)
+        } else {
+            host.attachSurface(created.rootView)
+            created.start()
+            host.setSurfaceVisible(true)
+        }
+        return OpenResult(reused = reused, sessionId = request.sessionId, surfaceId = surfaceId)
     }
 
-    fun closeCurrent(): Boolean {
-        val controller = current ?: return false
-        current = null
+    /** 关闭指定会话；不传 surfaceId 时关闭当前前台会话；幂等 */
+    fun close(surfaceId: String? = null): Boolean {
+        val targetId = surfaceId?.takeIf { it.isNotBlank() } ?: synchronized(lock) { activeId }
+        ?: return false
+        val controller = synchronized(lock) {
+            val found = surfaces[targetId] ?: return false
+            surfaces.remove(targetId)
+            val key = keyOf(found.pluginId, found.instanceId)
+            if (keyToSurface[key] == targetId) keyToSurface.remove(key)
+            if (activeId == targetId) activeId = null
+            found
+        }
         controller.destroy()
+        host?.setSurfaceVisible(activeId != null)
         return true
     }
 
-    fun minimizeCurrent(): Boolean = current?.minimize() ?: false
+    /** 折叠指定会话；不传 surfaceId 时折叠当前前台会话 */
+    fun minimize(surfaceId: String? = null): Boolean {
+        val targetId = surfaceId?.takeIf { it.isNotBlank() } ?: synchronized(lock) { activeId }
+        ?: return false
+        val controller = synchronized(lock) {
+            if (activeId == targetId) activeId = null
+            surfaces[targetId]
+        } ?: return false
+        val minimized = controller.minimize()
+        if (minimized) host?.setSurfaceVisible(activeId != null)
+        return minimized
+    }
+
+    /** 恢复指定折叠会话为前台：旧前台折叠保活，新前台置顶显示 */
+    fun show(surfaceId: String): Boolean {
+        val targetId = surfaceId.trim()
+        var previous: SurfaceWebContent? = null
+        val target = synchronized(lock) {
+            val found = surfaces[targetId]?.takeIf { !it.isDestroyed } ?: return false
+            if (activeId != targetId) {
+                previous = activeId?.let { surfaces[it] }
+                activeId = targetId
+            }
+            found
+        }
+        previous?.let { if (!it.isMinimized) it.minimize() }
+        target.show()
+        host?.setSurfaceVisible(true)
+        return true
+    }
+
+    fun closeCurrent(): Boolean = close(null)
+
+    fun minimizeCurrent(): Boolean = minimize(null)
 
     fun handleBackIfVisible(): Boolean {
-        val controller = current ?: return false
+        val controller = synchronized(lock) { activeId?.let { surfaces[it] } } ?: return false
         if (!controller.isVisible()) return false
         return controller.handleBack()
     }
 
     fun deliverHostEvent(event: String, payload: JsonElement?) {
-        current?.deliverHostEvent(event, payload)
+        val controller = synchronized(lock) { activeId?.let { surfaces[it] } } ?: return
+        controller.deliverHostEvent(event, payload)
     }
 
     fun onHostStart() {
-        current?.onHostStart()
+        snapshotAll().forEach { it.onHostStart() }
         transient?.onHostStart()
     }
 
     fun onHostStop() {
-        current?.onHostStop()
+        snapshotAll().forEach { it.onHostStop() }
         transient?.onHostStop()
     }
 
     fun onHostResume() {
-        current?.onHostResume()
+        snapshotAll().forEach { it.onHostResume() }
     }
 
     fun onHostPause() {
-        current?.onHostPause()
+        snapshotAll().forEach { it.onHostPause() }
         transient?.onHostPause()
     }
 
+    /** 当前全部非瞬态控制器，active 优先 */
+    private fun snapshotAll(): List<SurfaceWebContent> = synchronized(lock) {
+        val active = activeId?.let { surfaces[it] }
+        if (active == null) surfaces.values.toList()
+        else listOf(active) + surfaces.values.filter { it !== active }
+    }
+
     /**
-     * 宿主读取当前站点页面的结构化信息（只读、按分钟限流、结果限 64KB）。
+     * 按插件 + 实例挑选控制器。
+     *
+     * - `instanceId` 非空时精确匹配；
+     * - 未指定实例时优先默认实例（空串）；同插件多实例且无默认实例时拒绝猜测，返回 null。
+     */
+    private fun findController(pluginId: String, instanceId: String?): SurfaceWebContent? {
+        val candidates = snapshotAll().filter {
+            !it.isDestroyed && !it.isPluginPage && it.pluginId == pluginId &&
+                (instanceId == null || it.instanceId == instanceId)
+        }
+        if (instanceId != null) return candidates.firstOrNull()
+        return candidates.firstOrNull { it.instanceId.isEmpty() }
+            ?: candidates.singleOrNull()
+    }
+
+    /**
+     * 宿主读取站点页面的结构化信息（只读、按分钟限流、结果限 64KB）。
      * 返回 false 表示没有可用容器、目标不是外站，或已触发限流。
      */
     fun readActive(
         spec: JsonObject,
         expectPluginId: String? = null,
+        instanceId: String? = null,
         callback: (String) -> Unit,
     ): Boolean {
-        val controller = current ?: return false
+        val controller = if (expectPluginId == null) {
+            synchronized(lock) { activeId?.let { surfaces[it] } }
+        } else {
+            findController(expectPluginId, instanceId)
+        } ?: return false
         if (controller.isPluginPage || controller.isDestroyed) return false
-        if (expectPluginId != null && controller.pluginId != expectPluginId) return false
         if (!permit(READ_LIMIT_PER_MINUTE)) return false
         controller.readPage(spec, callback)
         return true
@@ -253,23 +390,22 @@ object SurfaceWebRegistry {
     /**
      * 发起同源 GET 取 JSON。
      *
-     * 优先复用当前打开的、属于该插件的沉浸页；没有时静默创建一个不挂载的
-     * 一次性页面，取完即销毁，不打扰用户。
+     * 优先复用已打开（前台或折叠）且属于该插件的沉浸页；没有时静默创建一个
+     * 不挂载的一次性页面，取完即销毁，不打扰用户。
      */
     fun fetchJsonWithOptions(
         url: String,
         expectPluginId: String,
         options: SurfaceLaunchOptions,
+        instanceId: String? = null,
         callback: (String) -> Unit,
     ): Boolean {
         if (!permit(JSON_LIMIT_PER_MINUTE)) {
             callback(errorJson("页面取数过于频繁，请稍后再试"))
             return false
         }
-        val active = current
-        if (active != null && !active.isPluginPage && !active.isDestroyed &&
-            active.pluginId == expectPluginId
-        ) {
+        val active = findController(expectPluginId, instanceId)
+        if (active != null && !active.isPluginPage && !active.isDestroyed) {
             active.runJsonFetch(url) { raw -> callback(active.decodeJsonFetch(raw)) }
             return true
         }
@@ -288,9 +424,10 @@ object SurfaceWebRegistry {
         pluginId: String,
         url: String,
         options: SurfaceLaunchOptions,
+        instanceId: String? = null,
     ): String = withTimeoutOrNull(45_000) {
         suspendCancellableCoroutine { continuation ->
-            fetchJsonWithOptions(url, pluginId, options) { result ->
+            fetchJsonWithOptions(url, pluginId, options, instanceId) { result ->
                 if (continuation.isActive) continuation.resume(result)
             }
         }
@@ -347,15 +484,6 @@ object SurfaceWebRegistry {
                 if (remaining <= 0) closeTransient(controller, failPending = false)
             }
         }
-    }
-
-    private fun closeController(controller: SurfaceWebContent, failPending: Boolean) {
-        if (controller === current) {
-            current = null
-            controller.destroy()
-            return
-        }
-        closeTransient(controller, failPending)
     }
 
     private fun closeTransient(controller: SurfaceWebContent, failPending: Boolean) {

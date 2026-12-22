@@ -410,7 +410,8 @@ fn inject_skin(app: &AppHandle, resolution_id: Option<&str>, plugin_id: &str) {
 }
 
 /// 最小化：先抓当前画面回发 `surface.container.minimized`，再把窗口缩到任务栏。
-pub fn minimize(app: &AppHandle) -> Value {
+/// 独立窗口路径仍是单实例；`surface_id` 仅为对齐多会话签名。
+pub fn minimize(app: &AppHandle, _surface_id: Option<&str>) -> Value {
     if app.get_webview_window(SURFACE_LABEL).is_none() {
         return json!({ "minimized": false });
     }
@@ -432,7 +433,7 @@ pub fn minimize(app: &AppHandle) -> Value {
 }
 
 /// 关闭当前沉浸窗口；没有窗口时幂等。
-pub fn close(app: &AppHandle) -> Value {
+pub fn close(app: &AppHandle, _surface_id: Option<&str>) -> Value {
     // 窗口销毁前先清掉 surface 窗口的皮肤注册，避免会话表残留脏句柄
     crate::plugins::skin::retire_window(app, SURFACE_LABEL);
     let closed = match app.get_webview_window(SURFACE_LABEL) {
@@ -440,4 +441,18 @@ pub fn close(app: &AppHandle) -> Value {
         None => false,
     };
     json!({ "closed": closed })
+}
+
+/// 独立窗口路径暂不支持多会话切换：恢复当前唯一窗口或返回未找到。
+pub fn show(app: &AppHandle, _surface_id: &str) -> Value {
+    match app.get_webview_window(SURFACE_LABEL) {
+        Some(window) => {
+            let _ = window.unminimize();
+            let _ = window.show();
+            sync_to_main(app);
+            let _ = window.set_focus();
+            json!({ "ok": true, "surfaceId": SURFACE_LABEL })
+        }
+        None => json!({ "ok": false }),
+    }
 }

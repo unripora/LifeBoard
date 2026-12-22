@@ -177,6 +177,10 @@ internal class AndroidSyncService(
                 val packages = PluginPackageSync(
                     com.lifeboard.shared.plugin.fs.AndroidPluginFileSystem(appContext.filesDir),
                     transport,
+                    onPackageWritten = { archiveName ->
+                        com.lifeboard.server.storage.PluginPackageRecords
+                            .recordPendingFromArchive(appContext, archiveName)
+                    },
                 ).run(rootOf(stored), device)
                 stats.put("packagesUploaded", packages.uploaded)
                 stats.put("packagesDownloaded", packages.downloaded)
@@ -234,7 +238,7 @@ internal class AndroidSyncService(
         return restoreEnvelope(response)
     }
 
-    /** 本地备份：导出快照，交给界面层用 SAF 写文件。 */
+    /** 本地备份：导出统一 `.lbbackup.zip`，交给界面层用 SAF 写文件。 */
     private suspend fun localBackup(files: SyncFileAccess?): String {
         val access = files ?: return err("SYNC_FILE_UNAVAILABLE", "当前界面不支持选择文件")
         if (!RustCoreRuntime.available) return err("SYNC_UNAVAILABLE", "当前内核不支持同步")
@@ -248,38 +252,61 @@ internal class AndroidSyncService(
             Base64.decode(core.optString("data"), Base64.NO_WRAP)
         }.getOrNull() ?: return err("SYNC_CODEC_ERROR", "导出数据解码失败")
 
-        val name = "lifeboard-backup-${System.currentTimeMillis()}.json.gz"
+        val name = core.optString("name").ifEmpty {
+            "lifeboard-backup-${System.currentTimeMillis()}.lbbackup.zip"
+        }
         return when (access.save(name, bytes)) {
             null -> ok(JSONObject().put("cancelled", true))
-            true -> ok(JSONObject().put("cancelled", false).put("size", bytes.size))
+            true -> ok(JSONObject().put("cancelled", false).put("size", bytes.size).put("name", name))
             false -> err("SYNC_IO_ERROR", "写入备份文件失败")
         }
     }
 
-    /** 本地恢复：先保存当前状态，再用所选文件整体恢复。 */
+    /** 本地恢复：`.lbbackup.zip` 校验暂存后重启应用应用；旧 `.json.gz` 快照保留兼容。 */
     private suspend fun localRestore(files: SyncFileAccess?): String {
         val access = files ?: return err("SYNC_FILE_UNAVAILABLE", "当前界面不支持选择文件")
         if (!RustCoreRuntime.available) return err("SYNC_UNAVAILABLE", "当前内核不支持同步")
         val bytes = access.open() ?: return ok(JSONObject().put("cancelled", true))
+        val isZip = bytes.size >= 4 &&
+            bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte() &&
+            bytes[2] == 0x03.toByte() && bytes[3] == 0x04.toByte()
 
-        // 恢复前把当前状态写到本地安全备份，误操作后可再恢复回来
-        val export = RustCoreRuntime.syncExportLocal(AndroidSyncConfig.deviceId(settings))
-            ?: return err("SYNC_UNAVAILABLE", "当前内核不支持同步")
-        val current = parseEnvelope(export)
-            ?: return err("SYNC_CODEC_ERROR", "无法读取恢复前备份")
-        if (!current.optBoolean("ok")) return passError(current)
-        runCatching {
-            val data = current.getString("data")
-            require(data.isNotEmpty()) { "备份内容为空" }
-            syncDir.mkdirs()
-            File(syncDir, "before-restore.json.gz").writeBytes(Base64.decode(data, Base64.NO_WRAP))
-        }.onFailure {
-            return err("SYNC_IO_ERROR", "无法保存恢复前备份：${it.message}")
+        if (!isZip) {
+            // 旧 .json.gz 快照：恢复前把当前状态写到本地安全备份
+            val export = RustCoreRuntime.syncExportLocal(AndroidSyncConfig.deviceId(settings))
+                ?: return err("SYNC_UNAVAILABLE", "当前内核不支持同步")
+            val current = parseEnvelope(export)
+                ?: return err("SYNC_CODEC_ERROR", "无法读取恢复前备份")
+            if (!current.optBoolean("ok")) return passError(current)
+            runCatching {
+                val data = current.getString("data")
+                require(data.isNotEmpty()) { "备份内容为空" }
+                syncDir.mkdirs()
+                File(syncDir, "before-restore.json.gz").writeBytes(Base64.decode(data, Base64.NO_WRAP))
+            }.onFailure {
+                return err("SYNC_IO_ERROR", "无法保存恢复前备份：${it.message}")
+            }
         }
 
         val response = applyWithPlatformSync {
             RustCoreRuntime.syncImportLocal(bytes)
         } ?: return err("SYNC_UNAVAILABLE", "当前内核不支持同步")
+        val core = parseEnvelope(response)
+            ?: return err("SYNC_CODEC_ERROR", "恢复结果不是合法 JSON")
+        if (!core.optBoolean("ok")) return passError(core)
+        if (core.optBoolean("staged") || core.optBoolean("restartRequired")) {
+            return ok(
+                JSONObject()
+                    .put("cancelled", false)
+                    .put("staged", true)
+                    .put("restartRequired", true)
+                    .put("backupName", core.optString("backupName"))
+                    .put("rows", 0)
+                    .put("schema", core.optInt("schema"))
+                    .put("blobsRestored", core.optInt("blobsRestored"))
+                    .put("containsSecrets", core.optBoolean("containsSecrets")),
+            )
+        }
         return restoreEnvelope(response)
     }
 

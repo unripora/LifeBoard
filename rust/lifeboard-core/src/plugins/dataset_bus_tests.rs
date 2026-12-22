@@ -107,6 +107,8 @@ fn package(id: &str, manifest_extra: &str, script: &str) -> PluginPackage {
         manifest,
         modules: vec![("main.js".to_string(), script.to_string())],
         content_hash: String::new(),
+        manifest_digest: String::new(),
+        manifest_json: String::new(),
         logo_data_uri: None,
     }
 }

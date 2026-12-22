@@ -277,9 +277,39 @@ impl CoreHandle {
         sync::export_local_ffi(&self._services, device_id)
     }
 
-    /// 用本地备份文件恢复。
+    /// 用本地备份文件恢复（旧快照格式，只读兼容）。
     pub fn sync_import_local(&self, data: Vec<u8>) -> String {
         sync::import_local_ffi(&self._services, data)
+    }
+
+    /// Phase 4：创建 `.lbbackup.zip` 本地备份（`data_root` 为应用私有数据根）。
+    pub fn local_backup_zip(&self, device_id: String, source: String, data_root: String) -> String {
+        sync::local_backup_zip_ffi(&self._services, device_id, source, data_root)
+    }
+
+    /// Phase 4：校验并暂存本地备份，下一次启动时应用。
+    pub fn local_restore_zip(
+        &self,
+        device_id: String,
+        data_root: String,
+        data: Vec<u8>,
+    ) -> String {
+        sync::local_restore_zip_ffi(&self._services, device_id, data_root, data)
+    }
+
+    /// Phase 4：每日自动备份。
+    pub fn maybe_daily_backup(&self, device_id: String, data_root: String) -> String {
+        sync::maybe_daily_backup_ffi(&self._services, device_id, data_root)
+    }
+
+    /// Phase 4：数据库健康检查。
+    pub fn db_health(&self) -> String {
+        sync::db_health_ffi(&self._services)
+    }
+
+    /// Phase 4：VACUUM + 启用增量回收。
+    pub fn db_vacuum(&self) -> String {
+        sync::db_vacuum_ffi(&self._services)
     }
 
     pub fn core_version(&self) -> String {
@@ -675,9 +705,19 @@ mod tests {
             serde_json::from_str(&handle.bridge_call("plugin.page".into(), None)).unwrap();
         assert_eq!(page["result"]["engineUnavailable"], false);
         assert_eq!(page["result"]["installed"][0]["pluginId"], "com.demo");
-        // 已信任插件会补健康度与登录态
-        assert_eq!(page["result"]["installed"][0]["healthy"], true);
-        assert_eq!(page["result"]["installed"][0]["loginText"], "未登录");
+        // 列表首屏先读缓存，健康度/登录态由后台刷新回填
+        let mut latest = page;
+        for _ in 0..60 {
+            if latest["result"]["installed"][0]["healthy"] == serde_json::json!(true)
+                && latest["result"]["installed"][0]["loginText"] == serde_json::json!("未登录")
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            latest = serde_json::from_str(&handle.bridge_call("plugin.page".into(), None)).unwrap();
+        }
+        assert_eq!(latest["result"]["installed"][0]["healthy"], true);
+        assert_eq!(latest["result"]["installed"][0]["loginText"], "未登录");
 
         let list: Value =
             serde_json::from_str(&handle.bridge_call("plugin.list".into(), None)).unwrap();

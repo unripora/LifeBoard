@@ -142,7 +142,21 @@ impl PluginRuntime {
     /// `call_key` 用于在多次重入之间复用同一个 Promise（插件内部 await 宿主 I/O 时
     /// C 侧会返回 `<pending>`）。返回值为 JSON 文本。
     pub fn call(&self, function: &str, args_json: &str, call_key: &str) -> Result<String, String> {
+        self.call_cancellable(function, args_json, call_key, None)
+    }
+
+    /// 可取消的调用：`call_cancel` 置位后尽快退出等待，只影响本次调用。
+    pub fn call_cancellable(
+        &self,
+        function: &str,
+        args_json: &str,
+        call_key: &str,
+        call_cancel: Option<&AtomicBool>,
+    ) -> Result<String, String> {
         for _ in 0..MAX_PUMP_ROUNDS {
+            if call_cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                return Err(format!("插件 {function} 调用已超时取消"));
+            }
             let output = self
                 .engine
                 .call_function(&self.entry, function, args_json, call_key)?;
@@ -157,6 +171,9 @@ impl PluginRuntime {
             loop {
                 if self.cancel.load(Ordering::Relaxed) {
                     return Err("插件运行时正在关闭".to_string());
+                }
+                if call_cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                    return Err(format!("插件 {function} 调用已超时取消"));
                 }
                 if started.elapsed() >= HOST_ASYNC_TIMEOUT {
                     return Err(format!(
@@ -357,6 +374,8 @@ mod tests {
             manifest,
             modules: vec![("main.js".to_string(), entry_source.to_string())],
             content_hash: String::new(),
+            manifest_digest: String::new(),
+            manifest_json: String::new(),
             logo_data_uri: None,
         }
     }
@@ -438,6 +457,54 @@ mod tests {
         )
         .expect("加载失败");
         assert_eq!(runtime.call("fetchValue", "[]", "t#f").unwrap(), "7");
+    }
+
+    /// 只接受请求、永远不回调结果的异步宿主：用于验证等待宿主 I/O 时能被取消。
+    struct SilentAsyncHost;
+
+    impl AsyncHost for SilentAsyncHost {
+        fn start(
+            &self,
+            _name: &str,
+            _args_json: &str,
+            _token: String,
+            _queue: AsyncQueue,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn 超时取消只失败本次调用_运行时仍可继续使用() {
+        let backend = TestBackend {
+            root: temp_root("cancel"),
+            logs: Arc::new(LogBuffer::default()),
+            store: Mutex::new(Vec::new()),
+        };
+        let pkg = package(
+            "export async function waitHost(){ await ctx.http.get('https://example.com/never'); return 1; } \
+             export function ping(){ return 'alive'; }",
+        );
+        let runtime = PluginRuntime::start(
+            &pkg,
+            Box::new(backend),
+            Some(Box::new(SilentAsyncHost)),
+            PluginRuntimePolicy::declared(PluginLifecycle::OnDemand),
+        )
+        .expect("加载失败");
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_flag = cancel.clone();
+        let helper = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            cancel_flag.store(true, Ordering::SeqCst);
+        });
+        let error = runtime
+            .call_cancellable("waitHost", "[]", "t#wait", Some(&cancel))
+            .unwrap_err();
+        helper.join().unwrap();
+        assert!(error.contains("超时取消"), "实际错误：{error}");
+        // 本次调用超时不应 poison 运行时：下一次普通调用照常返回
+        assert_eq!(runtime.call("ping", "[]", "t#ping").unwrap(), "\"alive\"");
     }
 
     #[test]

@@ -38,11 +38,11 @@ class SchemaMigrationChainTest {
         DatabaseDriverFactory(migrate = true).create(dbFile.absolutePath)
 
     @Test
-    fun 全新建库后版本为25() {
+    fun 全新建库后版本为26() {
         assertEquals(
-            25L,
+            26L,
             newDriver().longValue("PRAGMA user_version"),
-            "目标版本必须与最新迁移链一致；24.sqm 引入凭据 secret 列与「需重登」提示表",
+            "目标版本必须与最新迁移链一致；25.sqm 引入插件包元数据与 app_setting",
         )
     }
 
@@ -135,7 +135,7 @@ class SchemaMigrationChainTest {
     }
 
     @Test
-    fun 从v1空库逐版本迁移到25() {
+    fun 从v1空库逐版本迁移到26() {
         // 按 v1 的结构手工建一个「最老的库」：只有 6 张表、3 个索引，
         // 没有任何后来新增的列
         val driver = DatabaseDriverFactory(migrate = false).create(dbFile.absolutePath)
@@ -158,11 +158,11 @@ class SchemaMigrationChainTest {
             0,
         )
 
-        // 一次性跨完 1 -> 25，SQLDelight 会按顺序跑所有 .sqm
-        LifeBoardDb.Schema.migrate(driver, 1L, 25L).value
-        driver.writeUserVersion(25)
+        // 一次性跨完 1 -> 26，SQLDelight 会按顺序跑所有 .sqm
+        LifeBoardDb.Schema.migrate(driver, 1L, 26L).value
+        driver.writeUserVersion(26)
 
-        assertEquals(25L, driver.longValue("PRAGMA user_version"))
+        assertEquals(26L, driver.longValue("PRAGMA user_version"))
 
         // 后来新增的表都该出现
         val tables = driver.stringColumn(
@@ -175,6 +175,7 @@ class SchemaMigrationChainTest {
             "plugin_instance",
             "remote_profile", "remote_session_cache", "sync_uid", "sync_tombstone",
             "workflow_job", "workflow_run",
+            "plugin_package", "plugin_package_version", "app_setting",
         ).forEach { assertTrue(it in tables, "迁移后缺表 $it，实际有：$tables") }
 
         // 老任务仍在，新列拿到的是迁移里写的默认值

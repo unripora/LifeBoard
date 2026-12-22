@@ -48,17 +48,18 @@ class SchemaMatchesRoomV18Test {
         )
         assertEquals(
             listOf(
-                "app_log", "app_usage", "capture_rule", "custom_source", "daily_record",
+                "app_log", "app_setting", "app_usage", "capture_rule", "custom_source", "daily_record",
                 "dashboard_card", "dashboard_tab", "metric", "metric_meta",
                 "notification_log",
                 "plugin_credential", "plugin_credential_hint",
                 "plugin_dataset", "plugin_dataset_grant", "plugin_dataset_state",
-                "plugin_instance", "plugin_metric_query", "plugin_raw_record",
+                "plugin_instance", "plugin_metric_query", "plugin_package", "plugin_package_version",
+                "plugin_raw_record",
                 "raw_notification", "remote_profile", "remote_session_cache", "source_health", "streak",
                 "sync_tombstone", "sync_uid", "task", "workflow_job", "workflow_run",
             ),
             tables,
-            "表清单必须与 Room v18 基线及 SQLDelight migrations 18/19/20/21/22/23 一致",
+            "表清单必须与 Room v18 基线及 SQLDelight migrations 18/19/20/21/22/23/25 一致",
         )
     }
 
@@ -92,6 +93,8 @@ class SchemaMatchesRoomV18Test {
                 "index_plugin_dataset_seq",
                 "index_plugin_instance_pluginId",
                 "index_plugin_metric_query_pluginId_date",
+                "index_plugin_package_version_content",
+                "index_plugin_package_version_manifest",
                 "index_plugin_raw_record_pluginId_date",
                 "index_plugin_raw_record_pluginId_date_metricKey",
                 "index_raw_notification_packageName",
@@ -157,6 +160,11 @@ class SchemaMatchesRoomV18Test {
                 "dashboard_card.metricKey",
                 "dashboard_card.sourceKey",
                 "plugin_instance.deletedAt",
+                "plugin_package.activeHash",
+                "plugin_package.pendingHash",
+                "plugin_package.trustedAt",
+                "plugin_package_version.revokedAt",
+                "plugin_package_version.trustedAt",
                 "remote_profile.lastHostDeviceId",
                 "remote_profile.lastSessionId",
                 "remote_profile.lastWorkspaceId",
@@ -336,6 +344,22 @@ private val EXPECTED_SCHEMA_COLUMNS: Map<String, List<String>> = mapOf(
     "remote_session_cache" to listOf(
         "sessionId|TEXT|NN PK1", "hostDeviceId|TEXT|NN", "title|TEXT|--", "updatedAt|INTEGER|NN",
         "running|INTEGER|NN", "blank|INTEGER|NN",
+    ),
+    // 25.sqm 新增：插件包元数据、版本缓存与应用设置
+    "plugin_package" to listOf(
+        "pluginId|TEXT|NN PK1", "activeHash|TEXT|--", "pendingHash|TEXT|--",
+        "enabled|INTEGER|NN", "trustState|TEXT|NN", "highestVersionCode|INTEGER|NN",
+        "installedAt|INTEGER|NN", "trustedAt|INTEGER|--", "updatedAt|INTEGER|NN",
+    ),
+    "plugin_package_version" to listOf(
+        "pluginId|TEXT|NN PK1", "blobHash|TEXT|NN PK2", "contentHash|TEXT|NN",
+        "manifestDigest|TEXT|NN", "versionName|TEXT|NN", "versionCode|INTEGER|NN",
+        "manifestJson|TEXT|NN", "logoDataUri|TEXT|NN", "manifestParserVersion|INTEGER|NN",
+        "sizeBytes|INTEGER|NN", "installedAt|INTEGER|NN", "trustedAt|INTEGER|--",
+        "revokedAt|INTEGER|--",
+    ),
+    "app_setting" to listOf(
+        "key|TEXT|NN PK1", "value|TEXT|NN", "valueType|TEXT|NN", "updatedAt|INTEGER|NN",
     ),
     // 23.sqm 新增：任务编排定义与运行记录
     "workflow_job" to listOf(

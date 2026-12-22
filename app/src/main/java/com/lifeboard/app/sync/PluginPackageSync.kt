@@ -24,6 +24,7 @@ import java.util.zip.ZipInputStream
 internal class PluginPackageSync(
     private val fs: PluginFileSystem,
     private val transport: HostSyncTransport,
+    private val onPackageWritten: (String) -> Unit = {},
 ) {
 
     data class Stats(val uploaded: Int, val downloaded: Int)
@@ -50,7 +51,20 @@ internal class PluginPackageSync(
             val bytes = file.readBytes()
             if (!matches(entry, bytes)) continue
             ensureDir(AndroidSyncConfig.joinUrl(base, entry.pluginId))
+            // 摘要版地址多一层 contentHash 目录，WebDAV PUT 不会自动建父目录
+            if (!entry.manifestDigest.isNullOrEmpty()) {
+                ensureDir(
+                    AndroidSyncConfig.joinUrl(base, "${entry.pluginId}/${entry.contentHash}"),
+                )
+            }
             push(packageUrl(base, entry), bytes)
+            // 旧内容哈希尚未有 legacy 路径时补写一份；manifest-only 更新不覆盖旧路径
+            if (!entry.manifestDigest.isNullOrEmpty()) {
+                val legacy = legacyPackageUrl(base, entry)
+                if (legacy != packageUrl(base, entry) && fetch(legacy) == null) {
+                    push(legacy, bytes)
+                }
+            }
             uploaded++
         }
 
@@ -60,7 +74,13 @@ internal class PluginPackageSync(
             if ((entry.pluginId to entry.contentHash) in have) continue
             // 不覆盖本机已有版本：可能已被信任并正在使用
             if (archiveOf(entry.pluginId) != null) continue
-            val bytes = fetch(packageUrl(base, entry)) ?: continue
+            val bytes = fetch(packageUrl(base, entry))
+                ?: if (!entry.manifestDigest.isNullOrEmpty()) {
+                    fetch(legacyPackageUrl(base, entry))
+                } else {
+                    null
+                }
+                ?: continue
             if (bytes.size.toLong() != entry.size) continue
             if (accept(entry, bytes)) downloaded++
         }
@@ -73,8 +93,9 @@ internal class PluginPackageSync(
             val archive = File(fs.pluginsRoot(), name)
             if (!archive.isFile || archive.length() > MAX_BYTES) return@mapNotNull null
             val files = runCatching { fs.readArchive(name) }.getOrNull() ?: return@mapNotNull null
-            val manifestText = files[JsPluginManifest.MANIFEST_NAME]?.toString(Charsets.UTF_8)
+            val manifestBytes = files[JsPluginManifest.MANIFEST_NAME]
                 ?: return@mapNotNull null
+            val manifestText = manifestBytes.toString(Charsets.UTF_8)
             val manifest = runCatching { JsPluginManifest.parse(manifestText) }.getOrNull()
                 ?: return@mapNotNull null
             if (!safePluginId(manifest.id)) return@mapNotNull null
@@ -84,6 +105,7 @@ internal class PluginPackageSync(
                 contentHash = JsPluginManifest.computeContentHash(files),
                 size = archive.length(),
                 updatedAt = archive.lastModified(),
+                manifestDigest = JsPluginManifest.manifestDigest(manifestBytes),
             )
         }
 
@@ -94,6 +116,7 @@ internal class PluginPackageSync(
         if (fs.archiveExists(name)) return false
         return runCatching {
             fs.writeArchive(name, bytes)
+            onPackageWritten(name)
             true
         }.getOrDefault(false)
     }
@@ -130,10 +153,13 @@ internal class PluginPackageSync(
                 if (out != null) files[name] = out.toByteArray()
             }
         }
-        val text = files[JsPluginManifest.MANIFEST_NAME]?.toString(Charsets.UTF_8)
+        val manifestBytes = files[JsPluginManifest.MANIFEST_NAME]
             ?: return@runCatching false
+        val text = manifestBytes.toString(Charsets.UTF_8)
         val manifest = JsPluginManifest.parse(text) ?: return@runCatching false
-        manifest.id == entry.pluginId && manifest.versionCode == entry.versionCode &&
+        val digestOk = entry.manifestDigest.isNullOrEmpty() ||
+            JsPluginManifest.manifestDigest(manifestBytes).equals(entry.manifestDigest, ignoreCase = true)
+        manifest.id == entry.pluginId && manifest.versionCode == entry.versionCode && digestOk &&
             JsPluginManifest.computeContentHash(files).equals(entry.contentHash, ignoreCase = true)
     }.getOrDefault(false)
 
@@ -147,8 +173,17 @@ internal class PluginPackageSync(
         return file.takeIf { it.isFile }
     }
 
-    private fun packageUrl(base: String, entry: Entry): String =
+    private fun legacyPackageUrl(base: String, entry: Entry): String =
         AndroidSyncConfig.joinUrl(base, "${entry.pluginId}/${entry.contentHash}.jsplugin")
+
+    private fun packageUrl(base: String, entry: Entry): String {
+        val digest = entry.manifestDigest?.takeIf { it.isNotBlank() }
+            ?: return legacyPackageUrl(base, entry)
+        return AndroidSyncConfig.joinUrl(
+            base,
+            "${entry.pluginId}/${entry.contentHash}/$digest.jsplugin",
+        )
+    }
 
     private fun otherDeviceIds(root: String): List<String> {
         val bytes = fetch(AndroidSyncConfig.joinUrl(root, "devices.json")) ?: return emptyList()
@@ -184,7 +219,12 @@ internal class PluginPackageSync(
                     .put("versionCode", entry.versionCode)
                     .put("contentHash", entry.contentHash)
                     .put("size", entry.size)
-                    .put("updatedAt", entry.updatedAt),
+                    .put("updatedAt", entry.updatedAt)
+                    .apply {
+                        if (!entry.manifestDigest.isNullOrBlank()) {
+                            put("manifestDigest", entry.manifestDigest)
+                        }
+                    },
             )
         }
         return JSONObject().put("packages", array).toString().toByteArray(Charsets.UTF_8)
@@ -202,12 +242,16 @@ internal class PluginPackageSync(
             if (!safePluginId(id) || !HASH.matches(hash) || size <= 0 || size > MAX_BYTES) {
                 return@mapNotNull null
             }
+            val digest = item.optString("manifestDigest", item.optString("manifest_digest"))
+                .takeIf { it.isBlank() || HASH.matches(it) }
+                ?.takeIf { it.isNotBlank() }
             Entry(
                 id,
                 item.optLong("versionCode", item.optLong("version_code")),
                 hash,
                 size,
                 item.optLong("updatedAt", item.optLong("updated_at")),
+                digest,
             )
         }
     }
@@ -227,7 +271,9 @@ internal class PluginPackageSync(
     private fun compare(a: Entry, b: Entry): Int {
         if (a.versionCode != b.versionCode) return a.versionCode.compareTo(b.versionCode)
         if (a.updatedAt != b.updatedAt) return a.updatedAt.compareTo(b.updatedAt)
-        return a.contentHash.compareTo(b.contentHash)
+        val hash = a.contentHash.compareTo(b.contentHash)
+        if (hash != 0) return hash
+        return (a.manifestDigest ?: "").compareTo(b.manifestDigest ?: "")
     }
 
     private data class Entry(
@@ -236,6 +282,7 @@ internal class PluginPackageSync(
         val contentHash: String,
         val size: Long,
         val updatedAt: Long,
+        val manifestDigest: String? = null,
     )
 
     private companion object {

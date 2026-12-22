@@ -1,6 +1,8 @@
 //! SQLite 打开、版本迁移与单写者约束（Phase 3.2）。
 
+pub mod plugin_package;
 pub mod schema;
+pub mod settings;
 
 use rusqlite::Connection;
 use std::collections::HashSet;
@@ -8,8 +10,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-/// 与 Kotlin SQLDelight 对齐的 schema 版本（`24.sqm` 是 v24 → v25）。
-pub const SCHEMA_VERSION: i64 = 25;
+/// 与 Kotlin SQLDelight 对齐的 schema 版本（`25.sqm` 是 v25 → v26）。
+pub const SCHEMA_VERSION: i64 = 26;
 
 /// 进程内单写者登记表。
 ///
@@ -121,7 +123,15 @@ fn open_connection(path: &Path) -> Result<Connection, String> {
     // 升级前先留一份现场：桌面壳走 Rust 核心，不像 Kotlin 驱动那样自带备份，
     // 漏掉这一步会让「迁移失败可回滚」只停留在计划里。
     let current = read_user_version(&conn)?;
+    if current == 0 {
+        // 新库：先启用增量回收（必须在建表前设置才生效）
+        let _ = conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL");
+    }
     if current > 0 && current < SCHEMA_VERSION {
+        // 统一备份：迁移前额外生成一份 `.lbbackup.zip`（旧 schema 无包表时只备数据库）
+        if let Err(error) = crate::services::backup::backup_before_migration(&conn, path, current) {
+            eprintln!("[lifeboard-core] 迁移前统一备份失败（保留 .bak 回退）：{error}");
+        }
         backup_before_migration(path, current)?;
     }
     migrate(&conn)?;
@@ -278,6 +288,8 @@ mod tests {
                     && !statement.contains("workflow_job")
                     && !statement.contains("workflow_run")
                     && !statement.contains("plugin_credential_hint")
+                    && !statement.contains("plugin_package")
+                    && !statement.contains("app_setting")
                     && !(statement.trim_start().starts_with("CREATE INDEX")
                         && statement.contains("instanceId"))
             })

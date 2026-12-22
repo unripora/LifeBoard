@@ -39,6 +39,12 @@ interface PluginFileSystem {
     fun readArchive(archiveName: String): Map<String, ByteArray>
 
     /**
+     * Phase 3：直接从内容寻址目录读取 blob 包；不支持的实现返回 null。
+     * 运行时加载优先走这里，避免依赖旧 `js-plugins` 目录里的同名文件。
+     */
+    fun readBlobArchive(blobHash: String): Map<String, ByteArray>? = null
+
+    /**
      * 把包解压到 `pluginsRoot()/{去掉后缀的包名}/` 下，返回解压目录路径。
      *
      * 每次调用前先清空目标目录：包可能已被替换成新版本，

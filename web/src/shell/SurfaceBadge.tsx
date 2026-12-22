@@ -2,24 +2,23 @@ import { useEffect, useRef, useState } from 'react'
 import { Icon } from '../components/Icon'
 import { pauseByUser, resumeCurrent, retryCurrent, useMedia } from '../media/player'
 import { usePlugins } from '../store/plugins'
-import { useSurface } from '../store/surface'
+import { useSurface, type CollapsedSurface } from '../store/surface'
 import { resolveSurfaceIdentity } from './surfaceIdentity'
 
 /**
- * 折叠态浮标（P1 + P2 + 方块态）。
+ * 折叠态浮标列表（P1 + P2 + 方块态 + 多会话）。
  *
- * 折叠后页面已被卸载，壳恢复正常可用，边缘留一枚**圆角小方块**：
+ * 每一条折叠会话渲染一枚浮标，默认沿基准位置纵向错开：
  * - **手机**：点方块展开为长条（标题/进度/遥控），再点长条回到沉浸式
  * - **桌面**：鼠标移到方块上自动展开长条，移开收回；点击回到沉浸式
- * - **拖动**：方块可沿屏幕拖动，松手落盘到 `surface.badge.pos`
- * - **长按**：停止后台任务并关闭
+ * - **拖动**：方块可沿屏幕拖动，松手把位置写进宿主设置
+ * - **长按**：停止后台任务并关闭该会话
  *
- * P2 起，如果当前插件有播放会话，长条同时是**遥控器**：显示曲名与进度，
- * 右侧多两个按钮（播放/暂停、停止）。播放器挂在宿主主文档，所以页面折叠后
- * 声音不断，进度也照样走。
+ * P2 起，如果该会话插件有播放会话，长条同时是**遥控器**：显示曲名与进度，
+ * 右侧多两个按钮（播放/暂停、停止）。
  *
  * 位置以视口右侧/顶部为基准，避免侧栏宽度变化导致浮标漂移；
- * 视口变化时重新夹进可见区域。键盘可达：Enter/Space 恢复，Delete 停止。
+ * 视口变化时重新夹进可见区域。键盘可达：Enter/Space 恢复，Delete 关闭。
  */
 const LONG_PRESS_MS = 550
 /** 超过该位移才算拖动，否则松手按点击处理 */
@@ -46,17 +45,26 @@ function formatTime(ms: number | null): string {
 }
 
 export function SurfaceBadge() {
-  const pluginId = useSurface((s) => s.pluginId)
-  const label = useSurface((s) => s.pluginLabel)
-  const icon = useSurface((s) => s.pluginIcon)
-  const pos = useSurface((s) => s.badgePos)
-  const metrics = useSurface((s) => s.metrics)
-  // 折叠/恢复替身卡动画期间由替身卡接管画面，浮标先隐藏（动画结束再露出）
-  const morphing = useSurface((s) => s.morph != null)
-  const setBadgePos = useSurface((s) => s.setBadgePos)
-  const rememberBadge = useSurface((s) => s.rememberBadge)
+  const collapsed = useSurface((s) => s.collapsed)
+  if (collapsed.length === 0) return null
+  return (
+    <>
+      {collapsed.map((entry) => (
+        <SurfaceBadgeItem key={entry.sessionId} entry={entry} />
+      ))}
+    </>
+  )
+}
+
+function SurfaceBadgeItem({ entry }: { entry: CollapsedSurface }) {
+  const { pluginId, pluginLabel: label, pluginIcon: icon, badgePos: pos, metrics } = entry
+  const morph = useSurface((s) => s.morph)
+  // 折叠/恢复替身卡动画期间由替身卡接管画面，对应浮标先隐藏（动画结束再露出）
+  const morphing = morph != null && (!morph.surfaceId || morph.surfaceId === entry.surfaceId)
+  const setCollapsedBadgePos = useSurface((s) => s.setCollapsedBadgePos)
+  const rememberCollapsedBadge = useSurface((s) => s.rememberCollapsedBadge)
   const resume = useSurface((s) => s.resume)
-  const stop = useSurface((s) => s.stop)
+  const closeCollapsed = useSurface((s) => s.closeCollapsed)
 
   const mediaPlugin = useMedia((s) => s.pluginId)
   const mediaStatus = useMedia((s) => s.status)
@@ -92,11 +100,12 @@ export function SurfaceBadge() {
   // 视口变化时重新夹位置：浮标不能被挤到屏幕外
   useEffect(() => {
     function onResize() {
-      setBadgePos(useSurface.getState().badgePos)
+      const current = useSurface.getState().collapsed.find((item) => item.sessionId === entry.sessionId)
+      if (current) setCollapsedBadgePos(entry.sessionId, current.badgePos)
     }
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
-  }, [setBadgePos])
+  }, [entry.sessionId, setCollapsedBadgePos])
 
   // 卸载时清掉长按计时器与悬停收起计时器，避免关闭后仍触发一次 stop / setState
   useEffect(() => {
@@ -108,14 +117,10 @@ export function SurfaceBadge() {
     }
   }, [])
 
-  if (!pluginId) return null
-
   // 只认当前折叠插件的会话：被别的插件抢占时浮标让位（P2 策略 A）
   const hasMedia = mediaPlugin === pluginId && mediaStatus !== 'idle'
   const busy = mediaStatus === 'loading'
   // 出错不等于暂停：状态行要给失败文案，播放键要变成重试。
-  // 之前这里只判 idle，error 被当成暂停态照常显示，播放键点下去 restore() 找不到快照、
-  // 静默返回——用户看到的是「按了没反应」。
   const failed = hasMedia && mediaStatus === 'error'
   const playing = mediaStatus === 'playing' || busy
   const timeText = hasMedia
@@ -139,18 +144,17 @@ export function SurfaceBadge() {
       pointerId: event.pointerId,
       startX: event.clientX,
       startY: event.clientY,
-      baseRight: useSurface.getState().badgePos.right,
-      baseTop: useSurface.getState().badgePos.top,
+      baseRight: pos.right,
+      baseTop: pos.top,
       dragging: false,
       timer: null,
     }
     state.timer = window.setTimeout(() => {
-      // 只有原pointerdown没移动才算长按，拖动途中不误触停止
-      if (!dragRef.current?.dragging) void stop()
+      // 只有原 pointerdown 没移动才算长按，拖动途中不误触关闭
+      if (!dragRef.current?.dragging) void closeCollapsed(entry.sessionId)
     }, LONG_PRESS_MS)
     dragRef.current = state
-    // 指针捕获是"锦上添花"：拖出浮标范围仍要收到 move。合成事件（自动化测试、
-    // 某些触控环境）里没有活动指针，这里会抛 NotFoundError，不该让整次拖动作废。
+    // 指针捕获是"锦上添花"：拖出浮标范围仍要收到 move。
     try {
       event.currentTarget.setPointerCapture(event.pointerId)
     } catch {
@@ -169,7 +173,10 @@ export function SurfaceBadge() {
       clearTimer(state)
     }
     // 以右侧为基准：向右拖 → right 变小
-    setBadgePos({ right: state.baseRight - dx, top: state.baseTop + dy })
+    setCollapsedBadgePos(entry.sessionId, {
+      right: state.baseRight - dx,
+      top: state.baseTop + dy,
+    })
   }
 
   function endDrag(event: React.PointerEvent<HTMLDivElement>) {
@@ -182,12 +189,12 @@ export function SurfaceBadge() {
     }
     if (state.dragging) {
       // 位置只在拖动结束时落盘，拖动过程不写设置
-      void rememberBadge()
+      void rememberCollapsedBadge(entry.sessionId)
       return
     }
     // 未移动 → 点击：桌面（可悬停）直接恢复；触屏先展开成长条，再点才恢复
     if (hoverCapable || expanded) {
-      void resume()
+      void resume({ sessionId: entry.sessionId, surfaceId: entry.surfaceId })
       return
     }
     setExpanded(true)
@@ -214,12 +221,12 @@ export function SurfaceBadge() {
   function onKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault()
-      void resume()
+      void resume({ sessionId: entry.sessionId, surfaceId: entry.surfaceId })
       return
     }
     if (event.key === 'Delete' || event.key === 'Backspace') {
       event.preventDefault()
-      void stop()
+      void closeCollapsed(entry.sessionId)
     }
   }
 
@@ -257,6 +264,7 @@ export function SurfaceBadge() {
       style={{ right: pos.right, top: pos.top }}
       role="button"
       tabIndex={0}
+      data-surface-id={entry.surfaceId ?? undefined}
       aria-label={`${name}：沉浸式页面已折叠${failed ? '，播放失败' : hasMedia ? `，正在播放 ${mediaTitle ?? ''}` : ''}，点击${hoverCapable || expanded ? '恢复' : '展开'}，长按停止`}
       title={[detail, hint].filter(Boolean).join(' · ')}
       onPointerDown={onPointerDown}
@@ -309,7 +317,7 @@ export function SurfaceBadge() {
             data-badge-action=""
             aria-label="停止播放并关闭"
             title="停止并关闭"
-            onClick={() => void stop()}
+            onClick={() => void closeCollapsed(entry.sessionId)}
           >
             <Icon name="player-stop" size={15} />
           </button>

@@ -57,11 +57,42 @@ interface PluginsStore {
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 export const usePlugins = create<PluginsStore>((set, get) => {
+  let refreshPollTimer: ReturnType<typeof setTimeout> | null = null
+  let refreshPollAttempts = 0
+
+  /** 后台刷新健康度/登录态期间短暂轮询，避免首屏等待插件调用 */
+  function scheduleRefreshPoll(page: PluginPageDto) {
+    if (!page.refreshing || page.refreshing.length === 0) {
+      refreshPollAttempts = 0
+      return
+    }
+    if (refreshPollAttempts >= 20) {
+      refreshPollAttempts = 0
+      return
+    }
+    refreshPollAttempts += 1
+    if (refreshPollTimer) clearTimeout(refreshPollTimer)
+    refreshPollTimer = setTimeout(() => {
+      void pollPage()
+    }, 500)
+  }
+
+  async function pollPage() {
+    try {
+      const page = await bridge.call('plugin.page', undefined)
+      set({ page })
+      scheduleRefreshPoll(page)
+    } catch {
+      refreshPollAttempts = 0
+    }
+  }
+
   /** 写操作后整页重拉，并把一句结果放进提示条 */
   async function reload(message?: string) {
     try {
       const page = await bridge.call('plugin.page', undefined)
       set({ page, loading: false, error: null, ...(message ? { message } : {}) })
+      scheduleRefreshPoll(page)
     } catch (error) {
       set({ loading: false, error: errorText(error), ...(message ? { message } : {}) })
     }
@@ -134,6 +165,7 @@ export const usePlugins = create<PluginsStore>((set, get) => {
     loginBusy: false,
 
     async load() {
+      refreshPollAttempts = 0
       set({ loading: true })
       await reload()
     },

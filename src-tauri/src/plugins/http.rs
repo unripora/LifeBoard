@@ -1006,6 +1006,8 @@ mod tests {
             manifest,
             modules: Vec::new(),
             content_hash: String::new(),
+            manifest_digest: String::new(),
+            manifest_json: String::new(),
             logo_data_uri: None,
         });
         let pinned_ca = Arc::new(Mutex::new(None));

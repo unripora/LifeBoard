@@ -7,14 +7,12 @@ import type { GridStackHandle } from 'gridstack/dist/react'
 import type { PanelCardDto } from '../../bridge/types'
 import type { PanelGridItem } from './panelGrid'
 import { buildGridWidgets, capturePanelGrid, PANEL_GRID_ROW_HEIGHT } from './panelGrid'
-import { beginDrop, captureDropItems, previewStackForTarget, resolveDrop, type DropState } from './panelGridDropSession'
+import { beginDrop, captureDropItems, resolveDrop, type DropState } from './panelGridDropSession'
 import type { GridStack } from 'gridstack'
 import { editVisibleCards, insertCardIntoStack, type PanelStack as StackRecord } from './panelStackModel'
 import { HoverDwell } from './panelGridDwell'
 import { attachGridDwellGate } from './panelGridDwellGate'
 import { findStackInsertSlot, sizesFromGridNodes, mergeSavedSizes, resolveFreePlacement } from './panelGridDrop'
-
-const PREVIEW_VARS = ['--lb-stack-left', '--lb-stack-top', '--lb-stack-width', '--lb-stack-height', '--lb-gap-x', '--lb-gap-y'] as const
 
 function toDisplayLayout(layout: readonly PanelGridItem[], visible: readonly PanelCardDto[]): { id: string; x: number; y: number; w: number; h: number }[] {
   const shown = new Set(visible.map((card) => card.cardId))
@@ -60,12 +58,8 @@ export function usePanelGridDrop(args: {
       for (const el of grid.el.querySelectorAll<HTMLElement>('.lb-gs-stack-preview-target')) {
         el.classList.remove('lb-gs-stack-preview-target')
       }
-      grid.el.classList.remove('lb-gs-stack-preview', 'lb-gs-gap-preview')
-      delete grid.el.dataset.lbStackLabel
-      for (const name of PREVIEW_VARS) grid.el.style.removeProperty(name)
     }
     previewTargetRef.current = null
-    grid?.el.classList.remove('lb-gs-stack-preview-slot')
     insertSlotRef.current = null
   }, [gridRef])
 
@@ -138,28 +132,11 @@ export function usePanelGridDrop(args: {
       gateRef.current = attachGridDwellGate(grid as unknown as Parameters<typeof attachGridDwellGate>[0], node, dwell, {
         onStackPreview: (targetId) => {
           insertSlotRef.current = null
-          grid.el.classList.remove('lb-gs-stack-preview-slot')
           clearPreview()
           const target = grid.getGridItems().find((el) => el.gridstackNode?.id === targetId)
           if (target) {
             // 新落点的叠放卡中心（位于已有叠组内部）直接提交到该组顶，不算边槽。
-            insertSlotRef.current = null
-            grid.el.classList.remove('lb-gs-stack-preview-slot')
-            const preview = previewStackForTarget({
-              state: next,
-              targetId,
-              grid: { engine: grid.engine, getColumn: () => grid.getColumn() },
-              stacks: stacksDataRef.current?.stacks ?? [],
-            })
-            const gridRect = grid.el.getBoundingClientRect()
-            const targetRect = target.getBoundingClientRect()
             target.classList.add('lb-gs-stack-preview-target')
-            grid.el.classList.add('lb-gs-stack-preview')
-            grid.el.dataset.lbStackLabel = `松手叠成 ${preview?.total ?? 2} 张`
-            grid.el.style.setProperty('--lb-stack-left', `${targetRect.left - gridRect.left}px`)
-            grid.el.style.setProperty('--lb-stack-top', `${targetRect.top - gridRect.top}px`)
-            grid.el.style.setProperty('--lb-stack-width', `${targetRect.width}px`)
-            grid.el.style.setProperty('--lb-stack-height', `${targetRect.height}px`)
             previewTargetRef.current = target
           }
         },
@@ -167,45 +144,39 @@ export function usePanelGridDrop(args: {
         onPreviewClear: clearPreview,
         onGridAzul: () => {
           const p = pointRef.current
-          const gap = p ? resolveGapPlan(grid, next, p.x, p.y) : null
+          // 间隙判定锚点：被拖卡片自身的视觉顶边（中心 x），与手指抓取点无关。
+          // 注意 node.el 在拖拽期间被 GridStack 指向占位符（停在原位），
+          // 真正跟手的元素是带 .ui-draggable-dragging 类的 DOM 节点。
+          const draggedEl = (grid.el.querySelector('.ui-draggable-dragging') as HTMLElement | null)
+            ?? (node.el as HTMLElement | undefined)
+          const draggedRect = draggedEl?.getBoundingClientRect()
+          const anchor = draggedRect
+            ? { x: draggedRect.left + draggedRect.width / 2, y: draggedRect.top }
+            : p
+          const gap = anchor ? resolveGapPlan(grid, next, anchor.x, anchor.y) : null
           const group = gap?.plan.slot.stackId ? gap.stacks.find((it) => it.id === gap.plan.slot.stackId) : null
           if (gap) {
             clearPreview()
             insertSlotRef.current = null
             gapPlanRef.current = gap
-            const rect = grid.el.getBoundingClientRect()
+            // 和其他落点一样直接按最终几何预览位置：占位块与相邻卡片移动到计划格，不额外叠一层文字色块。
+            // 不调用原生 moveNodeCheck，避免它按碰撞把前卡推成 3,1,2。
+            const nativeGrid = grid as unknown as {
+              _writePosAttr?: (el: HTMLElement, node: object) => void
+              _updateContainerHeight?: () => void
+            }
             const ratio = Math.max(1, grid.getColumn()) / 12
-            const cellW = grid.cellWidth()
-            const pos = (id: string | null) => {
-              const it = gap.items.find((i) => i.id === id)
-              return it ? { left: rect.left + it.x * ratio * cellW, top: rect.top + it.y * PANEL_GRID_ROW_HEIGHT, w: it.w * ratio * cellW, h: it.h * PANEL_GRID_ROW_HEIGHT } : null
+            for (const engineNode of grid.engine.nodes) {
+              const targetItem = gap.items.find((i) => i.id === engineNode.id)
+              if (!targetItem) continue
+              engineNode.x = Math.round(targetItem.x * ratio)
+              engineNode.y = targetItem.y
+              engineNode.w = Math.max(1, Math.round(targetItem.w * ratio))
+              engineNode.h = targetItem.h
+              if (engineNode.el) nativeGrid._writePosAttr?.(engineNode.el, engineNode)
             }
-            const after = pos(gap.plan.slot.afterId)
-            const before = pos(gap.plan.slot.beforeId)
-            const moved = pos(next.dragged)
-            // 橙色块画在被拖卡插入后的实际格；不把前面的卡提前，不让前面的卡向下让。
-            if (moved) {
-              grid.el.style.setProperty('--lb-stack-left', `${moved.left - rect.left}px`)
-              grid.el.style.setProperty('--lb-stack-top', `${moved.top - rect.top}px`)
-              grid.el.style.setProperty('--lb-stack-width', `${moved.w}px`)
-              grid.el.style.setProperty('--lb-stack-height', `${moved.h}px`)
-              grid.el.classList.add('lb-gs-stack-preview', 'lb-gs-stack-preview-slot', 'lb-gs-gap-preview')
-              const gapPoint = after && before
-                ? { x: (after.left + after.w + before.left) / 2, y: (after.top + after.h + before.top) / 2 }
-                : before ? { x: before.left, y: before.top } : after ? { x: after.left, y: after.top + after.h } : { x: rect.left, y: rect.top }
-              grid.el.style.setProperty('--lb-gap-x', `${gapPoint.x - rect.left}px`)
-              grid.el.style.setProperty('--lb-gap-y', `${gapPoint.y - rect.top}px`)
-              grid.el.dataset.lbStackLabel = group ? `松手插入叠组 · ${gap.plan.slot.stackEnd === 'top' ? '顶部' : '底部'}` : '松手插入此处'
-              const targetId = group ? group.baseCardId : gap.plan.slot.beforeId ?? gap.plan.slot.afterId
-              const target = targetId ? grid.getGridItems().find((el) => el.gridstackNode?.id === targetId) : null
-              if (target) {
-                target.classList.add('lb-gs-stack-preview-target')
-                previewTargetRef.current = target
-              }
-            }
+            nativeGrid._updateContainerHeight?.()
             setNotice(group ? `已停留 0.3 秒：插入叠组${gap.plan.slot.stackEnd === 'top' ? '顶部' : '底部'}（${group.cards.length} 张），松手确认` : `已停留 0.3 秒：插入指定间隙（${gap.plan.slot.axis === 'y' ? '上下' : '左右'}），松手确认`)
-            // 间隙预览只画插入后的新格。此时不能执行原生 moveNodeCheck，否则GridStack
-            // 会把相邻的前卡(1)按碰撞推走，停住300ms后实际变成3在最上。
             return false
           }
           gapPlanRef.current = null
@@ -215,15 +186,7 @@ export function usePanelGridDrop(args: {
             insertSlotRef.current = { id: currentSlot.id, index: currentSlot.index, baseCardId: currentSlot.id.split(':')[0] }
             const target = grid.getGridItems().find((el) => el.gridstackNode?.id === insertSlotRef.current?.baseCardId)
             if (target) {
-              const gridRect = grid.el.getBoundingClientRect()
-              const tr = target.getBoundingClientRect()
               target.classList.add('lb-gs-stack-preview-target')
-              grid.el.classList.add('lb-gs-stack-preview', 'lb-gs-stack-preview-slot')
-              grid.el.dataset.lbStackLabel = `松手插入叠组 · ${currentSlot.index === 0 ? '顶部' : '底部'}`
-              grid.el.style.setProperty('--lb-stack-left', `${tr.left - gridRect.left}px`)
-              grid.el.style.setProperty('--lb-stack-top', `${tr.top - gridRect.top}px`)
-              grid.el.style.setProperty('--lb-stack-width', `${tr.width}px`)
-              grid.el.style.setProperty('--lb-stack-height', `${tr.height}px`)
               previewTargetRef.current = target
             }
             setNotice(`已停留 0.3 秒：原位预览插入叠组${currentSlot.index === 0 ? '顶部' : '底部'}，松手确认`)

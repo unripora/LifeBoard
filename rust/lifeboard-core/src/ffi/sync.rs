@@ -12,13 +12,14 @@
 //! 把 HTTP 状态翻成语义化 `kind`，适配器再转回核心枚举。
 
 use crate::services::sync::{
-    backup_now, decode_snapshot, encode_snapshot, export_local, import_local, list_backups,
-    restore_backup, run_sync, RemoteObject, SyncTransport, TransportError,
+    backup_now, decode_snapshot, encode_snapshot, import_local, list_backups, restore_backup,
+    run_sync, RemoteObject, SyncTransport, TransportError,
 };
-use crate::services::AppServices;
+use crate::services::{backup as local_backup, AppServices};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// 宿主传输层回调。
@@ -200,20 +201,82 @@ pub(crate) fn restore_backup_ffi(
     .to_string()
 }
 
-/// 导出本地快照为 base64(gzip)，供宿主写入用户选择的文件。
-pub(crate) fn export_local_ffi(services: &AppServices, device_id: String) -> String {
-    let settings = services.settings_arc();
-    match export_local(services.db(), &device_id, settings.as_deref()) {
-        Ok(bytes) => json!({ "ok": true, "data": STANDARD.encode(bytes) }).to_string(),
-        Err(error) => error_json(error.code(), &error.to_string()),
+/// Android 侧数据根：DB 位于 `<appData>/databases/lifeboard.db`，插件包与备份在 `<appData>/files`。
+fn android_data_root(services: &AppServices) -> PathBuf {
+    let db = services.db();
+    let Some(parent) = db.path().parent() else {
+        return PathBuf::from(".");
+    };
+    if parent.file_name().and_then(|name| name.to_str()) == Some("databases") {
+        parent
+            .parent()
+            .map(|root| root.join("files"))
+            .unwrap_or_else(|| parent.to_path_buf())
+    } else {
+        parent.to_path_buf()
     }
 }
 
-/// 用宿主读到的本地备份文件恢复（整体替换）。
-///
-/// 成功：`{"ok":true,"rows":n,"base":"<base64>"}`。
+/// 导出本地完整备份（`.lbbackup.zip`，base64）供宿主写入用户选择的文件。
+pub(crate) fn export_local_ffi(services: &AppServices, device_id: String) -> String {
+    let settings = services.settings_arc();
+    let data_root = android_data_root(services);
+    match local_backup::create_backup(
+        services.db(),
+        &data_root,
+        &device_id,
+        settings.as_deref(),
+        "manual",
+        None,
+    ) {
+        Ok(report) => match std::fs::read(&report.path) {
+            Ok(bytes) => json!({
+                "ok": true,
+                "data": STANDARD.encode(bytes),
+                "name": report.file_name,
+                "schema": report.schema,
+                "containsSecrets": report.contains_secrets,
+                "blobs": report.blobs,
+            })
+            .to_string(),
+            Err(error) => error_json("BACKUP_IO", &format!("读取备份文件失败：{error}")),
+        },
+        Err(message) => error_json("BACKUP_FAILED", &message),
+    }
+}
+
+/// 用宿主读到的本地备份文件恢复：
+/// - `.lbbackup.zip`：校验并暂存，宿主重启后由启动流程应用；
+/// - 旧 `.json.gz` 快照：保持只读兼容，按原逻辑整体导入。
 pub(crate) fn import_local_ffi(services: &AppServices, data: Vec<u8>) -> String {
     let settings = services.settings_arc();
+    if data.starts_with(b"PK\x03\x04") {
+        let data_root = android_data_root(services);
+        let device_id = settings
+            .as_deref()
+            .map(|store| store.get("sync.device_id"))
+            .unwrap_or_default();
+        return match local_backup::stage_restore(
+            services.db(),
+            &data_root,
+            &device_id,
+            settings.as_deref(),
+            &data,
+        ) {
+            Ok(report) => json!({
+                "ok": true,
+                "staged": report.staged,
+                "restartRequired": report.restart_required,
+                "backupName": report.backup_name,
+                "schema": report.schema,
+                "blobsRestored": report.blobs_restored,
+                "containsSecrets": report.contains_secrets,
+                "rows": 0,
+            })
+            .to_string(),
+            Err(message) => error_json("BACKUP_RESTORE_FAILED", &message),
+        };
+    }
     let outcome = match import_local(services.db(), &data, settings.as_deref()) {
         Ok(outcome) => outcome,
         Err(error) => return error_json(error.code(), &error.to_string()),
@@ -228,6 +291,108 @@ pub(crate) fn import_local_ffi(services: &AppServices, data: Vec<u8>) -> String 
         "base": STANDARD.encode(base),
     })
     .to_string()
+}
+
+/// Phase 4：创建统一 `.lbbackup.zip` 本地备份，返回 base64 字节供宿主保存。
+pub(crate) fn local_backup_zip_ffi(
+    services: &AppServices,
+    device_id: String,
+    source: String,
+    data_root: String,
+) -> String {
+    let settings = services.settings_arc();
+    match local_backup::create_backup(
+        services.db(),
+        Path::new(&data_root),
+        &device_id,
+        settings.as_deref(),
+        &source,
+        None,
+    ) {
+        Ok(report) => match std::fs::read(&report.path) {
+            Ok(bytes) => json!({
+                "ok": true,
+                "data": STANDARD.encode(bytes),
+                "name": report.file_name,
+                "schema": report.schema,
+                "containsSecrets": report.contains_secrets,
+                "blobs": report.blobs,
+            })
+            .to_string(),
+            Err(error) => error_json("BACKUP_IO", &format!("读取备份文件失败：{error}")),
+        },
+        Err(message) => error_json("BACKUP_FAILED", &message),
+    }
+}
+
+/// Phase 4：校验并暂存本地备份，返回 `restartRequired` 由宿主重启后应用。
+pub(crate) fn local_restore_zip_ffi(
+    services: &AppServices,
+    device_id: String,
+    data_root: String,
+    data: Vec<u8>,
+) -> String {
+    let settings = services.settings_arc();
+    match local_backup::stage_restore(
+        services.db(),
+        Path::new(&data_root),
+        &device_id,
+        settings.as_deref(),
+        &data,
+    ) {
+        Ok(report) => json!({
+            "ok": true,
+            "staged": report.staged,
+            "restartRequired": report.restart_required,
+            "backupName": report.backup_name,
+            "schema": report.schema,
+            "blobsRestored": report.blobs_restored,
+            "containsSecrets": report.contains_secrets,
+        })
+        .to_string(),
+        Err(message) => error_json("BACKUP_RESTORE_FAILED", &message),
+    }
+}
+
+/// Phase 4：每日自动备份（当天已有备份时跳过）。
+pub(crate) fn maybe_daily_backup_ffi(
+    services: &AppServices,
+    device_id: String,
+    data_root: String,
+) -> String {
+    let settings = services.settings_arc();
+    match local_backup::maybe_create_daily_backup(
+        services.db(),
+        Path::new(&data_root),
+        &device_id,
+        settings.as_deref(),
+    ) {
+        Ok(Some(report)) => json!({
+            "ok": true,
+            "created": true,
+            "name": report.file_name,
+            "size": report.size,
+        })
+        .to_string(),
+        Ok(None) => json!({ "ok": true, "created": false }).to_string(),
+        Err(message) => error_json("BACKUP_FAILED", &message),
+    }
+}
+
+/// Phase 4：数据库健康检查（完整 integrity_check + foreign_key_check + 空间统计）。
+pub(crate) fn db_health_ffi(services: &AppServices) -> String {
+    match local_backup::check_health(services.db()) {
+        Ok(report) => json!({ "ok": true, "health": report }).to_string(),
+        Err(message) => error_json("DB_HEALTH_FAILED", &message),
+    }
+}
+
+/// Phase 4：执行 VACUUM 并启用增量回收。
+pub(crate) fn db_vacuum_ffi(services: &AppServices) -> String {
+    match local_backup::vacuum_db(services.db()) {
+        Ok(report) => json!({ "ok": true, "vacuum": report }).to_string(),
+        Err(message) => error_json("DB_VACUUM_FAILED", &message),
+    }
 }
 
 /// 解析宿主回调的成功信封；失败时把 `kind` 转回核心的 [`TransportError`]。

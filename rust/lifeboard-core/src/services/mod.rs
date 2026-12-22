@@ -6,6 +6,7 @@
 
 pub mod app;
 pub mod backfill;
+pub mod backup;
 pub mod background;
 pub mod chart;
 pub mod dashboard;
@@ -29,6 +30,7 @@ pub mod rule_store;
 pub mod schedule;
 pub mod settings;
 pub mod source;
+pub mod storage;
 pub mod surface_config;
 pub mod sync;
 pub mod system_usage;

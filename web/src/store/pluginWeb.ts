@@ -47,6 +47,41 @@ const inflight = new Map<string, Promise<unknown>>()
 /** 同一沉浸页只接受最后一次解析；请求结束或失效时释放标识。 */
 const surfaceRequests = new Map<string, symbol>()
 
+/** surface 解析缓存：自然键（插件 + 实例 + 站内位置）→ 结果与过期时间 */
+const SURFACE_CACHE_TTL_MS = 5 * 60_000
+interface SurfaceCacheEntry {
+  page: PluginWebPageDto
+  expiresAt: number
+  gen: string
+}
+const surfaceCache = new Map<string, SurfaceCacheEntry>()
+const surfaceCacheKey = (pluginId: string, instanceId: string, route: string) =>
+  `${pluginId}\u0000${instanceId}\u0000${route}`
+
+/** 后台重解析：只更新缓存，不写入当前页面状态，避免打断用户输入 */
+function refreshSurfaceCache(pluginId: string, instanceId: string, route: string): void {
+  const gen = genOf(pluginId)
+  const cacheKey = surfaceCacheKey(pluginId, instanceId, route)
+  void bridge
+    .call('plugin.web.page', {
+      pluginId,
+      instanceId,
+      purpose: 'surface',
+      ...(route ? { route } : {}),
+    })
+    .then((page: PluginWebPageDto | null) => {
+      if (!page || gen !== genOf(pluginId)) return
+      surfaceCache.set(cacheKey, {
+        page,
+        expiresAt: Date.now() + SURFACE_CACHE_TTL_MS,
+        gen,
+      })
+    })
+    .catch(() => {
+      // 后台刷新失败保留旧缓存，下次进入再重试
+    })
+}
+
 /** 失效代数（按插件）：invalidate 后该插件在途请求的结果作废，不写回旧页面 */
 const generations = new Map<string, number>()
 /** 全量失效代数：invalidate() 不带参数时递增 */
@@ -114,10 +149,24 @@ export const usePluginWeb = create<PluginWebStore>((set, get) => ({
     if (!pluginId) return null
     ensureChangeSubscription()
     const key = pluginWebKey(pluginId, instanceId, 'surface')
+    const gen = genOf(pluginId)
+    // 命中未过期的解析缓存：立刻返回并后台重解析（结果只更新缓存，下次进入生效）
+    const cacheKey = surfaceCacheKey(pluginId, instanceId, route)
+    const cached = surfaceCache.get(cacheKey)
+    if (cached && cached.gen === gen && cached.expiresAt > Date.now()) {
+      set((state) => ({
+        pages: { ...state.pages, [key]: cached.page },
+        errors: { ...state.errors, [key]: null },
+      }))
+      refreshSurfaceCache(pluginId, instanceId, route)
+      return cached.page
+    }
+    if (cached && (cached.gen !== gen || cached.expiresAt <= Date.now())) {
+      surfaceCache.delete(cacheKey)
+    }
     // 每次进入都独立解析；同一缓存键只有最后一次请求能写回。
     const request = Symbol(key)
     surfaceRequests.set(key, request)
-    const gen = genOf(pluginId)
     const isCurrent = () =>
       gen === genOf(pluginId) && surfaceRequests.get(key) === request
     // 保留上一次解析结果直到新结果返回：进入/从折叠恢复时不会闪出占位页；
@@ -135,6 +184,13 @@ export const usePluginWeb = create<PluginWebStore>((set, get) => ({
           ...(route ? { route } : {}),
         })
         if (!isCurrent()) return null
+        if (page) {
+          surfaceCache.set(cacheKey, {
+            page,
+            expiresAt: Date.now() + SURFACE_CACHE_TTL_MS,
+            gen,
+          })
+        }
         set((state) => ({
           pages: { ...state.pages, [key]: page },
           errors: { ...state.errors, [key]: null },
@@ -158,10 +214,14 @@ export const usePluginWeb = create<PluginWebStore>((set, get) => ({
       allGeneration += 1
       inflight.clear()
       surfaceRequests.clear()
+      surfaceCache.clear()
       set({ pages: {}, checked: {}, errors: {} })
       return
     }
     generations.set(pluginId, (generations.get(pluginId) ?? 0) + 1)
+    for (const cacheKey of [...surfaceCache.keys()]) {
+      if (cacheKey.startsWith(`${pluginId}\u0000`)) surfaceCache.delete(cacheKey)
+    }
     const prefix = `\u0000${pluginId}\u0000`
     for (const key of [...inflight.keys()]) {
       if (key.includes(prefix)) inflight.delete(key)

@@ -70,6 +70,7 @@ class SurfaceWebContent(
     optionsArg: SurfaceLaunchOptions,
     sessionIdArg: String,
     private val callbacks: SurfaceCallbacks,
+    surfaceIdArg: String = "",
 ) {
     companion object {
         /** 首页连续两次返回的判定窗口 */
@@ -82,6 +83,9 @@ class SurfaceWebContent(
     var instanceId: String = instanceIdArg
         private set
     var sessionId: String = sessionIdArg
+        private set
+    /** 宿主生成的会话令牌：单调递增、销毁后不复用，用于多会话定向操作 */
+    var surfaceId: String = surfaceIdArg
         private set
     var isPluginPage: Boolean = PluginWebPath.isPluginHost(hostOf(urlArg))
         private set
@@ -258,6 +262,8 @@ class SurfaceWebContent(
         val wasMinimized = isMinimized || view.visibility != View.VISIBLE
         isMinimized = false
         if (view.visibility != View.VISIBLE) view.visibility = View.VISIBLE
+        // 多会话切换时把目标视图提到最上层，旧前台在抓图后自行隐藏
+        if (::view.isInitialized) view.bringToFront()
         if (wasMinimized) {
             reapplyNetwork()
             callbacks.onVisibilityChanged(this, true)

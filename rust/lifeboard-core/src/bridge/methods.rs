@@ -256,7 +256,84 @@ pub fn register_all(dispatcher: &mut Dispatcher, services: Option<&AppServices>)
         register_surface_config(dispatcher, services);
         register_dataset_auth(dispatcher, services);
         register_workflow(dispatcher, services);
+        register_backup(dispatcher, services);
+        register_storage(dispatcher, services);
     }
+}
+
+/// Phase 3 T3.4：存储占用统计与按保留策略清理。
+fn register_storage(dispatcher: &mut Dispatcher, services: &AppServices) {
+    let stats_db = services.db_arc();
+    dispatcher.register("storage.stats", move |params| {
+        let data_root = params::optional_string(params, "dataRoot")
+            .filter(|value| !value.trim().is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| crate::services::storage::default_data_root(stats_db.as_ref()));
+        let report = crate::services::storage::storage_stats(stats_db.as_ref(), &data_root)
+            .map_err(|message| BridgeError::new("STORAGE_STATS_FAILED", message))?;
+        serde_json::to_value(report)
+            .map_err(|error| BridgeError::new("STORAGE_STATS_FAILED", error.to_string()))
+    });
+
+    let cleanup_db = services.db_arc();
+    dispatcher.register("storage.cleanup", move |params| {
+        let int_param = |key: &str, default: i64| {
+            params
+                .and_then(|value| value.get(key))
+                .and_then(Value::as_i64)
+                .unwrap_or(default)
+        };
+        let raw_days = int_param("rawRecordDays", 90);
+        let query_days = int_param("metricQueryDays", 180);
+        let dataset_days = int_param("datasetDays", 0);
+        let report = crate::services::storage::cleanup_plugin_data(
+            cleanup_db.as_ref(),
+            raw_days,
+            query_days,
+            dataset_days,
+        )
+        .map_err(|message| BridgeError::new("STORAGE_CLEANUP_FAILED", message))?;
+        serde_json::to_value(report)
+            .map_err(|error| BridgeError::new("STORAGE_CLEANUP_FAILED", error.to_string()))
+    });
+}
+
+/// Phase 4：数据库健康检查、VACUUM 与每日自动备份。
+fn register_backup(dispatcher: &mut Dispatcher, services: &AppServices) {
+    let health_db = services.db_arc();
+    dispatcher.register("db.health", move |_| {
+        let report = crate::services::backup::check_health(health_db.as_ref())
+            .map_err(|message| BridgeError::new("DB_HEALTH_FAILED", message))?;
+        serde_json::to_value(report)
+            .map_err(|error| BridgeError::new("DB_HEALTH_FAILED", error.to_string()))
+    });
+
+    let vacuum_db = services.db_arc();
+    dispatcher.register("db.vacuum", move |_| {
+        let report = crate::services::backup::vacuum_db(vacuum_db.as_ref())
+            .map_err(|message| BridgeError::new("DB_VACUUM_FAILED", message))?;
+        serde_json::to_value(report)
+            .map_err(|error| BridgeError::new("DB_VACUUM_FAILED", error.to_string()))
+    });
+
+    let daily_db = services.db_arc();
+    let settings = services.settings_arc();
+    dispatcher.register("backup.daily", move |params| {
+        let data_root = params::string(params, "dataRoot")?;
+        let device_id = params::optional_string(params, "deviceId").unwrap_or_default();
+        let report = crate::services::backup::maybe_create_daily_backup(
+            daily_db.as_ref(),
+            std::path::Path::new(&data_root),
+            &device_id,
+            settings.as_deref(),
+        )
+        .map_err(|message| BridgeError::new("BACKUP_FAILED", message))?;
+        match report {
+            Some(report) => serde_json::to_value(report)
+                .map_err(|error| BridgeError::new("BACKUP_FAILED", error.to_string())),
+            None => Ok(Value::Null),
+        }
+    });
 }
 
 fn register_workflow(dispatcher: &mut Dispatcher, services: &AppServices) {
