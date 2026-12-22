@@ -34,7 +34,8 @@ export function attachGridDwellGate(
   callbacks: {
     onStackPreview: (targetId: string) => void
     onStackPreviewClear: () => void
-    onGridAzul: () => void
+    /** 返回 false 表示该落点已由间隙预览接管，不能再让原生移动把邻卡推走。 */
+    onGridAzul: () => boolean | void
     /** 同一落点再次计时前，先清上一目标的橙色叠放预览，不保留旧目标高亮。 */
     onPreviewClear?: () => void
     /** 让位预览被手指拖离：宿主用原生 cancelDrag 回滚到亲本次拖动前布局并同步DOM（不保存）。 */
@@ -217,14 +218,14 @@ export function attachGridDwellGate(
       if (!live || !pending || pending.token !== token || !dwell.confirm(token, performance.now())) return
       if (dwell.lockedKind() !== 'grid') return
       pending = null
-      callbacks.onGridAzul()
+      const applyNativeMove = callbacks.onGridAzul() !== false
       nativeLocked = true
       // 容差比较的单位是屏幕像素（pointer 的 clientX/Y），不是网格 o.x/o.y 列/行号！
       // 计时器到点时取当前指针像素位置，作为之后微抖保持预览的锚点；静止时不偏向中心。
       lockedAt = point ? { x: point.x, y: point.y } : null
       dwell.keep(performance.now())
       lastLockedOpts = JSON.stringify(opts)
-      original.call(engine, node, opts)
+      if (applyNativeMove) original.call(engine, node, opts)
     }, effect.ms)
     pending = { x: o.x ?? 0, y: o.y ?? 0, token, timer }
     return false

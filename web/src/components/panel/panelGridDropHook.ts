@@ -14,7 +14,7 @@ import { HoverDwell } from './panelGridDwell'
 import { attachGridDwellGate } from './panelGridDwellGate'
 import { findStackInsertSlot, sizesFromGridNodes, mergeSavedSizes, resolveFreePlacement } from './panelGridDrop'
 
-const PREVIEW_VARS = ['--lb-stack-left', '--lb-stack-top', '--lb-stack-width', '--lb-stack-height'] as const
+const PREVIEW_VARS = ['--lb-stack-left', '--lb-stack-top', '--lb-stack-width', '--lb-stack-height', '--lb-gap-x', '--lb-gap-y'] as const
 
 function toDisplayLayout(layout: readonly PanelGridItem[], visible: readonly PanelCardDto[]): { id: string; x: number; y: number; w: number; h: number }[] {
   const shown = new Set(visible.map((card) => card.cardId))
@@ -60,7 +60,7 @@ export function usePanelGridDrop(args: {
       for (const el of grid.el.querySelectorAll<HTMLElement>('.lb-gs-stack-preview-target')) {
         el.classList.remove('lb-gs-stack-preview-target')
       }
-      grid.el.classList.remove('lb-gs-stack-preview')
+      grid.el.classList.remove('lb-gs-stack-preview', 'lb-gs-gap-preview')
       delete grid.el.dataset.lbStackLabel
       for (const name of PREVIEW_VARS) grid.el.style.removeProperty(name)
     }
@@ -204,7 +204,9 @@ export function usePanelGridDrop(args: {
               }
             }
             setNotice(group ? `已停留 0.3 秒：插入叠组${gap.plan.slot.stackEnd === 'top' ? '顶部' : '底部'}（${group.cards.length} 张），松手确认` : `已停留 0.3 秒：插入指定间隙（${gap.plan.slot.axis === 'y' ? '上下' : '左右'}），松手确认`)
-            return
+            // 间隙预览只画插入后的新格。此时不能执行原生 moveNodeCheck，否则GridStack
+            // 会把相邻的前卡(1)按碰撞推走，停住300ms后实际变成3在最上。
+            return false
           }
           gapPlanRef.current = null
           const currentSlot = p ? resolveInsertSlot(grid, next, p.x, p.y) : null
@@ -239,6 +241,10 @@ export function usePanelGridDrop(args: {
           }) | null
           const currentDrag = dropStateRef.current
           if (!nativeGrid || !currentDrag || currentDrag !== next) return
+          // 自由间隙预览不是只靠原生节点，还画了橙色目标格/提示文字；撤回旧落点时一并清掉，
+          // 避免移开后旧橙块仍盖在卡片上，或稍后误提交已放弃的间隙计划。
+          clearPreview()
+          gapPlanRef.current = null
           // 用引擎 undo 而非 grid.load：保留同一个跟手的拖拽实例/React DOM；此预览尚未写盘。
           // 不调用 cancelDrag（它会结束本次原生拖动手势）；仅按 dragstart 的完整快照还原各节点和 DOM。
           // 连续推挤后的坐标不能只信当前引擎基线。

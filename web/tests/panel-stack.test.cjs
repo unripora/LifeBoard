@@ -342,6 +342,7 @@ test('rev17 已锁定预览的移动容差：小抖动保持，超过阈值才�
   assert.equal(d.stays(stack, { x: 106, y: 204 }, { x: 100, y: 200 }, 600), true, '12px微移不撤掉叠放预览');
   assert.equal(d.stays(stack, { x: 117, y: 200 }, { x: 100, y: 200 }, 600), false, '明显向右移17px立即退出重计');
   d.touchLocked(1100); assert.equal(d.stays(stack, { x: 120, y: 200 }, { x: 100, y: 200 }, 1500), false, '真正移动后刷新不能无限保旧预览');
+  assert.equal(d.stays(stack, { x: 108, y: 201 }, { x: 100, y: 200 }, 999999), true, '静置很久后微抖仍保持，不按时间过期');
   const g = { key: 'grid:1,0', kind: 'grid', targetId: '', zone: 'cell' }; const gr = d.move(g, 2000); assert.equal(d.confirm(gr.token, 2300), true);
   assert.equal(d.stays(g, { x: 124, y: 215 }, { x: 100, y: 200 }, 2600), true, 'grid让位容差可略大');
   assert.equal(d.stays(g, { x: 130, y: 229 }, { x: 100, y: 200 }, 2600), false);
@@ -410,4 +411,13 @@ test('rev18 同列远处同尺寸卡不屏蔽当前相邻间隙', () => {
   const items=[{id:'anchor',x:0,y:0,w:6,h:10},{id:'next',x:0,y:20,w:6,h:10},{id:'moving',x:0,y:40,w:6,h:10},{id:'far',x:0,y:60,w:6,h:10}];
   const plan=resolveFreePlacement({items,dragged:'moving',stacks:[],gridRect:{left:0,top:0},cellW:185,cellH:20,columns:2,point:{x:80,y:190},slop:36});
   assert.ok(plan);assert.equal(plan.slot.afterId,'anchor');assert.equal(plan.slot.beforeId,'next');assert.equal(plan.items.find(i=>i.id==='moving').y,10);
+});
+
+
+test('rev19 从别的列拖到目标列间隙：按手指所在列插入，不用被拖卡原列猜', () => {
+  const items=[{id:'one',x:0,y:0,w:6,h:10},{id:'two',x:0,y:20,w:6,h:10},{id:'three',x:6,y:30,w:6,h:10}];
+  const plan=resolveFreePlacement({items,dragged:'three',stacks:[],gridRect:{left:16,top:0},cellW:185,cellH:20,columns:2,point:{x:150,y:145},slop:36});
+  assert.ok(plan);assert.equal(plan.slot.afterId,'one');assert.equal(plan.slot.beforeId,'two');
+  assert.equal(plan.items.find(i=>i.id==='three').x,0);assert.equal(plan.items.find(i=>i.id==='three').y,10);
+  assert.equal(plan.items.find(i=>i.id==='one').y,0);assert.equal(plan.items.find(i=>i.id==='two').y,20);
 });

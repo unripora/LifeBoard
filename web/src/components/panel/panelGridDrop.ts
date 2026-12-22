@@ -125,12 +125,32 @@ export function resolveFreePlacement(args: {
   point: { x: number; y: number }
   slop?: number
 }): FreePlacement | null {
-  const { items, dragged, stacks, gridRect, cellW, cellH, point } = args
+  const { items, dragged, stacks, gridRect, cellW, cellH, columns, point } = args
   const self = items.find((item) => item.id === dragged)
   if (!self) return null
   // 注意：入参为拖动前的 12 列标准几何，不能用当前屏幕列数做 ratio。px 仅用于锚点组预览。
   const ratio = 1
   const visible = items.filter((i) => i.id !== dragged)
+  // 纵向排序按“手指当前所在的列”找间隙，而不是沿用被拖卡的原列。
+  // 从别的列拖到目标列中间也应成立；相等重叠时取原列/对齐列，避免边缘微抖忽然换列。
+  const canonicalColPx = (cellW * columns) / 12
+  const pointerColumn = canonicalColPx > 0 ? (point.x - gridRect.left) / canonicalColPx : NaN
+  let targetX0 = self.x
+  if (Number.isFinite(pointerColumn) && pointerColumn >= 0 && pointerColumn < 12) {
+    const pointerCell = Math.floor(pointerColumn)
+    const pointerCenter = pointerColumn + 0.5
+    let bestCandidate: { x: number; score: number[] } | null = null
+    for (let sx = 0; sx <= 12 - self.w; sx += 1) {
+      const overlap = Math.max(0, Math.min(sx + self.w, pointerCell + 1) - Math.max(sx, pointerCell))
+      const score = [overlap, sx % self.w === 0 ? 1 : 0, -Math.abs(sx + self.w / 2 - pointerCenter), sx === self.x ? 1 : 0]
+      const better = !bestCandidate || score.some((value, index) =>
+        value !== bestCandidate!.score[index] &&
+        value > bestCandidate!.score[index] &&
+        score.slice(0, index).every((v, i) => v === bestCandidate!.score[i]))
+      if (better) bestCandidate = { x: sx, score }
+    }
+    if (bestCandidate) targetX0 = bestCandidate.x
+  }
   let best: (PlacementSlot & { distance: number }) | null = null
   const stackForAnchor = new Map<string, { id: string; baseCardId: string; cards: readonly string[] }>()
   for (const st of stacks) if (st.cards.length >= 2 && st.cards.includes(st.baseCardId)) stackForAnchor.set(st.baseCardId, st)
@@ -141,8 +161,8 @@ export function resolveFreePlacement(args: {
     const mainPx = axis === 'y' ? cellH : ratio * cellW
     const pAxis = axis === 'y' ? point.y : point.x
     const origin = axis === 'y' ? gridRect.top : gridRect.left
-    const c0 = self[cross]
-    const c1 = c0 + self[cross === 'y' ? 'h' : 'w']
+    const c0 = axis === 'y' ? targetX0 : self.y
+    const c1 = c0 + (axis === 'y' ? self.w : self.h)
     // 组内可见锚点/普通卡是物理占位；隐藏成员的原布局坐标只用于之后还原位置，不单独造格。
     const hiddenMembers = new Set(stacks.flatMap((st) => st.cards.filter((id) => id !== st.baseCardId)))
     const span = visible
@@ -207,6 +227,7 @@ export function resolveFreePlacement(args: {
   if (!best) return null
   const out = items.map((i) => ({ ...i }))
   const moving = out.find((i) => i.id === dragged)!
+  if (best.axis === 'y') moving.x = targetX0
   // 只重排被拖卡所在列（垂直）/行（水平）后续主区域内的项。锚点组 occupies单个锚点格，组隐藏成员位置原样保留。
   if (best.axis === 'y') {
     const after = best.afterId ? out.find((i) => i.id === best.afterId) : null
