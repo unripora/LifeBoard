@@ -261,14 +261,14 @@ export interface DropRect {
   height: number
 }
 
-/** 中心判定：归一化矩形内缩 20%（取较宽的一轴；0.2 = 左右各 20%、上下各 20% 外缘留给调位） */
-export const STACK_CENTER_EDGE_RATIO = 0.2
+/** 中心叠到判定：外缘各 30% 留给调位/插入，仅中央 40%×40% 算叠到，缩小误叠范围。 */
+export const STACK_CENTER_EDGE_RATIO = 0.3
 
 /**
  * 按「最终落点」判区（文件夹逻辑）：
  * - 目标卡矩形 = 拖动结束后**最终网格布局**该卡的像素框（不是拖动开始时的位置）；
- * - 落点距离卡框外边界在 EDGE_INSET 比例内（默认 20%）或卡框外、≤40px → 边缘 above/below/left/right；
- * - 落在内 60%×60% 中心区域 → onto（叠放；还要求同尺寸）；
+ * - 落点距离卡框外边界在 STACK_CENTER_EDGE_RATIO 比例内（30%）或卡框外、≤40px → 边缘 above/below/left/right；
+ * - 落在内 40%×40% 中心区域 → onto（叠放；还要求同尺寸）；
  * - 更远处 → null（交给 GridStack 正常落位，不改）。
  */
 export const REORDER_EDGE_PX = 40

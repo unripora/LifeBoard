@@ -1,6 +1,6 @@
 /** 网格编辑的视图辅助：尺寸映射、命中/拖放卡框、命中点 → 目标卡。纯函数便于独立测试。 */
 import { PANEL_GRID_MARGIN } from './panelGrid'
-import { dropZoneAt, type DropZone, type StackCardSize } from './panelStackModel'
+import { dropZoneAt, STACK_CENTER_EDGE_RATIO, type DropZone, type StackCardSize } from './panelStackModel'
 
 /** 一次网格拖动开始时的布局快照（保存到 dragstop 用来还原叠放落点的布局）。 */
 export interface GridDragState {
@@ -174,22 +174,22 @@ export function resolveFreePlacement(args: {
     if (span.length > 0) {
       const first = span[0]
       const firstAt = first.startPx
-      gaps.push({ before: first, after: null, at: firstAt, lo: firstAt - slopPx, hi: first.startPx + (first.endPx - first.startPx) * 0.2 + slopPx })
+      gaps.push({ before: first, after: null, at: firstAt, lo: firstAt - slopPx, hi: first.startPx + (first.endPx - first.startPx) * STACK_CENTER_EDGE_RATIO + slopPx })
       for (let i = 0; i < span.length - 1; i += 1) {
         const cur = span[i], next = span[i + 1]
         const beforeLen = cur.endPx - cur.startPx
         const nextLen = next.endPx - next.startPx
         // 原槽带覆盖整条间隙：上半归前卡、底部窄边 / 空隙归该间隙。卡片中心留给叠放。
         // 两侧按原框主区域给边带对称容差，未拖动时变大不动；密集贴边卡也能命中。
-        const lo = cur.endPx - beforeLen * 0.2 - slopPx
-        const hi = next.startPx + nextLen * 0.2 + slopPx
+        const lo = cur.endPx - beforeLen * STACK_CENTER_EDGE_RATIO - slopPx
+        const hi = next.startPx + nextLen * STACK_CENTER_EDGE_RATIO + slopPx
         gaps.push({ before: next, after: cur, at: (cur.endPx + next.startPx) / 2, lo, hi })
       }
       // 每个成员原格各自是同一个空间的槽；叠组隐藏成员的旧坐标不能另外制造候选。
       // 选主间隙（离指针最近）后，插在相邻原格中点下方都能触发间隙；上方优先级归槽和捕捉。
       const last = span[span.length - 1]
       const lastAt = last.endPx
-      gaps.push({ before: null, after: last, at: lastAt, lo: lastAt - (last.endPx - last.startPx) * 0.2 - slopPx, hi: lastAt + slopPx })
+      gaps.push({ before: null, after: last, at: lastAt, lo: lastAt - (last.endPx - last.startPx) * STACK_CENTER_EDGE_RATIO - slopPx, hi: lastAt + slopPx })
     } else {
       const emptyAt = origin + self[main] * mainPx
       gaps.push({ before: null, after: null, at: emptyAt, lo: emptyAt - slopPx, hi: emptyAt + slopPx })
@@ -203,15 +203,17 @@ export function resolveFreePlacement(args: {
         if (!i || i.w !== self.w || i.h !== self.h || i.x !== self.x) return false
         const o0 = origin + i[main] * mainPx
         const o1 = o0 + i[main === 'y' ? 'h' : 'w'] * mainPx
-        return pAxis >= o0 + (o1 - o0) * 0.2 && pAxis <= o1 - (o1 - o0) * 0.2
+        return pAxis >= o0 + (o1 - o0) * STACK_CENTER_EDGE_RATIO && pAxis <= o1 - (o1 - o0) * STACK_CENTER_EDGE_RATIO
       })
       if (inProtectedCenter) continue
       const beforeStack = gap.before ? stackForAnchor.get(gap.before.id) ?? null : null
       const afterStack = gap.after ? stackForAnchor.get(gap.after.id) ?? null : null
       const edgeStack = beforeStack ?? afterStack
-      // 普通自由排序不接管任何已有组锚点的一格；同尺寸组边槽继续由既有规则处理。
-      if (edgeStack && edgeStack.cards.length > 1 && visible.some((i) => i.id === edgeStack.baseCardId && i.w === self.w && i.h === self.h)) continue
-      const stack = beforeStack
+      // 单卡1与叠组12之间是真实排序间隙：双方都存在时按普通顺序插入3(1,3,12)，
+      // 不再把3塞成组的顶卡。只有最上/最下没有相邻卡的那一侧，才留给叠组边槽入口。
+      if (edgeStack && edgeStack.cards.length > 1 && !(gap.before && gap.after) && visible.some((i) => i.id === edgeStack.baseCardId && i.w === self.w && i.h === self.h)) continue
+      // 有相邻卡在另一侧的间隙只改变空间顺序，不把3加进组里；组成员管理仍由弹窗明确操作。
+      const stack = gap.before && gap.after ? null : beforeStack
       // 组在间隙后则插到顶部，在间隙前则插到底部；已有成员舍顺序不变。
       const canonical = stack && stack.cards.includes(dragged) ? null : stack
       const sl: PlacementSlot = {
@@ -227,46 +229,63 @@ export function resolveFreePlacement(args: {
   if (!best) return null
   const out = items.map((i) => ({ ...i }))
   const moving = out.find((i) => i.id === dragged)!
+  const hiddenMembers = new Set(stacks.flatMap((st) => st.cards.filter((id) => id !== st.baseCardId)))
   if (best.axis === 'y') moving.x = targetX0
-  // 只重排被拖卡所在列（垂直）/行（水平）后续主区域内的项。锚点组 occupies单个锚点格，组隐藏成员位置原样保留。
+  // 只把插槽所在列/行里真正挡住新占位的项顺移到需要的最近空位。前卡绝不下推，
+  // 原来的空隙/空行保留；不能一律给后面所有卡加高度（会凭空白增空行、覆盖叠组锚点/隐藏成员）。
   if (best.axis === 'y') {
     const after = best.afterId ? out.find((i) => i.id === best.afterId) : null
     const before = best.beforeId ? out.find((i) => i.id === best.beforeId) : null
-    const lenOther = (i: { x: number; w: number }, j: { x: number; w: number }) => Math.min(i.x + i.w, j.x + j.w) - Math.max(i.x, j.x)
+    const overlapsColumn = (i: { x: number; w: number }, j: { x: number; w: number }) => Math.min(i.x + i.w, j.x + j.w) - Math.max(i.x, j.x) > 0
     if (after) {
       const targetRow = after.y + after.h
-      for (const it of out) {
-        if (it.id === dragged || it.id === after.id || it.id === before?.id) continue
-        // 原本就在插槽后面的卡才让位：不管比after早/晚开始，只要重叠到被拖块列且主区在after底之后。
-        if (it.y >= targetRow - 1e-4 && lenOther(it, moving) > 0) it.y += moving.h
-      }
       moving.y = targetRow
+      let bottom = targetRow + moving.h
+      const behind = out
+        .filter((it) => it.id !== dragged && !hiddenMembers.has(it.id) && it.y >= targetRow - 1e-4 && overlapsColumn(it, moving))
+        .sort((a, b) => a.y - b.y || a.x - b.x)
+      for (const it of behind) {
+        if (it.y < bottom - 1e-4) it.y = bottom
+        bottom = Math.max(bottom, it.y + it.h)
+      }
     } else if (before) {
       const targetRow = before.y
-      for (const it of out) {
-        if (it.id === dragged || it.id === before.id) continue
-        if (it.y >= targetRow - 1e-4 && lenOther(it, moving) > 0) it.y += moving.h
-      }
       moving.y = targetRow
+      let bottom = targetRow + moving.h
+      const behind = out
+        .filter((it) => it.id !== dragged && !hiddenMembers.has(it.id) && it.y >= targetRow - 1e-4 && overlapsColumn(it, moving))
+        .sort((a, b) => a.y - b.y || a.x - b.x)
+      for (const it of behind) {
+        if (it.y < bottom - 1e-4) it.y = bottom
+        bottom = Math.max(bottom, it.y + it.h)
+      }
     }
   } else {
     const after = best.afterId ? out.find((i) => i.id === best.afterId) : null
     const before = best.beforeId ? out.find((i) => i.id === best.beforeId) : null
-    const lenOther = (i: { y: number; h: number }, j: { y: number; h: number }) => Math.min(i.y + i.h, j.y + j.h) - Math.max(i.y, j.y)
+    const overlapsRow = (i: { y: number; h: number }, j: { y: number; h: number }) => Math.min(i.y + i.h, j.y + j.h) - Math.max(i.y, j.y) > 0
     if (after) {
       const targetCol = after.x + after.w
-      for (const it of out) {
-        if (it.id === dragged || it.id === after.id || it.id === before?.id) continue
-        if (lenOther(it, moving) > 0 && it.x >= targetCol - 1e-4) it.x += moving.w
-      }
       moving.x = targetCol
+      let right = targetCol + moving.w
+      const behind = out
+        .filter((it) => it.id !== dragged && !hiddenMembers.has(it.id) && it.x >= targetCol - 1e-4 && overlapsRow(it, moving))
+        .sort((a, b) => a.x - b.x || a.y - b.y)
+      for (const it of behind) {
+        if (it.x < right - 1e-4) it.x = right
+        right = Math.max(right, it.x + it.w)
+      }
     } else if (before) {
       const targetCol = before.x
-      for (const it of out) {
-        if (it.id === dragged || it.id === before.id) continue
-        if (lenOther(it, moving) > 0 && it.x >= targetCol - 1e-4) it.x += moving.w
-      }
       moving.x = targetCol
+      let right = targetCol + moving.w
+      const behind = out
+        .filter((it) => it.id !== dragged && !hiddenMembers.has(it.id) && it.x >= targetCol - 1e-4 && overlapsRow(it, moving))
+        .sort((a, b) => a.x - b.x || a.y - b.y)
+      for (const it of behind) {
+        if (it.x < right - 1e-4) it.x = right
+        right = Math.max(right, it.x + it.w)
+      }
     }
   }
   return { items: out, slot: { id: best.id, axis: best.axis, afterId: best.afterId, beforeId: best.beforeId, stackId: best.stackId, stackBaseId: best.stackBaseId, stackEnd: best.stackEnd } }
@@ -311,8 +330,8 @@ export function findStackInsertSlot(
     // 边带是目标原框内先命中的区域（顶/底/左/右不超过60%的边带，含边框外缝隙）；
     // 中间60%中心才按叠到卡上处理，避免明明是边带却因为原中心判定先抢走。
     const inEdgeBand = inside && (
-      point.x < x0 + box.width * 0.2 || point.x > x1 - box.width * 0.2 ||
-      point.y < y0 + box.height * 0.2 || point.y > y1 - box.height * 0.2
+      point.x < x0 + box.width * STACK_CENTER_EDGE_RATIO || point.x > x1 - box.width * STACK_CENTER_EDGE_RATIO ||
+      point.y < y0 + box.height * STACK_CENTER_EDGE_RATIO || point.y > y1 - box.height * STACK_CENTER_EDGE_RATIO
     )
     if (!inEdgeBand && inside) continue
     if (!inside && edgeDistance > reach) continue

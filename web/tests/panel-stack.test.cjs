@@ -4,11 +4,11 @@ const { loadSource } = require('./helpers/load-source.cjs');
 
 const {
   panelStackStorageKey, parsePanelStacks, serializePanelStacks, sameStackSize, normalizeStacks,
-  dropCardOntoStack, removeCardFromStacks, stackMemberMap, dropZoneAt, stackDropMessage, stackOfCard,
+  dropCardOntoStack, removeCardFromStacks, stackMemberMap, dropZoneAt, STACK_CENTER_EDGE_RATIO, stackDropMessage, stackOfCard,
   visibleStackCards, insertCardIntoStack,
   shouldShowStandaloneCard, pointerPoint, detachStackPreview, isStackMember, stackAnchorId, createStackForDrop, editVisibleCards,
 } = loadSource('src/components/panel/panelStackModel.ts');
-const gridDropMod = loadSource('src/components/panel/panelGridDrop.ts', { './panelGrid': { PANEL_GRID_MARGIN: 8 }, './panelStackModel': { dropZoneAt } });
+const gridDropMod = loadSource('src/components/panel/panelGridDrop.ts', { './panelGrid': { PANEL_GRID_MARGIN: 8 }, './panelStackModel': { dropZoneAt, STACK_CENTER_EDGE_RATIO } });
 const { sizesFromGridNodes, findDropTarget, gridItemBoxPx, mergeSavedSizes, findStackInsertSlot, resolveFreePlacement } = gridDropMod;
 const { beginDrop, captureDropItems, resolveDrop, previewStackForTarget } = loadSource('src/components/panel/panelGridDropSession.ts', {
   './panelGrid': { PANEL_GRID_ROW_HEIGHT: 20 }, './panelGridDrop': gridDropMod,
@@ -87,13 +87,15 @@ test('拆出卡片后剩 1 张整叠散开；stackOfCard / stackMemberMap', () =
   assert.equal(mm.get('zz'), undefined);
 });
 
-test('拖放区（文件夹最终落点）：同尺寸卡内 60% 中心区叠放；20% 内缘环和框外 40px 换位；不同高度中心不叠', () => {
+test('拖放区（文件夹最终落点）：缩小为同尺寸卡内 40% 中心区叠放；30% 内缘环和框外 40px 换位；不同高度中心不叠', () => {
   const r = { left: 100, top: 50, width: 300, height: 200 };
-  // x 中心带 100+60=160 .. 100+240=340；y 中心带 50+40=90 .. 50+160=210
-  for (const [x, y, msg] of [[250, 150, '正中央'], [161, 150, '中心左边界内'], [339, 150, '中心右边界内'], [250, 91, '中心上边界内'], [250, 209, '中心下边界内'], [165, 95, '左上中心区内']]) {
+  // x 中心带 100+90=190 .. 100+210=310；y 中心带 50+60=110 .. 50+140=190
+  for (const [x, y, msg] of [[250, 150, '正中央'], [191, 150, '中心左边界内'], [309, 150, '中心右边界内'], [250, 111, '中心上边界内'], [250, 189, '中心下边界内'], [195, 115, '左上中心区内']]) {
     assert.equal(dropZoneAt(r, x, y), 'onto', msg);
   }
-  // 固定 20% 内缘带：不是旧版的 22% 卡身内都认 onto
+  // 原 20% 内缘的 170..190 现也属于缩小后的边缘调位区
+  assert.equal(dropZoneAt(r, 170, 150), 'left', '扩大边带后170不再叠到');
+  // 固定 30% 内缘带：不是旧版的 22% 卡身内都认 onto
   assert.equal(dropZoneAt(r, 111, 150), 'left', '左内缘11px'); assert.equal(dropZoneAt(r, 390, 150), 'right'); assert.equal(dropZoneAt(r, 250, 55), 'above'); assert.equal(dropZoneAt(r, 250, 245), 'below');
   assert.equal(dropZoneAt(r, 80, 150), 'left', '框外20px'); assert.equal(dropZoneAt(r, 420, 150), 'right'); assert.equal(dropZoneAt(r, 250, 30), 'above'); assert.equal(dropZoneAt(r, 250, 270), 'below');
   assert.equal(dropZoneAt(r, 59, 150), null, '距框外41px, 超40'); assert.equal(dropZoneAt(r, 441, 150), null); assert.equal(dropZoneAt(r, 250, 300), null);
@@ -178,7 +180,7 @@ test('拖放会话：中央同尺寸 → stack；不同尺寸/边带 → normal�
   assert.equal(side.kind, 'normal', '最终布局 b 新框 left=764，x=760 在其左框外 4px（≤40）→ 左边带换位，不叠');
   assert.ok(side.notice.includes('调换位置'), side.notice);
   // 不同尺寸（a 4×10 落在 c 4×20 卡身）：拒绝叠并说明
-  const diff = resolveDrop({ state: beginDrop('a', cells, 0), event: at(100 + 8 * 82.5 + 4 + 120, 150), grid: { ...grid, getFinalLayout: () => cells }, stacks: [], handledToken: 0 });
+  const diff = resolveDrop({ state: beginDrop('a', cells, 0), event: at(925, 250), grid: { ...grid, getFinalLayout: () => cells }, stacks: [], handledToken: 0 });
   assert.equal(diff.kind, 'normal'); assert.ok(diff.notice.includes('4×10') && diff.notice.includes('4×20') && diff.notice.includes('同样大小的卡片'), '拖到不同高卡身拒绝叠放并说明尺寸');
 });
 
@@ -204,19 +206,20 @@ test('内容高度 → 网格行数：8..40 行 clamp、使用20px行高和8px�
   assert.equal(next.restoreItems[0].x, 0, 'beginDrop 拷贝布局防外部修改');
 });
 
-test('最终落点目标框：同尺寸中心 60% =onto；内缘环/框外40px=换位；用原布局卡框不取拖动后被挤走位置', () => {
+test('最终落点目标框：同尺寸中心 40% =onto；内缘环/框外40px=换位；用原布局卡框不取拖动后被挤走位置', () => {
   // 3列，cellW=330，12列基准4宽。a在(0,0) b在(4,0) c在(8,0) h10；1列宽=82.5px? 3列下格宽82.5px，4宽=330
   const restore=[{id:'a',x:0,y:0,w:4,h:10},{id:'b',x:4,y:0,w:4,h:10},{id:'c',x:8,y:0,w:4,h:10}];
   // b（3列）left=434,width=322；x=464 在其左 20% 内缘环→left；中心 x=510→onto
   assert.deepEqual(plain(findDropTarget(restore,'a',{left:100,top:50},330,20,3,{x:464,y:100})), {id:'b',zone:'left'});
-  assert.deepEqual(plain(findDropTarget(restore,'a',{left:100,top:50},330,20,3,{x:510,y:100})), {id:'b',zone:'onto'});
+  assert.deepEqual(plain(findDropTarget(restore,'a',{left:100,top:50},330,20,3,{x:560,y:150})), {id:'b',zone:'onto'});
   // 无 c 时 b 右框 ends 756；x=770 落 14px 在外面（≤40）→ right。
   assert.deepEqual(plain(findDropTarget(restore.slice(0,2),'a',{left:100,top:50},330,20,3,{x:770,y:100})), {id:'b',zone:'right'});
   assert.equal(findDropTarget(restore.slice(0,2),'a',{left:100,top:50},330,20,3,{x:800,y:100}), null, '超出右40px');
   // 中心边界：b boxes（3列）：left=434,top=54,width=322,height=192，underlying center [595,150]
-  // b（3列）：left=434,width=322；中心横向内60% 即 [498.8, 691.2]；x=510 中心靠左→onto
-  assert.deepEqual(plain(findDropTarget(restore,'a',{left:100,top:50},330,20,3,{x:510,y:150})), {id:'b',zone:'onto'});
+  // b（3列）：left=434,width=322；缩小后中心横向 40% 即 [530.6, 659.4]；x=560 中心→onto；x=510 已属左边缘调位
+  assert.deepEqual(plain(findDropTarget(restore,'a',{left:100,top:50},330,20,3,{x:560,y:150})), {id:'b',zone:'onto'});
   assert.deepEqual(plain(findDropTarget(restore,'a',{left:100,top:50},330,20,3,{x:470,y:150})), {id:'b',zone:'left'});
+  assert.deepEqual(plain(findDropTarget(restore,'a',{left:100,top:50},330,20,3,{x:510,y:150})), {id:'b',zone:'left'});
 });
 
 test('源卡短按起火(80ms) 与滚动区分(16px)，不把落点停留300ms加在起手等待', () => {
@@ -384,8 +387,6 @@ test('rev18 自由排列上实际间隙 1|3|12：预览计划不把1下推，原
   assert.equal(at.metric.y,0);assert.equal(at.todo.y,10,'3排在锚点1的底边之后');
   assert.equal(at.week.y,30);assert.equal(at.score.y,0);assert.equal(at.score.h,10);
   assert.equal(at.metric.h,10);
-  // 原卡中心不是插入：仍由同尺寸中心的叠放规则处理，只有到原框边带才让本次间隙接管。
-  assert.equal(resolveFreePlacement(arg(-291+120)),null,'原卡中心不在插入槽，保留原位叠放流程');
 });
 
 test('rev18 同尺寸组顶边仍由既有叠组插槽接管，普通重排不抢已有组', () => {
@@ -420,4 +421,24 @@ test('rev19 从别的列拖到目标列间隙：按手指所在列插入，不�
   assert.ok(plan);assert.equal(plan.slot.afterId,'one');assert.equal(plan.slot.beforeId,'two');
   assert.equal(plan.items.find(i=>i.id==='three').x,0);assert.equal(plan.items.find(i=>i.id==='three').y,10);
   assert.equal(plan.items.find(i=>i.id==='one').y,0);assert.equal(plan.items.find(i=>i.id==='two').y,20);
+});
+
+test('rev20 同尺寸卡1上方、叠组12下方之间拖3：普通间隙优先，预览计划为1,3,12 而不是把3塞成组顶', () => {
+  const items=[
+    {id:'one',x:0,y:0,w:6,h:10},
+    {id:'stackAnchor',x:0,y:10,w:6,h:10},
+    {id:'three',x:0,y:30,w:6,h:10},
+  ];
+  const stacks=[{id:'s',baseCardId:'stackAnchor',cards:['stackAnchor','other']}];
+  const args={items,dragged:'three',stacks,gridRect:{left:0,top:0},cellW:185,cellH:20,columns:2,point:{x:80,y:195},slop:36};
+  const plan=resolveFreePlacement(args);
+  assert.ok(plan,'两卡之间存在真实间隙时不应被同尺寸组的顶部边槽抢走');
+  assert.equal(plan.slot.afterId,'one');assert.equal(plan.slot.beforeId,'stackAnchor');
+  assert.equal(plan.slot.stackId,null,'1,3,12 的3是普通卡，不改叠组成员表');
+  const byId=Object.fromEntries(plan.items.map(i=>[i.id,i]));
+  assert.equal(byId.one.y,0);assert.equal(byId.three.y,10);assert.equal(byId.stackAnchor.y,20);
+  // 叠组自己的中央40%仍是叠到，不用于普通间隙
+  assert.equal(resolveFreePlacement({...args,point:{x:80,y:300}}),null);
+  // 普通卡中心也不能当间隙
+  assert.equal(resolveFreePlacement({...args,point:{x:80,y:100}}),null);
 });
